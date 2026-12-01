@@ -206,6 +206,9 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## More documentation
 
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — a short tour of the processes, the shared bridge
+  and the main data flows.
+- [CHANGELOG.md](CHANGELOG.md) — what changed in each release.
 - [docs/plan.md](docs/plan.md) — the original design spec, kept for history.
 - [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) — a dated build log from August 2026 recording what
   was verified and what was not at that point. It is not kept current.
