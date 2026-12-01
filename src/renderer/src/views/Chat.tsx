@@ -387,7 +387,16 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
         )}
 
         <div className="messages" data-testid="chat-messages" ref={scrollRef}>
-          <div className="messages-content" ref={contentRef}>
+          {/* A live region so a finished reply is read out; aria-busy holds announcements while it streams, or every token would be. */}
+          <div
+            className="messages-content"
+            ref={contentRef}
+            role="log"
+            aria-label="Conversation"
+            aria-live="polite"
+            aria-relevant="additions"
+            aria-busy={busy}
+          >
           {sealed && activeId && <LockedPanel kind="chat" id={activeId} password={activeChat?.password !== false} />}
           {!messages.length && !partial && !sealed && (
             <EmptyState
