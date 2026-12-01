@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { AppSettings, ModelRecord } from '@shared/types'
 import { RECOMMENDED_SUMMARIZER } from '@shared/summarizer'
+import { VENDOR_FIX_HINT } from '@shared/vendor'
 import { errorMessage, invoke, on, fmtBytes } from '../lib/api'
 import ConfirmDialog from '../components/ConfirmDialog'
 import NumberField from '../components/NumberField'
@@ -260,9 +261,7 @@ export default function Settings({
               </div>
               <div className="dim">
                 <div className="mono" style={{ margin: '6px 0' }}>{missing.join(', ')}</div>
-                <span title="Running from a source checkout? npm run fetch-vendor downloads them.">
-                  Reinstall the app, or download the latest release, to get them back.
-                </span>{' '}
+                {VENDOR_FIX_HINT}{' '}
                 Features that need a missing component will say so rather than failing silently.
               </div>
             </div>
