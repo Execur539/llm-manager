@@ -269,7 +269,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
       cancelled = true
     }
     // Re-seeded when a model loads, since the window's size comes from the model, not the session.
-  }, [activeId, loaded?.plan.contextLength, reloadTick])
+  }, [activeId, loaded?.plan.contextLength, reloadTick, stream.resyncTick])
 
   /*
    * Absorb anything that streamed in while this view was unmounted.

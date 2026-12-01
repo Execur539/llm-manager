@@ -175,7 +175,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
     return () => {
       cancelled = true
     }
-  }, [activeId, loaded?.plan.contextLength, reloadTick])
+  }, [activeId, loaded?.plan.contextLength, reloadTick, stream.resyncTick])
 
   // Absorb anything that arrived while this view was unmounted. A repeated id replaces the copy
   // already on screen rather than being dropped, so a message that is revised after it was first

@@ -12,7 +12,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { AgentMessage, AgentQuestion, PermissionRequest, ToolCall, ToolResult } from '@shared/types'
-import { on } from './api'
+import { on, onResync } from './api'
 
 /** One of Ultra's independent attempts, as it appears in the transcript. */
 export interface UltraSampleView {
@@ -174,6 +174,8 @@ export interface StreamState {
    * view header while the thing it opens is a sibling component.
    */
   railOpen: boolean
+  /** Bumped when the remote event stream reconnects; views read their open conversation again. */
+  resyncTick: number
   /**
    * Reasoning effort per conversation, as named by the loaded model's own template.
    * An absent entry means "leave the template's default alone".
@@ -248,6 +250,7 @@ const state: StreamState = {
   selection: loadSelection(),
   toasts: [],
   railOpen: false,
+  resyncTick: 0,
   reasoning: {}
 }
 
@@ -289,6 +292,7 @@ function emitChange(): void {
     selection: { ...state.selection },
     toasts: [...state.toasts],
     railOpen: state.railOpen,
+    resyncTick: state.resyncTick,
     reasoning: { ...state.reasoning }
   }
   listeners.forEach((l) => l())
@@ -516,6 +520,13 @@ export function dropPending(id: string): void {
 
 /** Wired once at import. Nothing here is torn down, because nothing here is owned by a view. */
 function wire(): void {
+  // A remote browser lost its event stream for a while: what the main process said meanwhile is
+  // gone, so views re-read the open conversation (the database has every finished message).
+  onResync(() => {
+    state.resyncTick++
+    emitChange()
+  })
+
   /*
    * Prompt progress, and the two events that end it.
    *
