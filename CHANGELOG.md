@@ -33,6 +33,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - Settings and window: an unreadable `settings.json` is kept aside instead of being overwritten; settings that cannot be saved say so and roll back; the window cannot be navigated away by a dropped file or a link, and a crashed page reloads.
 - Interface: dialogs take focus, trap Tab and give it back; sidebar rows work from the keyboard; Enter does not send while an input method is composing; Settings controls have accessible names; link destinations show on hover; the API key can be copied and asks before it is replaced; Discover confirms an added download.
 - The app no longer waits forever on a locked database, and the log survives a failed write. The statistics view reads a new index instead of scanning the whole request log.
+- A settings save that fails (a full disk, a locked file) no longer leaves the unsaved value live in the running app, and leaves no temporary file behind.
+- A conversation title that is a Windows device name with an extension ("con.v2", "NUL.txt") now exports under a safe name; the fix is a leading underscore.
+- Errors passed to the log as extra detail now write their message, code and stack instead of `{}`; the log file no longer keeps the previous day's file open after midnight.
+- Favourites and last-used times survive a finished download and the startup scan, which used to replace the library with unmarked records.
+- Deleting one quant of a model no longer deletes the vision projector another quant in the same folder still uses.
+- Rewinding files from a remote session needs "Allow remote sessions to use write and execute tools", like running a write tool does. A conversation with a reply in progress cannot be deleted.
+- The Dashboard's all-time tile says "chat tokens", because only replies in Chat are counted there.
 
 ## [1.8.8] - 2026-11-14
 ### Fixed
