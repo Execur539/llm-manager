@@ -40,7 +40,7 @@ export default function Documents(): JSX.Element {
 
   useEffect(() => {
     void refresh()
-    const off = on<{ file?: string; phase: string; error?: string }>('rag:progress', (p) => {
+    const off = on<{ file?: string; phase: string; error?: string; done?: number; total?: number }>('rag:progress', (p) => {
       if (p.phase === 'done') {
         setProgress(null)
         void refresh()
@@ -48,7 +48,9 @@ export default function Documents(): JSX.Element {
       } else if (p.phase === 'failed') {
         setError(`${p.file}: ${p.error}`)
       } else {
-        setProgress(`Embedding ${p.file}…`)
+        setProgress(
+          p.total ? `Embedding ${p.file}… ${p.done ?? 0} of ${p.total} passages` : `Embedding ${p.file}…`
+        )
       }
     })
     return off

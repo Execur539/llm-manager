@@ -302,7 +302,7 @@ export class RemoteWebServer {
    *
    * `server.close()` waits for every open connection to finish, and an event stream never does:
    * a remote browser left open held the close, and with it the quit, for as long as the tab
-   * stayed there. The streams are ended and the remaining sockets dropped first.
+   * stayed there. The streams are ended first, then closeServer drops idle sockets and cuts any still busy after a short grace.
    */
   async stop(): Promise<void> {
     const server = this.server

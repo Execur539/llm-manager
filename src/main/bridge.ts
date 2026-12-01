@@ -2689,7 +2689,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       : ''
 
     const userMsg: AgentMessage = {
-      id: `${Date.now().toString(36)}-u`,
+      id: `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}-u`,
       role: 'user',
       content: `${text}${attachmentSummary}`,
       createdAt: Date.now()
@@ -2970,7 +2970,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 
         if (answer.trim() || thinking.trim()) {
           const said: AgentMessage = {
-            id: `${Date.now().toString(36)}-a${toolRounds}`,
+            id: `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}-a${toolRounds}`,
             role: 'assistant',
             content: answer.trim(),
             reasoning: thinking || undefined,
@@ -3086,7 +3086,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     }
 
     const assistantMsg = {
-      id: `${Date.now().toString(36)}-a`,
+      id: `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}-a`,
       role: 'assistant' as const,
       content: stopped ? `${answer}${answer.trim() ? '\n\n' : ''}_[stopped]_` : answer,
       reasoning: thinking || undefined,
@@ -3165,7 +3165,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
      * sat alone at the bottom of an empty pane. The id is minted here and handed to the loop, so
      * what it stores is this message rather than a second one.
      */
-    const userMessageId = `${Date.now().toString(36)}-u`
+    const userMessageId = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}-u`
 
     /*
      * Announced before the files are prepared, not after.
@@ -3993,7 +3993,12 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     for (const file of result.filePaths) {
       emit('rag:progress', { file: path.basename(file), phase: 'ingesting' })
       try {
-        out.push(await rag.ingestDocument(file, hw.backend, target ?? {}))
+        out.push(
+          await rag.ingestDocument(file, hw.backend, target ?? {}, {
+            onProgress: (done, total) =>
+              emit('rag:progress', { file: path.basename(file), phase: 'ingesting', done, total })
+          })
+        )
       } catch (err) {
         emit('rag:progress', {
           file: path.basename(file),
