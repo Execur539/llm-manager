@@ -1118,7 +1118,18 @@ export default function Settings({
                 onChange={(e) => setHfToken(e.target.value)}
                 style={{ flex: 1 }}
               />
-              <button onClick={async () => { await invoke('settings:set-hf-token', hfToken || null); setHfToken(''); setInfo('Token saved.') }}>
+              <button
+                onClick={async () => {
+                  try {
+                    await invoke('settings:set-hf-token', hfToken || null)
+                    setHfToken('')
+                    setInfo('Token saved.')
+                  } catch (err) {
+                    // A remote session is refused this setting by the server; say so rather than saying nothing.
+                    setInfo(`Could not save the token: ${errorMessage(err)}`)
+                  }
+                }}
+              >
                 Save
               </button>
             </div>

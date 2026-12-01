@@ -264,6 +264,12 @@ function ProtectDialog({
               : 'Its messages and thinking, its title, its attachments and the model’s saved state of it are stored encrypted.'}{' '}
             Programs that read the app’s files directly see nothing they can use.
           </p>
+          {agent && (
+            <p>
+              Files an agent tool writes for its own use (long command output, screenshots, scratch scripts) are not encrypted and
+              are swept after a week.
+            </p>
+          )}
           <p>
             It opens by itself here, in this app on your Windows account. Add a password if it should stay closed even to
             programs running as you.

@@ -172,7 +172,7 @@ export default function ServerView(): JSX.Element {
                 label="Port"
                 value={port}
                 min={1}
-                max={65535}
+                max={65534}
                 disabled={status.running}
                 onCommit={(n) => void saveServerSetting('port', port, n, setPort)}
               />

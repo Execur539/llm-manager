@@ -542,6 +542,11 @@ async function startApp(): Promise<void> {
     emitToSurfaces('mcp:update', mcpManager.status())
   })
 
+  // Remote access is never restarted at launch, so a saved "on" describes a session that is gone.
+  // Left set, it would still count when the API server decides whether to listen beyond this machine.
+  const saved = loadSettings()
+  if (saved.remote.enabled) patchSettings({ remote: { ...saved.remote, enabled: false } })
+
   // Restart the API server if it was running when the app last closed.
   const settings = loadSettings()
   if (settings.server.enabled) {

@@ -96,6 +96,7 @@ import {
 } from './chat/attachment-store'
 import { downloadQueue } from './downloads/queue'
 import { apiServer, requestQueue } from './api/server'
+import { exposeApiToNetwork } from './api/protocol'
 import { tunnel } from './remote/tunnel'
 import { remoteWeb, type CallOrigin } from './remote/web'
 import {
@@ -4062,7 +4063,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       port: s.server.port,
       apiKey: getApiKey(),
       jitLoad: s.server.jitLoad,
-      exposeToNetwork: s.remote.enabled,
+      exposeToNetwork: exposeApiToNetwork(s.remote, remoteWeb.running),
       loadModel: async (id) => {
         await loadModelById(id)
       },
@@ -4120,8 +4121,6 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       const check = await verifyDomainPointsHere(domain)
       if (!check.ok) throw new Error(check.message)
       const cert = await certificates.obtain(domain, email ?? `admin@${domain}`)
-      certificates.scheduleRenewal(domain, email ?? `admin@${domain}`)
-      startDdnsUpdates()
       try {
         await remoteWeb.start({
           port: 443,
@@ -4129,8 +4128,11 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
           mode: 'own-domain',
           tls: { certPath: cert.certPath, keyPath: cert.keyPath }
         })
+        // Only once the web server is up: renewal and DNS updates belong to a session that exists.
+        certificates.scheduleRenewal(domain, email ?? `admin@${domain}`)
+        startDdnsUpdates()
       } catch (err) {
-        // Not started, so nothing should keep renewing a certificate or updating DNS for it.
+        // Not started, so nothing may keep renewing a certificate or updating DNS for it.
         certificates.clearRenewal()
         stopDdnsUpdates()
         await remoteWeb.stop().catch(() => undefined)

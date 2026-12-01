@@ -169,7 +169,8 @@ export default function RemoteView(): JSX.Element {
             <div className="faint">
               Points a domain at your home IP. Needs dynamic DNS, port forwarding (80 and 443), and issues a real
               Let's Encrypt certificate. Get a free hostname from{' '}
-              <a href="https://freedns.afraid.org" target="_blank" rel="noreferrer">freedns.afraid.org</a>.
+              <a href="https://freedns.afraid.org" target="_blank" rel="noreferrer">freedns.afraid.org</a>.{' '}
+              Ordering the certificate accepts the Let's Encrypt subscriber agreement.
             </div>
           </div>
         </label>
