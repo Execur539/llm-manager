@@ -3,6 +3,7 @@ import type { AppSettings, ModelRecord } from '@shared/types'
 import { RECOMMENDED_SUMMARIZER } from '@shared/summarizer'
 import { VENDOR_FIX_HINT } from '@shared/vendor'
 import { errorMessage, invoke, on, fmtBytes } from '../lib/api'
+import { installUpdate, toast, useStream } from '../lib/store'
 import ConfirmDialog from '../components/ConfirmDialog'
 import NumberField from '../components/NumberField'
 import Meter from '../components/Meter'
@@ -127,22 +128,12 @@ export default function Settings({
   const [loadError, setLoadError] = useState<string | null>(null)
   /** An update check is in flight. */
   const [checking, setChecking] = useState(false)
-  /** Why the last attempt to install an update did not start, shown where it was pressed. */
-  const [updateError, setUpdateError] = useState<string | null>(null)
   const [confirmHardBlocks, setConfirmHardBlocks] = useState(false)
-  /** Bytes of the update fetched so far, or null when no download is running. */
-  const [downloading, setDownloading] = useState<{ done: number; total: number } | null>(null)
+  // The update's progress and failure live in the store, which outlives this page: a download
+  // started here keeps going when the user leaves, and is still there to be seen on coming back.
+  const { updateProgress: downloading, updateError } = useStream()
   /** The recommended summariser's download, started from here. */
   const [helperDownload, setHelperDownload] = useState<'idle' | 'queued'>('idle')
-
-  /*
-   * The download reports progress; until now nobody listened.
-   *
-   * Subscribed for the life of the view rather than only while a download runs, so returning to
-   * Settings mid-download picks the progress back up instead of showing an idle button for a
-   * transfer that is still going.
-   */
-  useEffect(() => on<{ done: number; total: number }>('update:progress', setDownloading), [])
 
   // A finished summariser download rescans the library, so the model can be picked straight away.
   useEffect(() => {
@@ -208,12 +199,19 @@ export default function Settings({
     )
   }
 
-  const patch = async (p: Partial<AppSettings>): Promise<void> => {
+  /**
+   * Save a change. Returns whether it was stored, so a field that already shows what was typed can
+   * go back to what is in force when it was not.
+   */
+  const patch = async (p: Partial<AppSettings>): Promise<boolean> => {
     try {
       setSettings(await invoke<AppSettings>('settings:patch', p))
+      return true
     } catch (err) {
-      // The page keeps showing what is stored, which is what a rejected change left in force.
-      setInfo(`Could not save that setting: ${errorMessage(err)}`)
+      // The page keeps showing what is stored, which is what a rejected change left in force. A
+      // toast rather than the banner at the top: on a long page that is out of sight.
+      toast(`Could not save that setting: ${errorMessage(err)}`, 'error')
+      return false
     }
   }
 
@@ -228,13 +226,49 @@ export default function Settings({
     }
   }
 
+  /*
+   * Nine hundred megabytes with nothing on screen is indistinguishable from a dead button. The
+   * main process was already reporting progress and the channel was already allowed through —
+   * nothing here had ever subscribed to it, so every byte of it was computed, sent across the
+   * bridge and dropped. The first sign the click had worked was the app restarting itself
+   * minutes later.
+   *
+   * A function of the transfer rather than of the update offer: the offer is only known after a
+   * check on this visit to the page, and a transfer started on an earlier visit is still running.
+   */
+  const updateProgressBlock = (d: { done: number; total: number }, version: string | null): JSX.Element => {
+    const what = version ? `version ${version}` : 'the update'
+    return (
+      <div data-testid="update-progress">
+        <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
+          <span>
+            {d.total > 0 && d.done >= d.total ? `Checking ${what} and starting it…` : `Downloading ${what}…`}
+          </span>
+          <span className="mono">
+            {d.total > 0 ? `${Math.round((d.done / d.total) * 100)}%` : fmtBytes(d.done)}
+          </span>
+        </div>
+        <Meter
+          percent={d.total > 0 ? (d.done / d.total) * 100 : null}
+          label={`Downloading ${what}`}
+          unknownFill
+          style={{ marginTop: 6 }}
+        />
+        <div className="faint" style={{ fontSize: 11, marginTop: 6 }}>
+          {fmtBytes(d.done)}
+          {d.total > 0 && ` of ${fmtBytes(d.total)}`} · this version stays installed until the new one is running
+        </div>
+      </div>
+    )
+  }
+
   // Small models only: one near the size of a chat model would take the time it exists to save.
   const helperChoices = models
     .filter((m) => m.arch && !m.error && m.bytes <= 8 * 1024 ** 3)
     .sort((a, b) => a.bytes - b.bytes)
   const recommendedModel = models.find((m) => m.filename.toLowerCase() === RECOMMENDED_SUMMARIZER.file.toLowerCase())
   const helper = settings.agent.summarizer
-  const setHelper = (next: Partial<AppSettings['agent']['summarizer']>): Promise<void> =>
+  const setHelper = (next: Partial<AppSettings['agent']['summarizer']>): Promise<boolean> =>
     patch({ agent: { ...settings.agent, summarizer: { ...helper, ...next } } })
   const downloadRecommended = async (): Promise<void> => {
     try {
@@ -285,7 +319,7 @@ export default function Settings({
                     value={settings.autoFit.targetContext}
                     min={512}
                     max={10_000_000}
-                    onCommit={(n) => void patch({ autoFit: { ...settings.autoFit, targetContext: n } })}
+                    onCommit={(n) => patch({ autoFit: { ...settings.autoFit, targetContext: n } })}
                   />
                 </div>
               </div>
@@ -299,7 +333,7 @@ export default function Settings({
                     value={settings.autoFit.idealContext}
                     min={512}
                     max={10_000_000}
-                    onCommit={(n) => void patch({ autoFit: { ...settings.autoFit, idealContext: n } })}
+                    onCommit={(n) => patch({ autoFit: { ...settings.autoFit, idealContext: n } })}
                   />
                 </div>
               </div>
@@ -373,7 +407,7 @@ export default function Settings({
                     value={settings.autoFit.headroomMb}
                     min={0}
                     max={65_536}
-                    onCommit={(n) => void patch({ autoFit: { ...settings.autoFit, headroomMb: n } })}
+                    onCommit={(n) => patch({ autoFit: { ...settings.autoFit, headroomMb: n } })}
                   />
                 </div>
               </div>
@@ -417,7 +451,7 @@ export default function Settings({
                     value={settings.runtime.expertCache}
                     min={-1}
                     max={512}
-                    onCommit={(n) => void patch({ runtime: { ...settings.runtime, expertCache: n } })}
+                    onCommit={(n) => patch({ runtime: { ...settings.runtime, expertCache: n } })}
                   />
                 </div>
               </div>
@@ -464,7 +498,7 @@ export default function Settings({
                     value={settings.speculative.nMax}
                     min={1}
                     max={16}
-                    onCommit={(n) => void patch({ speculative: { ...settings.speculative, nMax: n } })}
+                    onCommit={(n) => patch({ speculative: { ...settings.speculative, nMax: n } })}
                   />
                 </div>
               </div>
@@ -506,7 +540,7 @@ export default function Settings({
                     value={settings.runtime.threads}
                     min={0}
                     max={256}
-                    onCommit={(n) => void patch({ runtime: { ...settings.runtime, threads: n } })}
+                    onCommit={(n) => patch({ runtime: { ...settings.runtime, threads: n } })}
                   />
                 </div>
               </div>
@@ -520,7 +554,7 @@ export default function Settings({
                     value={settings.runtime.threadsBatch}
                     min={0}
                     max={256}
-                    onCommit={(n) => void patch({ runtime: { ...settings.runtime, threadsBatch: n } })}
+                    onCommit={(n) => patch({ runtime: { ...settings.runtime, threadsBatch: n } })}
                   />
                 </div>
               </div>
@@ -570,7 +604,7 @@ export default function Settings({
                     value={settings.runtime.batchSize}
                     min={0}
                     max={65536}
-                    onCommit={(n) => void patch({ runtime: { ...settings.runtime, batchSize: n } })}
+                    onCommit={(n) => patch({ runtime: { ...settings.runtime, batchSize: n } })}
                   />
                 </div>
               </div>
@@ -587,7 +621,7 @@ export default function Settings({
                     value={settings.runtime.ubatchSize}
                     min={0}
                     max={65536}
-                    onCommit={(n) => void patch({ runtime: { ...settings.runtime, ubatchSize: n } })}
+                    onCommit={(n) => patch({ runtime: { ...settings.runtime, ubatchSize: n } })}
                   />
                 </div>
               </div>
@@ -679,7 +713,7 @@ export default function Settings({
                         min={1}
                         max={4000}
                         onCommit={(n) =>
-                          void patch({
+                          patch({
                             runtime: { ...settings.runtime, stateCache: { ...settings.runtime.stateCache, budgetGb: n } }
                           })
                         }
@@ -830,7 +864,7 @@ export default function Settings({
                     value={settings.agent.maxToolCallsPerTurn}
                     min={1}
                     max={1000}
-                    onCommit={(n) => void patch({ agent: { ...settings.agent, maxToolCallsPerTurn: n } })}
+                    onCommit={(n) => patch({ agent: { ...settings.agent, maxToolCallsPerTurn: n } })}
                   />
                 </div>
               </div>
@@ -844,7 +878,7 @@ export default function Settings({
                     value={settings.agent.commandTimeoutMs}
                     min={1000}
                     max={3_600_000}
-                    onCommit={(n) => void patch({ agent: { ...settings.agent, commandTimeoutMs: n } })}
+                    onCommit={(n) => patch({ agent: { ...settings.agent, commandTimeoutMs: n } })}
                   />
                 </div>
               </div>
@@ -978,7 +1012,7 @@ export default function Settings({
                     min={1}
                     max={1440}
                     testId="scratchpad-idle"
-                    onCommit={(n) => void patch({ scratchpad: { ...settings.scratchpad, idleMinutes: n } })}
+                    onCommit={(n) => patch({ scratchpad: { ...settings.scratchpad, idleMinutes: n } })}
                   />
                 </div>
               </div>
@@ -1174,7 +1208,7 @@ export default function Settings({
                     value={settings.downloads.connections}
                     min={1}
                     max={16}
-                    onCommit={(n) => void patch({ downloads: { ...settings.downloads, connections: n } })}
+                    onCommit={(n) => patch({ downloads: { ...settings.downloads, connections: n } })}
                   />
                 </div>
               </div>
@@ -1294,55 +1328,12 @@ export default function Settings({
               <div className="card" style={{ marginTop: 12, borderColor: 'var(--accent-dim)' }}>
                 <div className="card-title">Version {update.latestVersion} is available</div>
                 <pre style={{ maxHeight: 160 }}>{update.notes}</pre>
-                {/*
-                  * Nine hundred megabytes with nothing on screen is indistinguishable from a dead
-                  * button. The main process was already reporting progress and the channel was
-                  * already allowed through — nothing here had ever subscribed to it, so every byte
-                  * of it was computed, sent across the bridge and dropped. The first sign the click
-                  * had worked was the app restarting itself minutes later.
-                  */}
                 {downloading ? (
-                  <div data-testid="update-progress">
-                    <div className="row" style={{ justifyContent: 'space-between', fontSize: 12 }}>
-                      <span>
-                        {downloading.total > 0 && downloading.done >= downloading.total
-                          ? `Checking version ${update.latestVersion} and starting it…`
-                          : `Downloading version ${update.latestVersion}…`}
-                      </span>
-                      <span className="mono">
-                        {downloading.total > 0 ? `${Math.round((downloading.done / downloading.total) * 100)}%` : fmtBytes(downloading.done)}
-                      </span>
-                    </div>
-                    <Meter
-                      percent={downloading.total > 0 ? (downloading.done / downloading.total) * 100 : null}
-                      label={`Downloading version ${update.latestVersion}`}
-                      unknownFill
-                      style={{ marginTop: 6 }}
-                    />
-                    <div className="faint" style={{ fontSize: 11, marginTop: 6 }}>
-                      {fmtBytes(downloading.done)}
-                      {downloading.total > 0 && ` of ${fmtBytes(downloading.total)}`} · this version stays installed until the new one is running
-                    </div>
-                  </div>
+                  updateProgressBlock(downloading, update.latestVersion)
                 ) : (
                   <button
                     className="primary"
-                    onClick={async () => {
-                      // Set before awaiting: the first progress frame can be a second or more away
-                      // on a slow link, and the button must stop looking clickable immediately.
-                      setDownloading({ done: 0, total: update.bytes ?? 0 })
-                      setUpdateError(null)
-                      try {
-                        const r = await invoke<{ ok: boolean; message: string }>('update:apply', update.downloadUrl)
-                        if (!r?.ok) {
-                          setDownloading(null)
-                          setUpdateError(r?.message ?? 'The update could not be applied.')
-                        }
-                      } catch (err) {
-                        setDownloading(null)
-                        setUpdateError(err instanceof Error ? err.message : String(err))
-                      }
-                    }}
+                    onClick={() => void installUpdate(update.downloadUrl, update.bytes ?? 0)}
                     data-testid="update-apply"
                   >
                     Download and install
@@ -1355,6 +1346,18 @@ export default function Settings({
                     <span className="badge bad">not installed</span> {updateError}
                   </div>
                 )}
+              </div>
+            )}
+
+            {/* A transfer or failure from an earlier visit, before this one has checked for updates. */}
+            {!update?.available && downloading && (
+              <div className="card" style={{ marginTop: 12, borderColor: 'var(--accent-dim)' }}>
+                {updateProgressBlock(downloading, null)}
+              </div>
+            )}
+            {!update?.available && updateError && (
+              <div role="alert" className="card error-card" style={{ marginTop: 12 }} data-testid="update-error">
+                <span className="badge bad">not installed</span> {updateError}
               </div>
             )}
           </div>

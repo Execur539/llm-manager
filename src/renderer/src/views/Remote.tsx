@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { errorMessage, invoke, on } from '../lib/api'
 import { commitSetting } from '../lib/optimistic'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -25,11 +25,20 @@ export default function RemoteView(): JSX.Element {
   const [remoteTools, setRemoteTools] = useState(false)
   const [confirmRemoteTools, setConfirmRemoteTools] = useState(false)
 
+  // The mode and domain the form was last filled from. The form is only re-filled when what is
+  // saved changes, so a refresh after setting the password or a status event does not undo a
+  // choice that has not been enabled yet.
+  const seeded = useRef<{ mode: string; domain: string } | null>(null)
+
   const refresh = async (): Promise<void> => {
     const s = await invoke<RemoteStatus>('remote:status')
     setStatus(s)
-    setMode(s.settings.mode)
-    setDomain(s.settings.domain ?? '')
+    const saved = { mode: s.settings.mode, domain: s.settings.domain ?? '' }
+    if (!seeded.current || seeded.current.mode !== saved.mode || seeded.current.domain !== saved.domain) {
+      seeded.current = saved
+      setMode(s.settings.mode)
+      setDomain(saved.domain)
+    }
     if (s.tunnel.url) setUrl(s.tunnel.url)
   }
 

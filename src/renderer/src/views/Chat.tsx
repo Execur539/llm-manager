@@ -13,6 +13,11 @@ import {
   adoptReasoning,
   seedContext,
   seedSummary,
+  streamSnapshot,
+  getDraft,
+  setDraft,
+  adoptDraft,
+  restoreDraft,
   DRAFT_CHAT
 } from '../lib/store'
 import type { LoadedModel } from '../App'
@@ -52,7 +57,6 @@ interface Collection {
 export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JSX.Element {
   const [chats, setChats] = useState<ChatSummary[]>([])
   const [messages, setMessages] = useState<AgentMessage[]>([])
-  const [input, setInput] = useState('')
   const [collections, setCollections] = useState<Collection[]>([])
   const [collectionId, setCollectionId] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -63,6 +67,31 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
   // discards the text or forgets which conversation was open.
   const stream = useStream()
   const activeId = stream.selection.chat
+  // Unsent text belongs to the conversation it was typed in, and survives leaving this page.
+  const draftKey = activeId ?? DRAFT_CHAT
+  const [input, setInputState] = useState(() => getDraft(draftKey))
+  const setInput = (text: string): void => {
+    setInputState(text)
+    setDraft(draftKey, text)
+  }
+
+  /*
+   * Another conversation is open: show nothing of the previous one, and its own draft.
+   *
+   * The history is read in an effect and replaces the transcript only when the read lands, so
+   * without this the old conversation's messages stayed under the new title for the whole round
+   * trip (hundreds of milliseconds through a tunnel) and for good if the read failed. Done while
+   * rendering rather than in the effect so there is never a frame of the old one. Only a change of
+   * conversation clears it: a re-read of the same one (a protect change, a resync) must not flash.
+   */
+  const [shownFor, setShownFor] = useState(activeId)
+  if (shownFor !== activeId) {
+    setShownFor(activeId)
+    setMessages([])
+    setInputState(getDraft(draftKey))
+    // An error from the previous conversation says nothing about this one.
+    setError(null)
+  }
   const partial = activeId ? (stream.partial[activeId] ?? '') : ''
   const reasoning = activeId ? (stream.reasoningPartial[activeId] ?? '') : ''
   const busy = activeId ? !!stream.running[activeId] : false
@@ -217,6 +246,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
       await refreshChats()
       setMessages([])
       adoptReasoning(DRAFT_CHAT, chat.id)
+      adoptDraft(DRAFT_CHAT, chat.id)
       select('chat', chat.id)
     } catch (err) {
       toast(`Could not start a new chat: ${errorMessage(err)}`, 'error')
@@ -289,9 +319,21 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
       await refreshChats()
     } catch (err) {
       const why = errorMessage(err)
-      setError(why)
-      // Refused before it was stored (a full window): the words go back in the box, not into thin air.
-      if (/context window is full/.test(why)) setInput((now) => now || text)
+      // Refused before it was stored (a full window): the words go back, not into thin air.
+      const refused = /context window is full/.test(why)
+      if (streamSnapshot().selection.chat === chatId) {
+        setError(why)
+        if (refused) setInputState(restoreDraft(chatId, text))
+      } else {
+        /*
+         * The reply is for a conversation the user has since left. The error card and the box
+         * belong to the one open now, so the failure is said as a notice that names its own, and
+         * the words wait in that conversation's draft.
+         */
+        if (refused) restoreDraft(chatId, text)
+        const title = chats.find((c) => c.id === chatId)?.title
+        toast(`${title ? `"${title}": ` : ''}${why}`, 'error')
+      }
     } finally {
       setRunning(chatId, false)
     }

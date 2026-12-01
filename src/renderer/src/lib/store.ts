@@ -12,7 +12,7 @@
 
 import { useSyncExternalStore } from 'react'
 import type { AgentMessage, AgentQuestion, PermissionRequest, ToolCall, ToolResult } from '@shared/types'
-import { on, onResync } from './api'
+import { errorMessage, invoke, on, onResync } from './api'
 
 /** One of Ultra's independent attempts, as it appears in the transcript. */
 export interface UltraSampleView {
@@ -181,6 +181,14 @@ export interface StreamState {
    * An absent entry means "leave the template's default alone".
    */
   reasoning: Record<string, string>
+  /**
+   * An update being fetched, or null when none is. Held here rather than in the Settings page so
+   * that coming back to it mid-download still shows the transfer, and a failure that happens while
+   * the page is away is there to be read when it returns.
+   */
+  updateProgress: { done: number; total: number } | null
+  /** Why the last attempt to install an update did not go through. */
+  updateError: string | null
 }
 
 export interface Toast {
@@ -251,7 +259,9 @@ const state: StreamState = {
   toasts: [],
   railOpen: false,
   resyncTick: 0,
-  reasoning: {}
+  reasoning: {},
+  updateProgress: null,
+  updateError: null
 }
 
 const listeners = new Set<() => void>()
@@ -293,7 +303,9 @@ function emitChange(): void {
     toasts: [...state.toasts],
     railOpen: state.railOpen,
     resyncTick: state.resyncTick,
-    reasoning: { ...state.reasoning }
+    reasoning: { ...state.reasoning },
+    updateProgress: state.updateProgress ? { ...state.updateProgress } : null,
+    updateError: state.updateError
   }
   listeners.forEach((l) => l())
 }
@@ -440,6 +452,7 @@ export function clearFor(id: string): void {
     delete state.stateTicks[key]
   }
   delete state.speed[id]
+  drafts.delete(id)
   for (const messageId of frameOwners.get(id) ?? []) delete state.toolFrames[messageId]
   frameOwners.delete(id)
   emitChange()
@@ -472,6 +485,45 @@ export function setReasoning(id: string, choice: string | null): void {
  */
 export const DRAFT_CHAT = 'draft:chat'
 export const DRAFT_AGENT = 'draft:agent'
+
+/**
+ * Unsent message text, by conversation (or the draft key before one exists).
+ *
+ * The composer is component state and views are unmounted when the user navigates, so a prompt
+ * typed and then left for another page was gone on return while the selection beside it survived.
+ * Text only and in memory like everything else here. It is not part of the snapshot: the composer
+ * holds the live text itself, and writing a keystroke into the store would re-render every
+ * subscriber for nothing.
+ */
+const drafts = new Map<string, string>()
+
+export function getDraft(key: string): string {
+  return drafts.get(key) ?? ''
+}
+
+export function setDraft(key: string, text: string): void {
+  if (text) drafts.set(key, text)
+  else drafts.delete(key)
+}
+
+/** Move the draft typed before a conversation existed onto the one just created for it. */
+export function adoptDraft(fromId: string, toId: string): void {
+  const text = drafts.get(fromId)
+  if (!text) return
+  drafts.delete(fromId)
+  if (!drafts.get(toId)) drafts.set(toId, text)
+}
+
+/**
+ * Give words back to a conversation's draft after a send that did not go through, without
+ * overwriting anything typed there since. Returns the draft as it now stands.
+ */
+export function restoreDraft(key: string, text: string): string {
+  const now = getDraft(key)
+  if (now) return now
+  setDraft(key, text)
+  return text
+}
 
 /** Carry the draft choice onto the conversation that has just been created for it. */
 export function adoptReasoning(fromId: string, toId: string): void {
@@ -556,8 +608,42 @@ export function dropPending(id: string): void {
 
 // ---------------------------------------------------------------- subscriptions
 
+/**
+ * Download and install an update.
+ *
+ * Started here rather than from the Settings page so its outcome has somewhere to land when the
+ * page has been left: progress arrives on `update:progress` for as long as the transfer runs, and
+ * a refusal or failure ends the progress and keeps the reason for the page to show on return.
+ */
+export async function installUpdate(url: string | null, expectedBytes: number): Promise<void> {
+  if (state.updateProgress) return
+  // Set before awaiting: the first progress frame can be a second or more away on a slow link,
+  // and the button must stop looking clickable immediately.
+  state.updateProgress = { done: 0, total: expectedBytes }
+  state.updateError = null
+  emitChange()
+  try {
+    const r = await invoke<{ ok: boolean; message: string }>('update:apply', url)
+    if (!r?.ok) {
+      state.updateProgress = null
+      state.updateError = r?.message ?? 'The update could not be applied.'
+      emitChange()
+    }
+  } catch (err) {
+    state.updateProgress = null
+    state.updateError = errorMessage(err)
+    emitChange()
+  }
+}
+
 /** Wired once at import. Nothing here is torn down, because nothing here is owned by a view. */
 function wire(): void {
+  on<{ done: number; total: number }>('update:progress', (p) => {
+    // Also from an install started in another window: the transfer is the machine's, not this page's.
+    state.updateProgress = { done: p.done, total: p.total }
+    emitChange()
+  })
+
   // A remote browser lost its event stream for a while: what the main process said meanwhile is
   // gone, so views re-read the open conversation (the database has every finished message).
   onResync(() => {

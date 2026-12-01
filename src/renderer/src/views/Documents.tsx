@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { errorMessage, fmtBytes, invoke, on } from '../lib/api'
+import { latestOnly } from '../lib/optimistic'
 import { isActivateKey, isPlainEnter } from '../lib/keys'
 import ConfirmDialog from '../components/ConfirmDialog'
 import EmptyState from '../components/EmptyState'
@@ -60,15 +61,39 @@ export default function Documents(): JSX.Element {
     return off
   }, [activeId])
 
+  /*
+   * Which collection is open, readable from a function that started before the user moved on.
+   *
+   * Adding files can run for minutes and deleting a document is a round trip; both read the list
+   * again afterwards with the id they started on, and that must not drag the selection back or put
+   * another collection's documents under the one now showing.
+   */
+  const openRef = useRef<string | null>(null)
+  openRef.current = activeId
+  const docRequests = useRef(latestOnly())
+
+  // Reads a collection's documents; applies them only if it is still the open one and the latest read.
   const loadDocs = async (collectionId: string): Promise<void> => {
-    setActiveId(collectionId)
-    setHits([])
+    const token = docRequests.current.next()
     try {
-      setDocuments(await invoke<DocumentRecord[]>('rag:documents', { collectionId }))
+      const docs = await invoke<DocumentRecord[]>('rag:documents', { collectionId })
+      if (!docRequests.current.isCurrent(token) || openRef.current !== collectionId) return
+      setHits([])
+      setDocuments(docs)
     } catch (err) {
+      if (!docRequests.current.isCurrent(token) || openRef.current !== collectionId) return
       setDocuments([])
       setError(errorMessage(err))
     }
+  }
+
+  // The user picked a collection: show it empty at once rather than under the previous one's list.
+  const openCollection = (collectionId: string): void => {
+    openRef.current = collectionId
+    setActiveId(collectionId)
+    setDocuments([])
+    setHits([])
+    void loadDocs(collectionId)
   }
 
   // Protected, unlocked or locked: the list says so, and the open collection is read again.
@@ -113,6 +138,8 @@ export default function Documents(): JSX.Element {
     setError(null)
     try {
       await invoke('rag:delete-collection', activeId)
+      docRequests.current.cancel()
+      openRef.current = null
       setActiveId(null)
       setDocuments([])
     } catch (err) {
@@ -141,10 +168,13 @@ export default function Documents(): JSX.Element {
   const search = async (): Promise<void> => {
     if (!query.trim() || !activeId) return
     setError(null)
+    const collectionId = activeId
     try {
-      setHits(await invoke('rag:retrieve', query, { collectionId: activeId }))
+      const found = await invoke<typeof hits>('rag:retrieve', query, { collectionId })
+      // Still the collection the question was asked of?
+      if (openRef.current === collectionId) setHits(found)
     } catch (err) {
-      setError(errorMessage(err))
+      if (openRef.current === collectionId) setError(errorMessage(err))
     }
   }
 
@@ -196,9 +226,9 @@ export default function Documents(): JSX.Element {
               onKeyDown={(e) => {
                 if (!isActivateKey(e)) return
                 e.preventDefault()
-                void loadDocs(c.id)
+                openCollection(c.id)
               }}
-              onClick={() => void loadDocs(c.id)}
+              onClick={() => openCollection(c.id)}
               data-testid="collection-item"
               data-id={c.id}
             >

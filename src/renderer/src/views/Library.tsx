@@ -843,10 +843,15 @@ export default function Library({
                       </ul>
                     </details>
                   )}
-
-                  <AdvancedPlacement model={selected} value={overrides} onApply={(o) => void replan(o)} busy={busy} />
                 </>
               )}
+
+              {/*
+                * Outside the success branch, so it outlives every re-plan: replan() empties `fit`
+                * while it runs and a failed plan leaves only an error, and unmounting the form there
+                * threw away what was typed and the way back to automatic.
+                */}
+              <AdvancedPlacement model={selected} value={overrides} onApply={(o) => void replan(o)} busy={busy || !fit} />
             </div>
 
             {/* One decision at the foot: the plan picked above. */}

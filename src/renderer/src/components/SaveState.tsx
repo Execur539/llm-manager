@@ -192,14 +192,17 @@ export function SaveStateButton({
 }): JSX.Element | null {
   const stream = useStream()
   const saving = stateKey ? stream.savingStates[stateKey] : undefined
-  const [asking, setAsking] = useState(false)
-  const busy = asking || !!saving
+  // The conversation a save was asked for, not just whether one was: this button is not remounted
+  // when another conversation opens, and a save of one must not make the next one read as saving.
+  const [asking, setAsking] = useState<string | null>(null)
+  const askingNow = asking === stateKey
+  const busy = askingNow || !!saving
   if (!stateKey || !hasMessages) return null
 
   const save = async (): Promise<void> => {
     if (busy) return
     const key = stateKey
-    setAsking(true)
+    setAsking(key)
     try {
       const r = await invoke<SaveResult>('state:save', key)
       if (!r.ok) toast(r.why, 'info')
@@ -207,7 +210,7 @@ export function SaveStateButton({
     } catch (err) {
       toast(`Could not save: ${err instanceof Error ? err.message : String(err)}`, 'error')
     } finally {
-      setAsking(false)
+      setAsking((now) => (now === key ? null : now))
     }
   }
 
@@ -216,7 +219,7 @@ export function SaveStateButton({
   else if (saving?.stage === 'reading') label = saving.percent !== null ? `Reading ${saving.percent}%` : 'Reading…'
   else if (saving) {
     label = saving.percent !== null ? `Saving ${saving.percent}%` : saving.bytes ? `Saving ${fmtBytes(saving.bytes)}` : 'Saving…'
-  } else if (asking) label = 'Saving…'
+  } else if (askingNow) label = 'Saving…'
   else label = allSaved ? 'Saved' : 'Save state'
 
   const title = saving?.stage === 'waiting'
