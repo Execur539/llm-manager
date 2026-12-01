@@ -1385,6 +1385,9 @@ const scenarios = {
       const group = page.getByTestId('image-editing')
       await group.waitFor({ timeout: 10000 })
       report.check('image-tool', 'the session is listed in Settings with its step', /fixture[^]*1 step/.test((await group.innerText()) ?? ''), (await group.innerText()).slice(0, 300))
+      await group.scrollIntoViewIfNeeded()
+      await page.waitForTimeout(300)
+      await shot(page, 'image-editing-settings')
     })
   },
 
