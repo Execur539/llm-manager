@@ -33,6 +33,17 @@ const CACHE_DIR = path.join(APPDATA_DIR, 'fit-cache')
 const memory = new Map<string, DryRun>()
 /** Model files whose dry run failed, and until when not to try them again. A failure says nothing about other models. */
 const failedUntil = new Map<string, number>()
+/** Dry runs under way, by key: a second ask for the same plan waits for the first instead of starting another process. */
+const inFlight = new Map<string, Promise<DryRun | null>>()
+
+/** Run `work` once per key at a time; callers that arrive meanwhile share its result. */
+export function shareInFlight<T>(running: Map<string, Promise<T>>, key: string, work: () => Promise<T>): Promise<T> {
+  const existing = running.get(key)
+  if (existing) return existing
+  const started = work().finally(() => running.delete(key))
+  running.set(key, started)
+  return started
+}
 
 function fitExe(backend: Backend): string {
   return path.join(path.dirname(llamaServerPath(backend)), 'llama-fit-params.exe')
@@ -67,7 +78,10 @@ function writeDisk(modelPath: string, key: string, result: DryRun): void {
     // The most recent few hundred configurations of a model are plenty; drop the oldest beyond that.
     const keys = Object.keys(all)
     for (const k of keys.slice(0, Math.max(0, keys.length - 300))) delete all[k]
-    fs.writeFileSync(cacheFile(modelPath), JSON.stringify(all))
+    // Beside and renamed over, so a cut mid-write leaves the old cache, not a truncated one that reads as empty.
+    const file = cacheFile(modelPath)
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(all))
+    fs.renameSync(`${file}.tmp`, file)
   } catch (err) {
     logger.warn('autofit', 'could not keep a memory measurement', err)
   }
@@ -112,12 +126,20 @@ export async function measurePlan(model: ModelRecord, plan: FitPlan, backend: Ba
     return hit
   }
 
+  return shareInFlight(inFlight, key, () => dryRun(model, plan, exe, args, key))
+}
+
+async function dryRun(model: ModelRecord, plan: FitPlan, exe: string, args: string[], key: string): Promise<DryRun | null> {
   const started = Date.now()
+  let timedOut = false
   const result = await new Promise<DryRun | null>((resolve) => {
     let out = ''
     let err = ''
     const child = spawn(exe, args, { windowsHide: true, env: childEnv() })
-    const timer = setTimeout(() => child.kill(), 60_000)
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill()
+    }, 60_000)
     child.stdout.on('data', (d: Buffer) => (out += d.toString()))
     child.stderr.on('data', (d: Buffer) => {
       err += d.toString()
@@ -137,7 +159,8 @@ export async function measurePlan(model: ModelRecord, plan: FitPlan, backend: Ba
 
   if (!result) {
     // A model whose dry run fails will fail again; stop trying it for a while rather than costing every plan.
-    failedUntil.set(model.path, Date.now() + 10 * 60_000)
+    // A run that was only slow (killed at the time limit, on a busy disk say) says nothing of the kind.
+    if (!timedOut) failedUntil.set(model.path, Date.now() + 10 * 60_000)
     return null
   }
   logger.info('autofit', `measured a plan in ${Date.now() - started} ms`, {

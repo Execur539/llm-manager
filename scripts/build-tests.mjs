@@ -38,7 +38,9 @@ await build({
     reuseMeter: path.join(ROOT, 'src/main/runtime/reuse-meter.ts'),
     promptState: path.join(ROOT, 'src/main/agent/prompt-state.ts'),
     stateCache: path.join(ROOT, 'src/main/runtime/state-cache.ts'),
-    speed: path.join(ROOT, 'src/main/autofit/speed.ts')
+    speed: path.join(ROOT, 'src/main/autofit/speed.ts'),
+    relocation: path.join(ROOT, 'src/main/models/relocation.ts'),
+    measure: path.join(ROOT, 'src/main/autofit/measure.ts')
   },
   outdir: path.join(ROOT, 'scripts/built'),
   bundle: true,
