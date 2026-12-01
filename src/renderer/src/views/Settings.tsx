@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { AppSettings, ModelRecord } from '@shared/types'
 import { RECOMMENDED_SUMMARIZER } from '@shared/summarizer'
-import { invoke, on, fmtBytes } from '../lib/api'
+import { errorMessage, invoke, on, fmtBytes } from '../lib/api'
 import ConfirmDialog from '../components/ConfirmDialog'
 import NumberField from '../components/NumberField'
 import { Toolbar } from '../lib/shell'
@@ -121,6 +121,10 @@ export default function Settings({
   const [update, setUpdate] = useState<{ available: boolean; latestVersion: string | null; notes: string | null; downloadUrl: string | null; bytes?: number; error?: string; previousFailure?: string } | null>(null)
   const [version, setVersion] = useState('')
   const [info, setInfo] = useState<string | null>(null)
+  /** Why the settings themselves could not be read, with a way to try again. */
+  const [loadError, setLoadError] = useState<string | null>(null)
+  /** An update check is in flight. */
+  const [checking, setChecking] = useState(false)
   /** Why the last attempt to install an update did not start, shown where it was pressed. */
   const [updateError, setUpdateError] = useState<string | null>(null)
   const [confirmHardBlocks, setConfirmHardBlocks] = useState(false)
@@ -154,15 +158,34 @@ export default function Settings({
   const [mcpCommand, setMcpCommand] = useState('')
   const [mcpArgs, setMcpArgs] = useState('')
 
+  /*
+   * Each read stands alone.
+   *
+   * They used to run one after another with no catch, so one handler throwing (a missing vendor
+   * folder, an MCP server that would not start) left the page on "Loading…" for good. Now the
+   * page shows what could be read; only the settings themselves are essential, and when those
+   * fail there is a message with a way to retry.
+   */
   const refresh = async (): Promise<void> => {
-    setSettings(await invoke<AppSettings>('settings:get'))
-    setMissing(await invoke<string[]>('runtime:missing-binaries'))
-    setPaths(await invoke('app:paths'))
-    setMcp(await invoke<McpStatus[]>('mcp:list'))
-    setMemory(await invoke<MemoryEntry[]>('agent:memory'))
-    // Refused over the web interface, where this card is simply not shown.
-    setLogins(await invoke<NonNullable<typeof logins>>('credentials:list').catch(() => null))
-    setVersion(await invoke<string>('app:version'))
+    setLoadError(null)
+    const [s, miss, p, m, mem, lg, v] = await Promise.allSettled([
+      invoke<AppSettings>('settings:get'),
+      invoke<string[]>('runtime:missing-binaries'),
+      invoke<{ exeDir: string; modelsDir: string }>('app:paths'),
+      invoke<McpStatus[]>('mcp:list'),
+      invoke<MemoryEntry[]>('agent:memory'),
+      // Refused over the web interface, where this card is simply not shown.
+      invoke<NonNullable<typeof logins>>('credentials:list'),
+      invoke<string>('app:version')
+    ])
+    if (s.status === 'fulfilled') setSettings(s.value)
+    else setLoadError(errorMessage(s.reason))
+    if (miss.status === 'fulfilled') setMissing(miss.value)
+    if (p.status === 'fulfilled') setPaths(p.value)
+    if (m.status === 'fulfilled') setMcp(m.value)
+    if (mem.status === 'fulfilled') setMemory(mem.value)
+    setLogins(lg.status === 'fulfilled' ? lg.value : null)
+    if (v.status === 'fulfilled') setVersion(v.value)
   }
 
   useEffect(() => {
@@ -171,10 +194,25 @@ export default function Settings({
     return off
   }, [])
 
-  if (!settings) return <div className="empty">Loading…</div>
+  if (!settings) {
+    if (!loadError) return <div className="empty">Loading…</div>
+    return (
+      <div className="card error-card">
+        <span className="badge bad">error</span> Settings could not be read: {loadError}
+        <div style={{ marginTop: 10 }}>
+          <button onClick={() => void refresh()}>Try again</button>
+        </div>
+      </div>
+    )
+  }
 
   const patch = async (p: Partial<AppSettings>): Promise<void> => {
-    setSettings(await invoke<AppSettings>('settings:patch', p))
+    try {
+      setSettings(await invoke<AppSettings>('settings:patch', p))
+    } catch (err) {
+      // The page keeps showing what is stored, which is what a rejected change left in force.
+      setInfo(`Could not save that setting: ${errorMessage(err)}`)
+    }
   }
 
   // Small models only: one near the size of a chat model would take the time it exists to save.
@@ -191,7 +229,7 @@ export default function Settings({
       setHelperDownload('queued')
       setInfo(`Downloading ${RECOMMENDED_SUMMARIZER.label}. Progress is under Find a model; it can be picked here once it finishes.`)
     } catch (err) {
-      setInfo(`Could not start the download: ${err instanceof Error ? err.message : String(err)}`)
+      setInfo(`Could not start the download: ${errorMessage(err)}`)
     }
   }
 
@@ -1163,15 +1201,32 @@ export default function Settings({
             </h2>
             <div className="row" style={{ flexWrap: 'wrap' }}>
               <button
+                disabled={checking}
                 onClick={async () => {
-                  const result = await invoke<typeof update>('update:check')
-                  setUpdate(result)
-                  if (result && !result.available) setInfo(result.error ?? 'You are on the latest version.')
+                  setChecking(true)
+                  try {
+                    const result = await invoke<typeof update>('update:check')
+                    setUpdate(result)
+                    if (result && !result.available) setInfo(result.error ?? 'You are on the latest version.')
+                  } catch (err) {
+                    setInfo(`Could not check for updates: ${errorMessage(err)}`)
+                  } finally {
+                    setChecking(false)
+                  }
                 }}
               >
-                Check for updates
+                {checking ? 'Checking…' : 'Check for updates'}
               </button>
-              <button onClick={async () => { const p = await invoke<string>('diagnostics:reveal'); setInfo(`Diagnostics written to ${p}`) }}>
+              <button
+                onClick={async () => {
+                  try {
+                    const p = await invoke<string>('diagnostics:reveal')
+                    setInfo(`Diagnostics written to ${p}`)
+                  } catch (err) {
+                    setInfo(`Could not write diagnostics: ${errorMessage(err)}`)
+                  }
+                }}
+              >
                 Copy diagnostics
               </button>
             </div>
