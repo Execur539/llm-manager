@@ -153,6 +153,34 @@ section('Library: stray shards, projector pairing, and a failing index save')
   const sibling = [P('sub', 'qwen.gguf'), P('other', 'mmproj-x.gguf')]
   check('a projector in another folder is never used', lib.findMmproj(P('sub', 'qwen.gguf'), sibling) === null)
 
+  // Sibling versions that share a long name prefix each keep their own projector.
+  const versions = [
+    P('mistral-small-3.1-24b-q4_k_m.gguf'),
+    P('mistral-small-3.2-24b-q4_k_m.gguf'),
+    P('mmproj-mistral-small-3.1-24b-f16.gguf'),
+    P('mmproj-mistral-small-3.2-24b-f16.gguf')
+  ]
+  check('sibling versions each get their own projector',
+    lib.findMmproj(versions[0], versions) === versions[2] && lib.findMmproj(versions[1], versions) === versions[3])
+
+  // Partial downloads sit in a .partial folder beside each repo's files, not at the top.
+  {
+    const models = path.join(SCRATCH, 'diskusage')
+    const put = (rel, size) => {
+      const f = path.join(models, rel)
+      fs.mkdirSync(path.dirname(f), { recursive: true })
+      fs.writeFileSync(f, Buffer.alloc(size))
+    }
+    put('org-repo/.partial/x.gguf.part', 1000)
+    put('org-repo/.partial/x.gguf.part.parts', 24)
+    put('.partial/y.gguf.part', 100)
+    put('org-repo/.partial/notes.txt', 5000) // not one of the queue's files
+    put('org-repo/done.gguf', 7)
+    const usage = await lib.libraryDiskUsage(models)
+    check('the partial-download figure counts every .partial folder', usage.partialBytes === 1124, String(usage.partialBytes))
+    check('and the finished models are counted apart', usage.fileCount === 1 && usage.totalBytes === 7)
+  }
+
   // A real scan over a folder with strays, then one whose index cannot be written.
   const dir = path.join(SCRATCH, 'scan')
   fs.mkdirSync(dir, { recursive: true })

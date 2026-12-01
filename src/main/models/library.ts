@@ -194,7 +194,26 @@ export function findMmproj(modelPath: string, allFiles: string[], entries: Model
 
   // Prefer one whose name shares the model's stem.
   const stem = base.replace(/[-_.](q\d.*|f16|f32|bf16)$/i, '')
-  const exact = candidates.find((c) => path.basename(c).toLowerCase().includes(stem.slice(0, 12)))
+  // Sibling versions share their first letters (mistral-small-3.1, mistral-small-3.2), so of the
+  // names that qualify, the one that carries the most of this model's stem is its own.
+  const key = stem.slice(0, 12)
+  const agreement = (c: string): number => {
+    const name = path.basename(c).toLowerCase()
+    const at = name.indexOf(key)
+    if (at < 0) return -1
+    let n = 0
+    while (n < stem.length && at + n < name.length && name[at + n] === stem[n]) n++
+    return n
+  }
+  let exact: string | null = null
+  let best = -1
+  for (const c of candidates) {
+    const a = agreement(c)
+    if (a > best) {
+      best = a
+      exact = c
+    }
+  }
   if (exact) return exact
   const dirKey = (f: string): string => path.dirname(f).toLowerCase()
   const siblings = entries.filter((e) => dirKey(e.head) === dirKey(modelPath))
@@ -448,6 +467,34 @@ function autoTags(quant: string, ctx: number, caps: ModelCapabilities, bytes: nu
   return tags
 }
 
+/**
+ * Bytes held by unfinished downloads. The queue keeps each file's partial in a `.partial` folder
+ * beside its destination (one per repo folder under the models folder), not in one at the top, so
+ * every `.partial` folder to a few levels down is counted, by the names the queue writes.
+ */
+async function partialDownloadBytes(root: string, depth = 0): Promise<number> {
+  if (depth > 4) return 0
+  let entries: fs.Dirent[]
+  try {
+    entries = await fsp.readdir(root, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let bytes = 0
+  for (const e of entries) {
+    const full = path.join(root, e.name)
+    if (e.isDirectory() && e.name === '.partial') {
+      for (const name of await fsp.readdir(full).catch(() => [] as string[])) {
+        if (!/\.part(\.parts(\.tmp)?|\.prealloc)?$/.test(name)) continue
+        bytes += await fsp.stat(path.join(full, name)).then((st) => (st.isFile() ? st.size : 0)).catch(() => 0)
+      }
+    } else if (e.isDirectory() && !e.name.startsWith('.')) {
+      bytes += await partialDownloadBytes(full, depth + 1)
+    }
+  }
+  return bytes
+}
+
 /** Disk usage summary for the library page. */
 export async function libraryDiskUsage(modelsDir: string): Promise<{
   totalBytes: number
@@ -470,16 +517,7 @@ export async function libraryDiskUsage(modelsDir: string): Promise<{
     }
   }
 
-  const partialDir = path.join(modelsDir, '.partial')
-  if (fs.existsSync(partialDir)) {
-    for (const f of await fsp.readdir(partialDir)) {
-      try {
-        partialBytes += (await fsp.stat(path.join(partialDir, f))).size
-      } catch {
-        /* skip */
-      }
-    }
-  }
+  if (fs.existsSync(modelsDir)) partialBytes = await partialDownloadBytes(modelsDir)
 
   let freeBytes = 0
   try {
