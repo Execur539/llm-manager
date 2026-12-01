@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { errorMessage, invoke, on, fmtDuration } from '../lib/api'
 import { commitSetting } from '../lib/optimistic'
+import ConfirmDialog from '../components/ConfirmDialog'
 import NumberField from '../components/NumberField'
 import { Toolbar } from '../lib/shell'
 
@@ -50,6 +51,8 @@ export default function ServerView(): JSX.Element {
   const [jitLoad, setJitLoad] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
+  const [keyCopied, setKeyCopied] = useState(false)
+  const [confirmReplace, setConfirmReplace] = useState(false)
 
   useEffect(() => {
     void invoke<ServerStatus>('server:status').then(setStatus).catch(() => undefined)
@@ -105,6 +108,15 @@ export default function ServerView(): JSX.Element {
       read: (saved) => saved.server[key],
       fail: (err) => setError(errorMessage(err))
     })
+  }
+
+  const generateKey = async (): Promise<void> => {
+    try {
+      setApiKey(await invoke<string>('server:generate-key'))
+      setStatus(await invoke<ServerStatus>('server:status'))
+    } catch (err) {
+      setError(errorMessage(err))
+    }
   }
 
   const baseUrl = `http://127.0.0.1:${status.port ?? port}/v1`
@@ -193,11 +205,25 @@ export default function ServerView(): JSX.Element {
             </div>
             <div className="setting-control">
               {apiKey && <code className="server-key">{apiKey}</code>}
+              {apiKey && (
+                <button
+                  className="ghost tiny"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(apiKey).then(
+                      () => {
+                        setKeyCopied(true)
+                        setTimeout(() => setKeyCopied(false), 1500)
+                      },
+                      () => setError('Could not copy the key; select it and copy by hand.')
+                    )
+                  }}
+                  data-testid="server-key-copy"
+                >
+                  {keyCopied ? 'Copied' : 'Copy'}
+                </button>
+              )}
               <button
-                onClick={async () => {
-                  setApiKey(await invoke<string>('server:generate-key'))
-                  setStatus(await invoke<ServerStatus>('server:status'))
-                }}
+                onClick={() => (status.hasApiKey ? setConfirmReplace(true) : void generateKey())}
               >
                 {status.hasApiKey ? 'Replace' : 'Generate'}
               </button>
@@ -234,6 +260,19 @@ export default function ServerView(): JSX.Element {
         )}
       </div>
 
+      <ConfirmDialog
+        open={confirmReplace}
+        title="Replace the API key?"
+        body="The current key stops working at once. Every app or script that uses it will be refused until you give it the new key."
+        confirmLabel="Replace key"
+        danger
+        onConfirm={() => {
+          setConfirmReplace(false)
+          void generateKey()
+        }}
+        onCancel={() => setConfirmReplace(false)}
+      />
+
       <div className="card">
         <div className="card-title">Endpoints</div>
         <div className="endpoint-list">
@@ -263,6 +302,7 @@ export default function ServerView(): JSX.Element {
                   <th>Model</th>
                   <th>Tokens</th>
                   <th>Duration</th>
+                  <th>Status</th>
                   <th>Client</th>
                 </tr>
               </thead>
@@ -274,6 +314,9 @@ export default function ServerView(): JSX.Element {
                     <td className="truncate" style={{ maxWidth: 180 }}>{r.modelId ?? '—'}</td>
                     <td>{r.tokensOut || '—'}</td>
                     <td>{fmtDuration(r.ms)}</td>
+                    <td>
+                      {r.status >= 400 ? <span className="badge bad">{r.status}</span> : <span className="faint">{r.status ?? '—'}</span>}
+                    </td>
                     <td>
                       <span className={`badge ${r.client === 'local' ? '' : 'warn'}`}>{r.client}</span>
                     </td>
