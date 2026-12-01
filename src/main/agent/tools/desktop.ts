@@ -20,13 +20,14 @@ import type { Tool, ToolContext } from './base'
 import { schema, str, int, bool } from './base'
 import { DPI_AWARE } from './screen-space'
 import { psLiteral } from './psquote'
+import { withUtf8Output } from './ps-utf8'
 
 const exec = promisify(execFile)
 
 async function powershell(script: string, ctx: ToolContext, timeoutMs = 60_000): Promise<string> {
   const { stdout } = await exec(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', withUtf8Output(script)],
     { timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, signal: ctx.signal, cwd: ctx.cwd }
   )
   return stdout

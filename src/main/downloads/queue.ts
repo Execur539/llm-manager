@@ -144,6 +144,57 @@ function isLocalFsError(err: unknown): boolean {
   return typeof code === 'string' && LOCAL_FS_CODES.has(code)
 }
 
+/**
+ * What a rename fails with on Windows while something else has the file open: EPERM or EBUSY for a
+ * sharing violation, and sometimes EACCES. Unlike the same codes from a path that cannot be
+ * written, these pass by themselves.
+ */
+const RENAME_BUSY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+/**
+ * Move a finished file into place, waiting out a short hold on it.
+ *
+ * A multi-gigabyte file that has just been written is routinely opened by Windows Defender's
+ * real-time scan or the search indexer, and a rename fails with a sharing violation for as long as
+ * that lasts. Parked at once as "could not write to disk", the row waited for the user to press
+ * Resume on a download that was complete and verified. This retries those codes with a short
+ * back-off (about fifteen seconds in all) and only then gives the error up; any other error, and
+ * a pause or cancel, stop it at once.
+ */
+export async function renameWithRetry(
+  from: string,
+  to: string,
+  opts: {
+    signal?: AbortSignal
+    tries?: number
+    delayMs?: number
+    rename?: (from: string, to: string) => Promise<void>
+  } = {}
+): Promise<void> {
+  const tries = opts.tries ?? 20
+  const delay = opts.delayMs ?? 750
+  const rename = opts.rename ?? ((a, b) => fsp.rename(a, b))
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rename(from, to)
+      return
+    } catch (err) {
+      const code = (err as { code?: unknown } | null)?.code
+      const busy = typeof code === 'string' && RENAME_BUSY_CODES.has(code)
+      if (!busy || attempt >= tries || opts.signal?.aborted) throw err
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, delay)
+        function done(): void {
+          clearTimeout(timer)
+          opts.signal?.removeEventListener('abort', done)
+          resolve()
+        }
+        opts.signal?.addEventListener('abort', done, { once: true })
+      })
+    }
+  }
+}
+
 /** A resume record that is well-formed enough to trust; anything else is treated as absent. */
 function validParts(saved: unknown): saved is PartsFile {
   const r = saved as Partial<PartsFile> | null
@@ -441,7 +492,7 @@ class DownloadQueue extends EventEmitter {
         // A resume that finds everything already on disk still has to be checked — this is the
         // path a download interrupted during verification comes back through.
         await this.verify(item, partial, controller.signal)
-        await this.finalise(item, partial, partsFile)
+        await this.finalise(item, partial, partsFile, controller.signal)
         return { settled: true, error: '' }
       }
 
@@ -469,7 +520,7 @@ class DownloadQueue extends EventEmitter {
       // library looking like a good one.
       await this.verify(item, partial, controller.signal)
 
-      await this.finalise(item, partial, partsFile)
+      await this.finalise(item, partial, partsFile, controller.signal)
       return { settled: true, error: '' }
     } catch (err) {
       this.speeds.delete(item.id)
@@ -869,8 +920,8 @@ class DownloadQueue extends EventEmitter {
     )
   }
 
-  private async finalise(item: DownloadItem, partial: string, partsFile?: string): Promise<void> {
-    await fsp.rename(partial, item.dest)
+  private async finalise(item: DownloadItem, partial: string, partsFile: string | undefined, signal: AbortSignal): Promise<void> {
+    await renameWithRetry(partial, item.dest, { signal })
     // The resume record only describes a transfer in progress; a finished file must not leave
     // one behind for a later download of the same name to pick up.
     if (partsFile) {

@@ -102,6 +102,7 @@ await build({
     browser: path.join(ROOT, 'src/main/agent/tools/browser.ts'),
     exec: path.join(ROOT, 'src/main/agent/tools/exec.ts'),
     filesystem: path.join(ROOT, 'src/main/agent/tools/filesystem.ts'),
+    psUtf8: path.join(ROOT, 'src/main/agent/tools/ps-utf8.ts'),
     workflow: path.join(ROOT, 'src/main/agent/tools/workflow.ts'),
     base: path.join(ROOT, 'src/main/agent/tools/base.ts')
   },
@@ -126,6 +127,7 @@ const { BidiSession } = await load('bidi')
 const { summariseTranscript, COMPACTION_FAILED, llama } = data
 const { BidiDriver, browserTools } = await load('browser')
 const { filesystemTools } = await load('filesystem')
+const { withUtf8Output } = await load('psUtf8')
 const { workflowTools } = await load('workflow')
 const tool = (list, name) => list.find((t) => t.name === name)
 const ctxFor = (over = {}) => ({
@@ -219,15 +221,34 @@ try {
   section('run_elevated: the script is on the command line, not in a file')
   {
     const script = "Write-Output 'h\u00e9llo \u2192 world'\r\nGet-Date"
-    const { launcher, encoded } = buildElevatedLauncher(script, 'C:\\Temp\\it\'s.log')
+    const { launcher, encoded } = buildElevatedLauncher(script, 'C:\\Temp\\it\'s.log', 'D:\\proj')
     const body = Buffer.from(encoded, 'base64').toString('utf16le')
     check('the encoded command carries the script text', body.includes(script))
     check('the output path is quoted for PowerShell', body.includes("'C:\\Temp\\it''s.log'"))
-    const typo = buildElevatedLauncher('x', 'C:\Temp\it’s.log')
+    const typo = buildElevatedLauncher('x', 'C:\Temp\it’s.log', 'D:\proj')
     check('a typographic quote in the output path is doubled too', Buffer.from(typo.encoded, 'base64').toString('utf16le').includes("'C:\Temp\it’’s.log'"))
     check('the launcher runs it with -EncodedCommand and never -File', launcher.includes('-EncodedCommand') && !/-File\b/.test(launcher))
+    const locate = buildElevatedLauncher('Remove-Item .\\build', 'C:\\Temp\\out.log', "D:\\it's proj")
+    const located = Buffer.from(locate.encoded, 'base64').toString('utf16le')
+    check('the elevated script starts in the caller\'s folder, not System32', located.includes("Set-Location -LiteralPath 'D:\\it''s proj' -ErrorAction Stop") && located.indexOf('Set-Location') < located.indexOf('Remove-Item'), located)
     check('a script past the limit is refused before anything runs',
       /run_elevated takes at most/.test((await rejects(tool(execTools, 'run_elevated').run({ command: 'x'.repeat(ELEVATED_MAX_CHARS + 1) }, ctxFor()))) ?? ''))
+  }
+
+  // ------------------------------------------------------------ PowerShell output encoding
+  section('desktop and system tools: PowerShell output arrives as UTF-8')
+  if (process.platform === 'win32') {
+    const want = 'Intel\u00ae \u2013 Core\u2122 \u65e5\u672c'
+    const got = execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', withUtf8Output('Write-Output ([string][char]0xAE + [char]0x2013 + [char]0x2122 + [char]0x65E5)')],
+      { encoding: 'utf8', windowsHide: true, timeout: 20000 }
+    ).trim()
+    check('non-ASCII text round-trips through a -Command script', got === '\u00ae\u2013\u2122\u65e5', JSON.stringify([got, want]))
+  }
+  for (const name of ['desktop', 'system']) {
+    const src = fs.readFileSync(path.join(ROOT, `src/main/agent/tools/${name}.ts`), 'utf8')
+    check(`${name}.ts starts every PowerShell script with the UTF-8 setting`, /'-Command', withUtf8Output\(script\)/.test(src))
   }
 
   // ------------------------------------------------------------ background jobs
@@ -285,6 +306,28 @@ try {
     await edit.run({ path: f, old_string: 'TARGET', new_string: 'done' }, ctxFor())
     const after = fs.readFileSync(f)
     check('a UTF-8 file with a byte-order mark keeps it', after.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) && after.toString('utf8').endsWith('caf\u00e9 done'))
+
+    // A CRLF file: read_file shows the model LF-only lines, so a multi-line old_string has LF breaks.
+    {
+      const crlfFile = path.join(WORK, 'crlf.txt')
+      const original = 'one();\r\ntwo();\r\nthree();\r\n'
+      fs.writeFileSync(crlfFile, original)
+      await edit.run({ path: crlfFile, old_string: 'one();\ntwo();', new_string: 'one();\nmiddle();\ntwo();' }, ctxFor())
+      check('edit_file matches a multi-line old_string in a CRLF file', fs.readFileSync(crlfFile, 'utf8') === 'one();\r\nmiddle();\r\ntwo();\r\nthree();\r\n', JSON.stringify(fs.readFileSync(crlfFile, 'utf8')))
+      fs.writeFileSync(crlfFile, original)
+      await multi.run({ path: crlfFile, edits: [{ old_string: 'two();\nthree();', new_string: 'two();\nextra();\nthree();' }, { old_string: 'one();', new_string: 'first();\nsecond();' }] }, ctxFor())
+      check('multi_edit does too, and writes its new text with CRLF', fs.readFileSync(crlfFile, 'utf8') === 'first();\r\nsecond();\r\ntwo();\r\nextra();\r\nthree();\r\n', JSON.stringify(fs.readFileSync(crlfFile, 'utf8')))
+      fs.writeFileSync(crlfFile, original)
+      await edit.run({ path: crlfFile, old_string: 'two();', new_string: 'a();\nb();' }, ctxFor())
+      check('a single-line old_string with a multi-line replacement leaves no mixed endings', !/(?<!\r)\n/.test(fs.readFileSync(crlfFile, 'utf8')), JSON.stringify(fs.readFileSync(crlfFile, 'utf8')))
+      const lfFile = path.join(WORK, 'lf.txt')
+      fs.writeFileSync(lfFile, 'one();\ntwo();\n')
+      await edit.run({ path: lfFile, old_string: 'one();\ntwo();', new_string: 'x();\ny();' }, ctxFor())
+      check('an LF file stays LF', fs.readFileSync(lfFile, 'utf8') === 'x();\ny();\n')
+      fs.writeFileSync(crlfFile, 'a\r\nb\r\nc')
+      const e4 = await rejects(edit.run({ path: crlfFile, old_string: 'a\nz', new_string: 'q' }, ctxFor()))
+      check('text that is not there still fails in a CRLF file', /not found/.test(e4 ?? '') && fs.readFileSync(crlfFile, 'utf8') === 'a\r\nb\r\nc', e4)
+    }
 
     // "false" as a string is false.
     fs.writeFileSync(f, 'a a a')

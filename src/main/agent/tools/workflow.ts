@@ -10,7 +10,7 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int, asBool, readTextStrict, clampInt } from './base'
+import { schema, str, int, asBool, readTextStrict, matchLineEndings, clampInt } from './base'
 
 function resolve(cwd: string, p: string): string {
   return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd, p)
@@ -67,9 +67,8 @@ const multiEdit: Tool = {
      * something that matches neither its plan nor its memory of the file.
      */
     edits.forEach((edit, i) => {
-      const oldStr = String(edit.old_string ?? '')
-      const newStr = String(edit.new_string ?? '')
-      if (!oldStr) throw new Error(`Edit ${i + 1}: old_string is empty.`)
+      if (!String(edit.old_string ?? '')) throw new Error(`Edit ${i + 1}: old_string is empty.`)
+      const { oldStr, newStr } = matchLineEndings(content, String(edit.old_string), String(edit.new_string ?? ''))
 
       const count = content.split(oldStr).length - 1
       if (count === 0) {

@@ -18,6 +18,7 @@ import { TOOL_OUTPUT_DIR } from '../../storage/paths'
 import type { ContentPart } from '../../runtime/llama'
 import { recordCapture } from './screen-space'
 import { psLiteral } from './psquote'
+import { withUtf8Output } from './ps-utf8'
 
 /** Scale a capture down to something a projector can actually resolve, then package it. */
 function screenPart(image: Electron.NativeImage): ContentPart {
@@ -43,7 +44,7 @@ const exec = promisify(execFile)
 async function powershell(script: string, timeoutMs = 20000, signal?: AbortSignal): Promise<string> {
   const { stdout } = await exec(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', withUtf8Output(script)],
     { timeout: timeoutMs, windowsHide: true, maxBuffer: 16 * 1024 * 1024, signal }
   )
   return stdout

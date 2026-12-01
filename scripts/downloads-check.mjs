@@ -46,7 +46,7 @@ fs.mkdirSync(models, { recursive: true })
 const out = path.join(work, 'queue.mjs')
 await esbuild.build({
   stdin: {
-    contents: `export { downloadQueue } from './src/main/downloads/queue'
+    contents: `export { downloadQueue, renameWithRetry } from './src/main/downloads/queue'
                export { run, get, all } from './src/main/storage/db'`,
     resolveDir: ROOT,
     loader: 'ts'
@@ -59,7 +59,7 @@ await esbuild.build({
   logLevel: 'error',
   alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(ROOT, 'scripts/electron-stub.mjs') }
 })
-const { downloadQueue: q, run, get, all } = await import(`file://${out.replace(/\\/g, '/')}`)
+const { downloadQueue: q, renameWithRetry, run, get, all } = await import(`file://${out.replace(/\\/g, '/')}`)
 q.setBackoffScale(0.02)
 
 const realFetch = globalThis.fetch
@@ -154,6 +154,42 @@ try {
     await sleep(400)
     check('remove during back-off stops the download', calls.length === before && idle() && !status(item.id))
     await clear()
+  }
+
+  // ------------------------------------------------------------ finished file held by a scanner
+  {
+    const busy = (code) => Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
+    let calls = 0
+    await renameWithRetry('a', 'b', {
+      delayMs: 1,
+      rename: async () => {
+        if (++calls < 4) throw busy(calls === 1 ? 'EPERM' : calls === 2 ? 'EBUSY' : 'EACCES')
+      }
+    })
+    check('a rename held by a scanner is retried until it goes through', calls === 4, String(calls))
+
+    calls = 0
+    const held = await renameWithRetry('a', 'b', { delayMs: 1, tries: 5, rename: async () => { calls++; throw busy('EPERM') } }).catch((e) => e)
+    check('and gives the error up once the tries are spent', held?.code === 'EPERM' && calls === 5, String(calls))
+
+    calls = 0
+    const gone = await renameWithRetry('a', 'b', { delayMs: 1, rename: async () => { calls++; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }) } }).catch((e) => e)
+    check('an error that waiting cannot fix is not retried', gone?.code === 'ENOENT' && calls === 1, String(calls))
+
+    calls = 0
+    const ac = new AbortController()
+    const paused = renameWithRetry('a', 'b', { delayMs: 60_000, signal: ac.signal, rename: async () => { calls++; throw busy('EPERM') } }).catch((e) => e)
+    await sleep(20)
+    ac.abort()
+    const stopped = await Promise.race([paused, sleep(2000).then(() => 'still waiting')])
+    check('a pause stops the waiting at once', stopped?.code === 'EPERM' && calls === 2, `${stopped?.code ?? stopped} after ${calls} calls`)
+
+    const src = path.join(models, 'rename-src.txt')
+    const dst = path.join(models, 'rename-dst.txt')
+    fs.writeFileSync(src, 'payload')
+    await renameWithRetry(src, dst)
+    check('the real rename still moves the file', fs.readFileSync(dst, 'utf8') === 'payload' && !fs.existsSync(src))
+    fs.rmSync(dst, { force: true })
   }
 
   // ------------------------------------------------------------ unwritable destination (NET-04)
