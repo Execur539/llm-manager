@@ -341,6 +341,96 @@ try {
       await server.stop()
     }
   }
+
+  console.log('\nThe key, /health and embeddings')
+  {
+    const { server, port } = await start('secret-key')
+    try {
+      const lower = await request(port, 'GET', '/v1/models', { headers: { Authorization: 'bearer secret-key' } })
+      check('the Bearer scheme is matched without regard to case', lower.status === 200, String(lower.status))
+      const wrong = await request(port, 'GET', '/v1/models', { headers: { Authorization: 'bearer not-it' } })
+      check('and a wrong key is still refused', wrong.status === 401)
+
+      current = { model: { filename: 'model-a.gguf', caps: { reasoning: null } } }
+      const here = JSON.parse((await request(port, 'GET', '/health')).body)
+      check('/health tells this machine what is loaded', here.status === 'ok' && here.loaded === 'model-a.gguf' && 'queue' in here, JSON.stringify(here))
+      server.clientKind = () => 'remote' // the test client is always loopback
+      const away = JSON.parse((await request(port, 'GET', '/health')).body)
+      check('but a network caller without the key learns only that it is up', JSON.stringify(away) === '{"status":"ok"}', JSON.stringify(away))
+      const awayKeyed = JSON.parse((await request(port, 'GET', '/health', { headers: { Authorization: 'Bearer secret-key' } })).body)
+      check('and one holding the key gets the full answer', awayKeyed.loaded === 'model-a.gguf', JSON.stringify(awayKeyed))
+    } finally {
+      await server.stop()
+    }
+    const open = await start(null)
+    try {
+      open.server.clientKind = () => 'remote'
+      const noKey = JSON.parse((await request(open.port, 'GET', '/health')).body)
+      check('with no key configured /health is unchanged', 'loaded' in noKey && 'queue' in noKey)
+    } finally {
+      await open.server.stop()
+    }
+
+    // Embeddings go to the dedicated embedding model when the app supplies one.
+    const seen = []
+    const embedding = new m.ApiServer()
+    const ep = await freePort()
+    let available = true
+    await embedding.start({
+      port: ep, apiKey: null, jitLoad: true, exposeToNetwork: false, loadModel, listModels: () => models,
+      embed: async (texts) => {
+        seen.push(texts)
+        if (!available) throw new Error('the embedding model is missing')
+        return texts.map((_, i) => [i, 0.5])
+      }
+    })
+    try {
+      const r = await request(ep, 'POST', '/v1/embeddings', { body: { model: 'nomic', input: ['hello world', 'abcd'] } })
+      const j = JSON.parse(r.body)
+      check('embeddings come from the supplied embedder, not the chat server', r.status === 200 && seen.length === 1 && seen[0].length === 2 && j.data[1].embedding[0] === 1, r.body)
+      check('and the reply names a model and counts tokens', j.model === 'nomic' && j.usage.prompt_tokens === 4 && j.usage.total_tokens === 4, JSON.stringify(j.usage))
+      available = false
+      const down = await request(ep, 'POST', '/v1/embeddings', { body: { input: 'x' } })
+      check('an embedding model that is not there is a 503 with the reason', down.status === 503 && /embedding model is missing/.test(down.body), down.body)
+    } finally {
+      await embedding.stop()
+    }
+  }
+
+  console.log('\nA client that left the queue costs no model swap')
+  {
+    const { server, port } = await start(null)
+    try {
+      current = { model: { filename: 'model-a.gguf', caps: { reasoning: null } } }
+      events.length = 0
+      let release
+      const gate = new Promise((r) => (release = r))
+      script = async function* (_o, loaded) {
+        events.push(`gen:${loaded.model.filename}`)
+        await gate
+        yield { type: 'text', text: 'ok' }
+        yield { type: 'finish', reason: 'stop' }
+      }
+      const first = chat(port, 'model-a.gguf')
+      await new Promise((r) => setTimeout(r, 60))
+      for (const label of ['chat completions', 'messages']) {
+        // A second client that is queued behind the first for the other model, then goes away.
+        const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: label === 'messages' ? '/v1/messages' : '/v1/chat/completions', headers: { 'Content-Type': 'application/json' } })
+        req.on('error', () => undefined)
+        req.end(JSON.stringify({ model: 'model-b.gguf', max_tokens: 5, messages: [{ role: 'user', content: 'hi' }] }))
+        await new Promise((r) => setTimeout(r, 60))
+        req.destroy()
+        await new Promise((r) => setTimeout(r, 60))
+        void send
+      }
+      release()
+      await first
+      await new Promise((r) => setTimeout(r, 150))
+      check('no swap to the other model happened for either dead request', !events.some((e) => e.startsWith('swap:')), events.join(','))
+    } finally {
+      await server.stop()
+    }
+  }
 } finally {
   m.closeDb?.()
   fs.rmSync(work, { recursive: true, force: true })

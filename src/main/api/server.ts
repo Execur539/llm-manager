@@ -40,6 +40,12 @@ export interface ApiServerOptions {
   /** resolve a model name to something loadable, and load it */
   loadModel: (name: string) => Promise<void>
   listModels: () => { id: string; filename: string; bytes: number }[]
+  /**
+   * Embeds texts with the dedicated embedding model (the one retrieval uses). The chat model's
+   * server is not started with --embeddings, so a real model answers /v1/embeddings with a 501;
+   * when this is given the endpoint uses it instead. It rejects when that model is unavailable.
+   */
+  embed?: (texts: string[]) => Promise<number[][]>
 }
 
 export type ClientKind = 'local' | 'remote'
@@ -292,7 +298,8 @@ export class ApiServer {
     if (!key) return true
     const header = req.headers.authorization ?? ''
     const xApiKey = (req.headers['x-api-key'] as string) ?? ''
-    const bearer = header.startsWith('Bearer ') ? header.slice(7) : ''
+    // The scheme name is case-insensitive (RFC 7235), so `bearer <key>` is as good as `Bearer <key>`.
+    const bearer = /^Bearer\s+(.+)$/i.exec(header)?.[1].trim() ?? ''
     const provided = bearer || xApiKey
     if (!provided) return false
     // Constant-time compare so the key cannot be probed by timing.
@@ -336,7 +343,13 @@ export class ApiServer {
     }
 
     if (url.pathname === '/health') {
-      json(res, 200, { status: 'ok', loaded: llama.loaded?.model.filename ?? null, queue: requestQueue.depth })
+      // Answered before the key check so a monitor can tell the server is up, but what is loaded
+      // and how busy it is goes only to this machine and to callers who hold the key.
+      if (client === 'local' || this.authorised(req)) {
+        json(res, 200, { status: 'ok', loaded: llama.loaded?.model.filename ?? null, queue: requestQueue.depth })
+      } else {
+        json(res, 200, { status: 'ok' })
+      }
       return
     }
 
@@ -373,17 +386,28 @@ export class ApiServer {
 
     if (url.pathname === '/v1/embeddings' && req.method === 'POST') {
       const started = Date.now()
-      const body = await parseJson<{ input: string | string[] }>(req)
+      const body = await parseJson<{ input: string | string[]; model?: string }>(req)
       if (body.input === undefined || body.input === null) {
         throw new BadRequest("'input' is required")
       }
       const texts = (Array.isArray(body.input) ? body.input : [body.input]).map(String)
       if (texts.length === 0) throw new BadRequest("'input' must not be empty")
-      const vectors = await requestQueue.enqueue(client === 'local' ? 0 : 1, () => llama.embed(texts))
-      logRequest(url.pathname, null, texts.join('').length / 4, 0, Date.now() - started, client, ip, 200)
+      const embed = this.opts?.embed
+      let vectors: number[][]
+      try {
+        vectors = await requestQueue.enqueue(client === 'local' ? 0 : 1, () => (embed ? embed(texts) : llama.embed(texts)))
+      } catch (err) {
+        // The embedding model is missing or would not start: the service is unavailable, not broken.
+        if (!embed) throw err
+        throw new BadRequest(`The embedding model is not available: ${err instanceof Error ? err.message : String(err)}`, 503, 'overloaded_error')
+      }
+      const promptTokens = Math.ceil(texts.join('').length / 4)
+      logRequest(url.pathname, null, promptTokens, 0, Date.now() - started, client, ip, 200)
       json(res, 200, {
         object: 'list',
-        data: vectors.map((embedding, index) => ({ object: 'embedding', index, embedding }))
+        data: vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })),
+        model: typeof body.model === 'string' ? body.model : 'embedding',
+        usage: { prompt_tokens: promptTokens, total_tokens: promptTokens }
       })
       return
     }
@@ -475,6 +499,7 @@ export class ApiServer {
      * nothing able to run in between.
      */
     const waitForTurn = async (): Promise<string | null> => {
+      if (signal.aborted) return null
       await this.ensureModel(body.model)
       // A client that gave up while it waited should not cost anybody a model swap, nor a generation.
       if (signal.aborted) return null
@@ -721,6 +746,7 @@ export class ApiServer {
 
     // One queue entry for the swap and the generation, as in chatCompletions.
     const waitForTurn = async (): Promise<{ model: string; opts: ReturnType<typeof buildOpts> } | null> => {
+      if (signal.aborted) return null
       await this.ensureModel(body.model)
       if (signal.aborted) return null
       if (!llama.loaded) throw new BadRequest('No model is loaded.', 503, 'overloaded_error')
