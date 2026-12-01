@@ -42,7 +42,8 @@ await build({
   bundle: true,
   platform: 'node',
   format: 'esm',
-  logLevel: 'error'
+  logLevel: 'error',
+  alias: { '@shared': path.join(ROOT, 'src/shared') }
 })
 
 const load = (name) => import(pathToFileURL(path.join(work, `${name}.js`)).href)
