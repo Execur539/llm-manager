@@ -5,7 +5,7 @@
  * bridge to IPC, and orderly shutdown. Everything else lives in its own module.
  */
 
-import { app, BrowserWindow, ipcMain, Menu, Tray, dialog, nativeImage, nativeTheme, powerMonitor, protocol, shell } from 'electron'
+import { app, BrowserWindow, ipcMain, Menu, Tray, dialog, nativeImage, nativeTheme, protocol, session, shell } from 'electron'
 import path from 'node:path'
 import os from 'node:os'
 import { ensureDirs, LOGS_DIR } from './storage/paths'
@@ -25,6 +25,8 @@ import { handlers, invokeBridge, setEmitter, setLibrary, shutdown, modelsDir, li
 import { handleMediaProtocol } from './chat/media'
 import { installCrashHandlers, logger } from './log'
 import { TRAY_ICON } from './tray-icon'
+import { isAppUrl, isSafeExternalUrl } from './storage/inputs'
+import { pathToFileURL } from 'node:url'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -181,16 +183,47 @@ function createWindow(): void {
     })
   }
 
+  const appUrl = process.env['ELECTRON_RENDERER_URL'] ?? pathToFileURL(path.join(__dirname, '../renderer/index.html')).href
   if (process.env['ELECTRON_RENDERER_URL']) {
     void mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
 
-  // External links open in the real browser, never inside the app window.
+  // External links open in the real browser, never inside the app window — and only web links:
+  // file:, javascript: and custom protocols are handed to the operating system by openExternal.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    if (isSafeExternalUrl(url)) void shell.openExternal(url)
+    else logger.warn('window', 'refused to open a link that is not http(s)', { url: String(url).slice(0, 200) })
     return { action: 'deny' }
+  })
+
+  // The window shows the app's own page and nothing else. A link click, a redirect or a file
+  // dropped on the window would otherwise replace the interface (and its bridge) with whatever
+  // it pointed at; web links are sent to the real browser instead.
+  const guardNavigation = (event: { preventDefault: () => void }, url: string): void => {
+    if (isAppUrl(url, appUrl)) return
+    event.preventDefault()
+    if (isSafeExternalUrl(url)) void shell.openExternal(url)
+    else logger.warn('window', 'blocked navigation away from the app', { url: url.slice(0, 200) })
+  }
+  mainWindow.webContents.on('will-navigate', guardNavigation)
+  mainWindow.webContents.on('will-redirect', guardNavigation)
+
+  // A renderer that dies (out of memory, a GPU fault) leaves a blank window. Say why in the log
+  // and bring the interface back, unless it keeps dying: then stop, rather than loop.
+  const crashTimes: number[] = []
+  mainWindow.webContents.on('render-process-gone', (_e, details) => {
+    logger.error('window', 'the renderer process went away', { reason: details.reason, exitCode: details.exitCode })
+    if (details.reason === 'clean-exit' || details.reason === 'killed') return
+    const now = Date.now()
+    crashTimes.push(now)
+    while (crashTimes.length && now - crashTimes[0] > 60_000) crashTimes.shift()
+    if (crashTimes.length > 3) {
+      logger.error('window', 'the renderer keeps crashing; not reloading again')
+      return
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload()
   })
 }
 
@@ -279,7 +312,7 @@ async function firstRunChecks(): Promise<void> {
   if (!proposal) return
 
   const gb = (proposal.totalBytes / 1024 ** 3).toFixed(1)
-  const choice = dialog.showMessageBoxSync({
+  const options: Electron.MessageBoxOptions = {
     type: 'question',
     buttons: ['Move them here', 'Keep them there', 'Choose a folder'],
     defaultId: 0,
@@ -301,7 +334,10 @@ async function firstRunChecks(): Promise<void> {
       (proposal.sameVolume
         ? 'Both are on the same drive, so moving is instant.'
         : 'These are on different drives, so moving means a real copy and will take a while.')
-  })
+  }
+  // Over the window when there is one, and without freezing the main process while it is open.
+  const parent = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+  const { response: choice } = parent ? await dialog.showMessageBox(parent, options) : await dialog.showMessageBox(options)
 
   if (choice === 1) {
     await invokeBridge('relocation:keep', [proposal.from])
@@ -406,15 +442,21 @@ async function startApp(): Promise<void> {
    */
   protocol.handle('llmm-media', (request) => handleMediaProtocol(request))
 
+  /*
+   * The window asks the system for nothing it does not need.
+   *
+   * Everything is refused except the two things the interface really does: copying text, and
+   * fullscreen for the video player. Camera, microphone, location, notifications, clipboard
+   * reads and the rest are never requested by the app, so a page that somehow got into the
+   * window could not use them either.
+   */
+  const allowed = new Set(['clipboard-sanitized-write', 'fullscreen'])
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed.has(permission)))
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) => allowed.has(permission))
+
   registerIpc()
   createWindow()
   createTray()
-
-  /*
-   * The machine going to sleep, or Windows signing out or shutting down, is the app being stopped
-   * without the goodbye a quit gets. What the model has read of the open conversation is saved
-   * first, if a quiet moment has not saved it already.
-   */
 
   downloadQueue.setToken(getHfToken())
   downloadQueue.setConnections(loadSettings().downloads.connections)

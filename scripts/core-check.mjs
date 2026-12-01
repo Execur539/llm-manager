@@ -1,0 +1,150 @@
+/**
+ * Checks the small pieces of the main process that take values from outside — the bridge's
+ * inputs, the atomic import copy, the window's URL rules — and two storage contracts: the
+ * request-log index exists after migrating, and the stats queries run against a real database.
+ *
+ *   node scripts/core-check.mjs
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+let pass = 0
+let fail = 0
+const check = (name, cond, extra = '') => {
+  if (cond) {
+    pass++
+    console.log(`  PASS  ${name}`)
+  } else {
+    fail++
+    console.log(`  FAIL  ${name} ${extra}`)
+  }
+}
+
+let dbModule = null
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-core-'))
+process.env.LLMM_APPDATA_DIR = path.join(work, 'appdata')
+
+async function bundle(entry, name, external = ['node:sqlite']) {
+  const outfile = path.join(work, `${name}.mjs`)
+  await build({
+    entryPoints: [path.join(ROOT, entry)],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    external,
+    logLevel: 'error',
+    alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(ROOT, 'scripts/electron-stub.mjs') }
+  })
+  return import(pathToFileURL(outfile).href)
+}
+
+try {
+  console.log('\nbridge inputs')
+  const inputs = await bundle('src/main/storage/inputs.ts', 'inputs')
+
+  check('an ordinary extension is kept', inputs.safeExtension('notes.txt') === 'txt')
+  check('the last extension of several is used', inputs.safeExtension('a.tar.gz') === 'gz')
+  check('an alternate data stream suffix is refused', inputs.safeExtension('a.txt:stream') === 'bin')
+  check('illegal characters are refused', inputs.safeExtension('a.t<x>t') === 'bin')
+  check('no extension is bin', inputs.safeExtension('README') === 'bin')
+  check('a very long extension is refused', inputs.safeExtension('a.' + 'x'.repeat(40)) === 'bin')
+  check('a non-string is bin', inputs.safeExtension(undefined) === 'bin')
+
+  check('owner/name is accepted', inputs.validHfRepo('bartowski/Llama-3.2-1B-Instruct-GGUF') === 'bartowski/Llama-3.2-1B-Instruct-GGUF')
+  check('a dotted repo name is accepted', inputs.validHfRepo('org/model.v2_x-1') === 'org/model.v2_x-1')
+  check('a parent-folder owner is refused', inputs.validHfRepo('../x') === null)
+  check('a parent-folder name is refused', inputs.validHfRepo('owner/..') === null)
+  check('a nested path is refused', inputs.validHfRepo('a/b/c') === null)
+  check('a backslash path is refused', inputs.validHfRepo('a\\b') === null)
+  check('a bare name is refused', inputs.validHfRepo('justaname') === null)
+  check('a non-string is refused', inputs.validHfRepo({ x: 1 }) === null)
+  check('the folder name flattens the slash', inputs.repoFolderName('a/b') === 'a__b')
+
+  check('a normal limit passes', inputs.clampLimit(50) === 50)
+  check('minus one does not mean every row', inputs.clampLimit(-1) === 1)
+  check('a huge limit is capped', inputs.clampLimit(1e9) === 1000)
+  check('a fraction is floored', inputs.clampLimit(7.9) === 7)
+  check('junk falls back to the default', inputs.clampLimit('lots') === 100 && inputs.clampLimit(undefined) === 100 && inputs.clampLimit(NaN) === 100)
+
+  check('a tag is trimmed', inputs.cleanTag('  coding ') === 'coding')
+  check('a non-string tag is refused', inputs.cleanTag(42) === null && inputs.cleanTag(null) === null && inputs.cleanTag({}) === null)
+  check('an empty tag is refused', inputs.cleanTag('   ') === null)
+  check('an over-long tag is refused', inputs.cleanTag('x'.repeat(65)) === null)
+
+  check('https opens externally', inputs.isSafeExternalUrl('https://example.com/a?b=1'))
+  check('http opens externally', inputs.isSafeExternalUrl('http://localhost:8080'))
+  check('file: does not', !inputs.isSafeExternalUrl('file:///C:/Windows/System32/calc.exe'))
+  check('javascript: does not', !inputs.isSafeExternalUrl('javascript:alert(1)'))
+  check('a custom protocol does not', !inputs.isSafeExternalUrl('ms-msdt:/id'))
+  check('garbage does not', !inputs.isSafeExternalUrl('not a url') && !inputs.isSafeExternalUrl(undefined))
+
+  const packaged = pathToFileURL(path.join(work, 'renderer', 'index.html')).href
+  check('the packaged page may stay', inputs.isAppUrl(packaged, packaged))
+  check('and with a fragment or query', inputs.isAppUrl(packaged + '#/chat?x=1', packaged))
+  check('another local file may not be navigated to', !inputs.isAppUrl(pathToFileURL(path.join(work, 'other.html')).href, packaged))
+  check('a web page may not', !inputs.isAppUrl('https://example.com/', packaged))
+  check('the dev server origin may stay', inputs.isAppUrl('http://localhost:5173/some/route', 'http://localhost:5173/'))
+  check('another origin may not', !inputs.isAppUrl('http://localhost:5174/', 'http://localhost:5173/') && !inputs.isAppUrl('http://evil.test/', 'http://localhost:5173/'))
+
+  console.log('\nimport copy')
+  const { copyAtomic } = await bundle('src/main/storage/copy-atomic.ts', 'copy')
+  const srcDir = path.join(work, 'src')
+  const dstDir = path.join(work, 'dst')
+  fs.mkdirSync(srcDir, { recursive: true })
+  fs.mkdirSync(dstDir, { recursive: true })
+  fs.writeFileSync(path.join(srcDir, 'm.gguf'), 'GGUF-bytes')
+  await copyAtomic(path.join(srcDir, 'm.gguf'), path.join(dstDir, 'm.gguf'))
+  check('a copy lands under its real name', fs.readFileSync(path.join(dstDir, 'm.gguf'), 'utf8') === 'GGUF-bytes')
+  check('and leaves no partial file behind', fs.readdirSync(dstDir).join() === 'm.gguf', fs.readdirSync(dstDir).join())
+  let threw = false
+  try {
+    await copyAtomic(path.join(srcDir, 'missing.gguf'), path.join(dstDir, 'x.gguf'))
+  } catch {
+    threw = true
+  }
+  check('a missing source throws', threw)
+  check('and leaves nothing in the folder', fs.readdirSync(dstDir).join() === 'm.gguf', fs.readdirSync(dstDir).join())
+
+  console.log('\ndatabase')
+  const db = await bundle('src/main/storage/db.ts', 'db')
+  dbModule = db
+  const idx = db.all("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='requests'").map((r) => r.name)
+  check('requests are indexed by model after migrating', idx.includes('idx_requests_model'), idx.join(','))
+
+  // The grouped count in the stats view must agree with a count per model.
+  db.run("INSERT INTO requests (ts, endpoint, model_id) VALUES (1, '/v1/chat', 'a'), (2, '/v1/chat', 'a'), (3, '/v1/chat', 'b')")
+  const grouped = new Map(db.all('SELECT model_id, COUNT(*) AS n FROM requests GROUP BY model_id').map((r) => [r.model_id, r.n]))
+  check('the grouped request count matches per model', grouped.get('a') === 2 && grouped.get('b') === 1)
+
+  // A failing rollback must not replace the error that caused it.
+  let seen = ''
+  try {
+    db.transaction(() => {
+      db.getDb().exec('ROLLBACK') // SQLite already ended it; the wrapper's own rollback will now fail
+      throw new Error('the real reason')
+    })
+  } catch (err) {
+    seen = String(err.message)
+  }
+  check('the original error survives a rollback that fails', seen === 'the real reason', seen)
+  db.closeDb()
+} catch (err) {
+  fail++
+  console.log(`  FAIL  unexpected error: ${err?.stack ?? err}`)
+} finally {
+  try {
+    dbModule?.closeDb()
+    fs.rmSync(work, { recursive: true, force: true })
+  } catch {
+    /* a temp folder left behind is harmless */
+  }
+}
+
+console.log(`\n${pass} passed, ${fail} failed`)
+process.exit(fail ? 1 : 0)

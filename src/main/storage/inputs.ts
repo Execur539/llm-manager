@@ -62,3 +62,25 @@ export function isSafeExternalUrl(url: unknown): boolean {
     return false
   }
 }
+
+/**
+ * Whether `url` is the app's own page, so the window may stay on it.
+ *
+ * `appUrl` is what the window was loaded with: the packaged index.html (a file: URL) or the dev
+ * server's address. A dev server is matched by origin, the packaged page by exact path, so a
+ * link, a redirect or a dropped file cannot take the window to another file or site. A fragment
+ * or query on the app's own page is fine.
+ */
+export function isAppUrl(url: unknown, appUrl: string): boolean {
+  if (typeof url !== 'string') return false
+  try {
+    const target = new URL(url)
+    const app = new URL(appUrl)
+    if (app.protocol === 'file:') {
+      return target.protocol === 'file:' && target.pathname === app.pathname
+    }
+    return target.origin === app.origin
+  } catch {
+    return false
+  }
+}
