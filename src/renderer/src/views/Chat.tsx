@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { AgentMessage } from '@shared/types'
 import { invoke, on, fmtRelative } from '../lib/api'
+import { isPlainEnter } from '../lib/keys'
 import {
   select,
   setRunning,
@@ -490,7 +491,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
                 void invoke('chat:warm', activeId, effort).catch(() => undefined)
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (isPlainEnter(e)) {
                   e.preventDefault()
                   void send()
                 }

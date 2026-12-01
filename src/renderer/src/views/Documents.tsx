@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { fmtBytes, invoke, on } from '../lib/api'
+import { isActivateKey, isPlainEnter } from '../lib/keys'
 import ConfirmDialog from '../components/ConfirmDialog'
 import EmptyState from '../components/EmptyState'
 import Icon from '../components/Icon'
@@ -128,7 +129,7 @@ export default function Documents(): JSX.Element {
               placeholder="New collection…"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && void create()}
+              onKeyDown={(e) => isPlainEnter(e) && void create()}
               style={{ flex: 1 }}
             />
             <button
@@ -146,6 +147,14 @@ export default function Documents(): JSX.Element {
             <div
               key={c.id}
               className={`side-item ${activeId === c.id ? 'active' : ''}`}
+              role="button"
+              tabIndex={0}
+              aria-current={activeId === c.id ? 'true' : undefined}
+              onKeyDown={(e) => {
+                if (!isActivateKey(e)) return
+                e.preventDefault()
+                void loadDocs(c.id)
+              }}
               onClick={() => void loadDocs(c.id)}
               data-testid="collection-item"
               data-id={c.id}
@@ -217,7 +226,7 @@ export default function Documents(): JSX.Element {
                       placeholder="Ask something to see which chunks come back…"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && void search()}
+                      onKeyDown={(e) => isPlainEnter(e) && void search()}
                       style={{ flex: 1 }}
                     />
                     <button onClick={() => void search()}>Search</button>

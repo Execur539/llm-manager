@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { fmtBytes, invoke, on, fmtRelative } from '../lib/api'
+import { isPlainEnter } from '../lib/keys'
 import Icon from '../components/Icon'
 import { Skeleton, Spinner } from '../components/Spinner'
 import EmptyState from '../components/EmptyState'
@@ -277,7 +278,7 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
             placeholder="e.g. qwen3.8 27b, llama, gemma…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && void search()}
+            onKeyDown={(e) => isPlainEnter(e) && void search()}
             aria-label="Search Hugging Face for a model"
           />
         </label>

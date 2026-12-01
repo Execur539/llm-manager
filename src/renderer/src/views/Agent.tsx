@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { AgentMessage, ToolCall } from '@shared/types'
 import { continuedMessage } from '@shared/continuation'
 import { invoke, on, toolImageUrl } from '../lib/api'
+import { isPlainEnter } from '../lib/keys'
 import {
   select,
   setRunning,
@@ -855,7 +856,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
                 void invoke('agent:warm', activeId ?? undefined, effort).catch(() => undefined)
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (isPlainEnter(e)) {
                   e.preventDefault()
                   // Enter on an empty box carries the last answer on, which saves typing "continue".
                   if (!input.trim() && canContinue) void continueAnswer()

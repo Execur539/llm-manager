@@ -4,6 +4,7 @@ import { useShell } from '../lib/shell'
 import { closeRail, useStream } from '../lib/store'
 import { DRAWER_QUERY, useMediaQuery } from '../lib/media'
 import { fmtRelative } from '../lib/api'
+import { isActivateKey, isPlainEnter } from '../lib/keys'
 import Icon from './Icon'
 
 export interface ChatSummary {
@@ -108,6 +109,17 @@ export default function ConversationList({
           <div
             key={item.id}
             className={`side-item ${activeId === item.id ? 'active' : ''}`}
+            // A row is a button for the keyboard and for assistive tech too: focusable, opened
+            // with Enter or Space. Keys that land on the rename box or a row action are theirs.
+            role="button"
+            tabIndex={0}
+            aria-current={activeId === item.id ? 'true' : undefined}
+            onKeyDown={(e) => {
+              if (!isActivateKey(e) || isEditing || isConfirming) return
+              e.preventDefault()
+              onOpen(item.id)
+              closeRail()
+            }}
             onClick={() => {
               if (isEditing || isConfirming) return
               onOpen(item.id)
@@ -127,7 +139,7 @@ export default function ConversationList({
                 onBlur={() => commitRename(item.id)}
                 onKeyDown={(e) => {
                   e.stopPropagation()
-                  if (e.key === 'Enter') commitRename(item.id)
+                  if (isPlainEnter(e)) commitRename(item.id)
                   if (e.key === 'Escape') setEditingId(null)
                 }}
                 data-testid="rename-input"
