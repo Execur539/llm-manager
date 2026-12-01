@@ -8,6 +8,7 @@
  */
 
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -222,6 +223,29 @@ section('Relocation: never overwrites, never leaves partial files, never loses a
     check('a failure part way is reported', /disk went away/.test(result.error ?? ''), JSON.stringify(result))
     check('and leaves no partial copy behind', !fs.existsSync(to) || fs.readdirSync(to).length === 0)
     check('with the source intact', fs.readdirSync(from).length === 2)
+  }
+
+  // The source cannot be fully removed after a verified copy: the copies are the only whole set.
+  {
+    const from = make('rmfail-from', { 'a.gguf': 'A', 'b.gguf': 'BB', 'sub/c.gguf': 'CCC' })
+    const to = path.join(SCRATCH, 'reloc', 'rmfail-to')
+    const realRm = fsp.rm
+    fsp.rm = async (target) => {
+      // What a locked file does: the files before it are gone, then the removal stops.
+      fs.rmSync(path.join(target, 'a.gguf'))
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    }
+    let result
+    try {
+      result = await performMove(proposal(from, to), () => undefined, never)
+    } finally {
+      fsp.rm = realRm
+    }
+    check('a removal that stops half way keeps every copy at the destination',
+      fs.readFileSync(path.join(to, 'a.gguf'), 'utf8') === 'A' && fs.readFileSync(path.join(to, 'b.gguf'), 'utf8') === 'BB' &&
+        fs.readFileSync(path.join(to, 'sub/c.gguf'), 'utf8') === 'CCC')
+    check('and is a finished move with a warning, not a failure',
+      result.done === true && !result.error && /could not be fully removed/.test(result.warning ?? ''), JSON.stringify(result))
   }
 
   // A link the copy cannot carry.
