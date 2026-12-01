@@ -25,6 +25,7 @@ import {
   verifyPassword,
   verifySession
 } from './auth'
+import { readBodyLimited, closeServer } from '../api/http-util'
 
 /** Actions that require physical access to the desktop app. */
 const DESKTOP_ONLY = new Set([
@@ -160,30 +161,9 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return out
 }
 
-/*
- * Read a request body, refusing one that is too large.
- *
- * Rejecting is not enough on its own: the promise settles but the `data` listener keeps firing
- * and keeps concatenating, so an oversized upload carried on growing the string long after the
- * caller had given up on it. The socket is destroyed and the listener detached, which is what
- * makes the limit an actual limit.
- */
+/** A request body, or a rejection when it is larger than `limit` bytes. See readBodyLimited. */
 function readBody(req: http.IncomingMessage, limit = 32 * 1024 * 1024): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let data = ''
-    const onData = (c: Buffer): void => {
-      data += c
-      if (data.length > limit) {
-        req.off('data', onData)
-        data = ''
-        req.destroy()
-        reject(new Error('body too large'))
-      }
-    }
-    req.on('data', onData)
-    req.on('end', () => resolve(data))
-    req.on('error', reject)
-  })
+  return readBodyLimited(req, limit, () => new Error('body too large'))
 }
 
 const LOGIN_PAGE = `<!doctype html><html><head><meta charset="utf-8">
@@ -272,7 +252,21 @@ export class RemoteWebServer {
     const server = this.server
     this.server = null
     if (!server) return
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    /*
+     * End every event stream first.
+     *
+     * An SSE response never finishes by itself, and server.close() waits for every connection, so
+     * a single open browser tab used to hold quit and "Disable remote" up indefinitely.
+     */
+    for (const client of this.clients) {
+      try {
+        client.end()
+      } catch {
+        /* already gone */
+      }
+    }
+    this.clients.clear()
+    await closeServer(server)
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

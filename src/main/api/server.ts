@@ -21,6 +21,7 @@ import { llama, type ChatMessage } from '../runtime/llama'
 import { reasoningRequestFields } from '../models/reasoning'
 import { run } from '../storage/db'
 import { logger } from '../log'
+import { readBodyLimited, closeServer } from './http-util'
 
 export interface ApiServerOptions {
   port: number
@@ -174,28 +175,9 @@ function json(res: http.ServerResponse, status: number, body: unknown): void {
   res.end(text)
 }
 
-/**
- * Read a request body, refusing one that is too large.
- *
- * The socket is destroyed rather than merely rejected: leaving the `data` listener attached let
- * an oversized body keep accumulating in memory after the request had already been failed.
- */
+/** A request body, or a 413 when it is larger than 64 MB. See readBodyLimited. */
 function readBody(req: http.IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let data = ''
-    const onData = (c: Buffer): void => {
-      data += c
-      if (data.length > 64 * 1024 * 1024) {
-        req.off('data', onData)
-        data = ''
-        req.destroy()
-        reject(new BadRequest('Request body too large', 413))
-      }
-    }
-    req.on('data', onData)
-    req.on('end', () => resolve(data))
-    req.on('error', reject)
-  })
+  return readBodyLimited(req, 64 * 1024 * 1024, () => new BadRequest('Request body too large', 413))
 }
 
 /**
@@ -310,7 +292,9 @@ export class ApiServer {
     const server = this.server
     if (!server) return
     this.server = null
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    // Idle sockets go at once; a generation still streaming gets a moment, then is cut, which
+    // aborts it through abortOnDisconnect rather than leaving stop() waiting on it.
+    await closeServer(server)
   }
 
   private authorised(req: http.IncomingMessage): boolean {
