@@ -1504,13 +1504,6 @@ async function countRender(r: QuickRender, effort: ReturnType<typeof effortField
   return { tokens: totalOf(counted) + note, pictures: counted.media }
 }
 
-/**
- * What a quick compact of a conversation would do, without doing it.
- *
- * Every number is the loaded model's count of the request that would then be sent, the same kind
- * of number the context meter shows (see runtime/request-count); the six requests are counted at
- * once. Only when the server cannot count them are they guessed, all of them, and the plan says so.
- */
 /** What a plan carries beyond its sizes, for the dialog that shows it and the call that applies it. */
 interface QuickPlanned extends QuickPlan {
   /** How many stretches of an earlier quick compact stand. */
@@ -1537,6 +1530,13 @@ async function quickPlanFor(key: string, fresh = false): Promise<QuickPlanResult
   return plan
 }
 
+/**
+ * What a quick compact of a conversation would do, without doing it.
+ *
+ * Every number is the loaded model's count of the request that would then be sent, the same kind
+ * of number the context meter shows (see runtime/request-count); the six requests are counted at
+ * once. Only when the server cannot count them are they guessed, all of them, and the plan says so.
+ */
 async function planQuickOnce(key: string, fresh: boolean): Promise<QuickPlanResult> {
   const loaded = llama.loaded
   if (!loaded) return { ok: false, message: 'Load a model first: how much to keep depends on its context window.' }
