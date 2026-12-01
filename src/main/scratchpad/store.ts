@@ -310,9 +310,40 @@ export class Scratchpad {
     if (Buffer.byteLength(next) > MAX_TEXT_BYTES) {
       throw new ScratchpadError(`That would make ${existing?.name ?? safeName(name)} larger than ${MAX_TEXT_BYTES / 1024 / 1024} MB, the most a text file here can hold.`)
     }
-    if (existing) await this.remove(chatId, existing.name, '')
     const bytes = Buffer.from(next, 'utf8')
-    return this.add(chatId, existing?.name ?? name, Readable.from([bytes]), 'text', bytes.length)
+    if (!existing) return this.add(chatId, name, Readable.from([bytes]), 'text', bytes.length)
+
+    // The old file stays until the new one is whole: removing it first meant an add that failed
+    // (memory limit, a full disk) had already thrown the model's notes away, with no note saying so.
+    const temp = await this.add(chatId, `${existing.name}.${crypto.randomBytes(3).toString('hex')}.tmp`, Readable.from([bytes]), 'text', bytes.length)
+    try {
+      await this.swapIn(chatId, existing.name, temp.name)
+    } catch (err) {
+      await this.remove(chatId, temp.name, '')
+      throw err
+    }
+    return this.get(chatId, existing.name) ?? temp
+  }
+
+  /** Put the entry `tempName` in place of `oldName`, which it replaces. The old one is untouched if this throws. */
+  private async swapIn(chatId: string, oldName: string, tempName: string): Promise<void> {
+    const items = this.items(chatId)
+    const oldE = items.get(oldName.toLowerCase())
+    const newE = items.get(tempName.toLowerCase())
+    if (!oldE || !newE) throw new ScratchpadError(`${oldName} is no longer in the scratchpad.`)
+    if (newE.file) {
+      // Over the old file where there is one: a rename replaces it in a single step.
+      const target = oldE.file ?? path.join(path.dirname(newE.file), oldE.name)
+      await fsp.rename(newE.file, target)
+      newE.file = target
+    }
+    items.delete(tempName.toLowerCase())
+    this.byId.delete(oldE.id)
+    oldE.blocks = undefined
+    newE.name = oldE.name
+    items.set(oldName.toLowerCase(), newE)
+    // The folder setting changed between the two writes: the old copy was in a file the new one is not.
+    if (oldE.file && !newE.file) await fsp.rm(oldE.file, { force: true }).catch(() => undefined)
   }
 
   /**

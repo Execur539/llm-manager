@@ -142,6 +142,35 @@ console.log('\nNotes, deletion and the idle sweep')
   const notes = pad.get('c', 'notes.md')
   check('notes are written and added to', (await pad.readText(notes)) === 'first line\nsecond line\n')
   check('writing again replaces', (await pad.readText(await pad.writeText('c', 'notes.md', 'fresh'))) === 'fresh')
+  check('a replacement leaves no temporary entry behind', pad.list('c').map((i) => i.name).join() === 'notes.md', pad.list('c').map((i) => i.name).join())
+
+  // A replacement that cannot be stored must not cost the model the notes it already has.
+  let cap = 1024 ** 3
+  const capped = new Scratchpad({ folder: () => null, memoryLimit: () => cap, now })
+  await capped.writeText('c', 'keep.md', 'the original notes')
+  cap = 1
+  let refused = null
+  try {
+    await capped.writeText('c', 'keep.md', 'a replacement that will not fit')
+  } catch (err) {
+    refused = err
+  }
+  cap = 1024 ** 3
+  check('a replacement that does not fit is refused', refused instanceof ScratchpadError)
+  check('the original is still there, unchanged', capped.list('c').length === 1 && (await capped.readText(capped.get('c', 'keep.md'))) === 'the original notes')
+  check('and no note says it is gone', !capped.whyGone('c', 'keep.md'))
+
+  // The same replacement in a folder: one file on disk afterwards, with the new text.
+  const replaceDir = path.join(work, 'replace-in-folder')
+  await fsp.mkdir(replaceDir, { recursive: true })
+  const inFolder = new Scratchpad({ folder: () => replaceDir, memoryLimit: () => 1, now })
+  await inFolder.writeText('c', 'log.md', 'one')
+  await inFolder.writeText('c', 'log.md', 'two')
+  const onDisk = inFolder.list('c')
+  check('a folder replacement is one entry with the new text', onDisk.length === 1 && (await inFolder.readText(inFolder.get('c', 'log.md'))) === 'two', JSON.stringify(onDisk))
+  const folderFiles = (await fsp.readdir(path.dirname(onDisk[0].where))).sort()
+  check('and one file on disk, no temporary copy', folderFiles.length === 1 && folderFiles[0] === 'log.md', folderFiles.join())
+  await inFolder.clearChat('c')
   let tooLong = null
   try {
     await pad.writeText('c', 'big.md', 'x'.repeat(MAX_TEXT_BYTES + 1))
