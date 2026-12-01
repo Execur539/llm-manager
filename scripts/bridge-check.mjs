@@ -7,6 +7,8 @@
  *     at the desktop is not left with that restriction.
  *   - A remote caller cannot answer an approval prompt while remote tools are off.
  *   - Relocation acts on the proposal its own check produced, never on one a caller sends.
+ *   - A running API server is restarted by a new or cleared key and by a change in whether remote
+ *     access reaches it, and only then; protecting a chat drops its plain scratchpad files only.
  *
  * No model is loaded: the turns fail for want of one, which is fine, because what is checked is
  * what the handlers do before and around that failure.
@@ -70,7 +72,16 @@ export default { app, safeStorage }
 
 const out = path.join(work, 'bridge.mjs')
 await build({
-  entryPoints: [path.join(ROOT, 'src/main/bridge.ts')],
+  // The bridge, plus the two singletons it uses that the checks below stand in for or fill: the API
+  // server (so a restart can be seen without listening on a port) and the scratchpad.
+  stdin: {
+    contents: `
+      export * from './src/main/bridge'
+      export { apiServer } from './src/main/api/server'
+      export { scratchpad } from './src/main/scratchpad'`,
+    resolveDir: ROOT,
+    loader: 'ts'
+  },
   outfile: out,
   bundle: true,
   platform: 'node',
@@ -177,6 +188,69 @@ try {
   const deletesAt = bridgeSource.indexOf('chats.deleteChat(id)', deleteAt)
   check('chat:delete refuses while a reply is running, before it deletes anything', deleteAt > 0 && guardAt > deleteAt && guardAt < deletesAt)
   check('import progress is not emitted on a channel nothing listens to', !bridgeSource.includes('import-progress'))
+
+  // ---- the API server restarts only when what it started with has changed
+  const api = bridge.apiServer
+  let apiRunning = false
+  let apiExposed = false
+  const starts = []
+  Object.defineProperty(api, 'running', { get: () => apiRunning, configurable: true })
+  Object.defineProperty(api, 'exposeRequested', { get: () => apiExposed, configurable: true })
+  api.start = async (opts) => {
+    starts.push(opts)
+    apiRunning = true
+    apiExposed = opts.exposeToNetwork
+    return 4321
+  }
+  api.stop = async () => {
+    apiRunning = false
+  }
+
+  const generated = await invokeBridge('server:generate-key', [])
+  check('generating a key while the server is stopped does not start it', starts.length === 0 && !apiRunning)
+  await invokeBridge('server:clear-key', [])
+  check('nor does clearing it', starts.length === 0 && !apiRunning)
+
+  await invokeBridge('server:start', [])
+  check('starting passes an embedder to the server', starts.length === 1 && typeof starts[0].embed === 'function', String(starts.length))
+  const regenerated = await invokeBridge('server:generate-key', [])
+  check('generating a key while it runs restarts it with the new key', starts.length === 2 && starts[1].apiKey === regenerated && regenerated !== generated, JSON.stringify({ n: starts.length, same: starts[1]?.apiKey === regenerated }))
+  check('and the restart still carries the embedder', typeof starts[1].embed === 'function')
+  await invokeBridge('server:clear-key', [])
+  check('clearing the key while it runs restarts it with no key', starts.length === 3 && !starts[2].apiKey, JSON.stringify(starts[2]?.apiKey))
+  await invokeBridge('server:stop', [])
+  check('stopping leaves it stopped', !apiRunning)
+
+  // refreshApiExposure runs when remote access is turned off; nothing is listening beyond this computer then.
+  const before = starts.length
+  await invokeBridge('remote:disable', [])
+  check('remote access turning off with the server stopped starts nothing', starts.length === before)
+  await invokeBridge('server:start', [])
+  const afterStart = starts.length
+  await invokeBridge('remote:disable', [])
+  check('with the server already loopback-only, a change that leaves it so does not restart it (a streaming reply is not cut)', starts.length === afterStart, `${starts.length} vs ${afterStart}`)
+  apiExposed = true // as if it had been started while remote access reached it
+  await invokeBridge('remote:disable', [])
+  check('with it listening beyond this computer and remote access gone, it is restarted once', starts.length === afterStart + 1 && apiExposed === false, `${starts.length} vs ${afterStart}, exposed ${apiExposed}`)
+  await invokeBridge('server:stop', [])
+
+  // ---- protecting a chat drops its plain scratchpad files and keeps what is held in memory
+  const sp = bridge.scratchpad
+  const { Readable } = await import('node:stream')
+  const padChat = (await invokeBridge('chat:create', [{ kind: 'chat' }])).id
+  const padSettings = await invokeBridge('settings:get', [])
+  const padFolder = path.join(work, 'scratch-folder')
+  fs.mkdirSync(padFolder, { recursive: true })
+  await sp.add(padChat, 'notes.txt', Readable.from([Buffer.from('held in memory')]), 'text')
+  await invokeBridge('settings:patch', [{ scratchpad: { ...padSettings.scratchpad, location: 'folder', folder: padFolder } }])
+  await sp.add(padChat, 'clip.txt', Readable.from([Buffer.from('written to disk')]), 'text')
+  const diskPath = sp.list(padChat).find((i) => i.name === 'clip.txt')?.where
+  check('the check starts with one file on disk and one in memory', !!diskPath && diskPath !== 'memory' && fs.existsSync(diskPath) && sp.list(padChat).find((i) => i.name === 'notes.txt')?.where === 'memory', JSON.stringify(sp.list(padChat)))
+  await invokeBridge('protect:on', ['chat', padChat, 'a long enough password'])
+  const left = sp.list(padChat)
+  check('protecting the chat removes the plain file from disk', !fs.existsSync(diskPath) && !left.some((i) => i.name === 'clip.txt'), JSON.stringify(left))
+  check('and keeps what the model holds in memory', left.length === 1 && left[0].name === 'notes.txt' && left[0].where === 'memory', JSON.stringify(left))
+  await invokeBridge('settings:patch', [{ scratchpad: padSettings.scratchpad }])
 
   // ---- relocation moves only what its own check found
   const victim = path.join(work, 'victim')
