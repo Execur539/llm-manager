@@ -88,7 +88,7 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
       setDownloads(list)
       // Anything already done when the view mounts is history, not news.
       for (const d of list) if (d.status === 'done') settled.current.add(d.id)
-    })
+    }).catch((err: unknown) => setError(errorMessage(err)))
 
     /*
      * Rescan on a download *becoming* done, not on one *being* done.
@@ -203,7 +203,11 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
   const modelVariants = variants.filter((v) => v.kind === 'model')
   const companions = variants.filter((v) => v.kind !== 'model')
   const act = (g: DownloadGroup, channel: string, from: readonly string[]): void => {
-    for (const d of g.items) if (from.includes(d.status)) void invoke(channel, d.id)
+    for (const d of g.items) {
+      if (from.includes(d.status)) {
+        void invoke(channel, d.id).catch((err: unknown) => toast(`Could not update the download: ${errorMessage(err)}`, 'error'))
+      }
+    }
   }
 
   const statusText = (g: DownloadGroup): string => g.status.charAt(0).toUpperCase() + g.status.slice(1)
