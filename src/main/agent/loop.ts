@@ -63,7 +63,8 @@ import { dataTools } from './tools/data'
 import { visionTools } from './tools/vision'
 import { recallTools } from './tools/recall'
 import { costOf, quickView, standing, withPreface, type QuickSpec } from '../chat/quick-compact'
-import { IMAGE_TOKENS, estimateRequest } from '../chat/token-estimate'
+import { estimateRequest } from '../chat/token-estimate'
+import { totalOf } from '../runtime/request-count'
 import { RECALL_TOOLS } from '../chat/recall'
 import { gitTools } from './tools/git'
 import { workflowTools, resetWaitEscalation } from './tools/workflow'
@@ -383,14 +384,14 @@ export class Agent extends EventEmitter {
   }
 
   /** What the model is told about this session; everything in it can change between turns. */
-  private sessionFacts(): SessionFacts {
+  private sessionFacts(own?: { cwd: string; planMode: boolean }): SessionFacts {
     return {
-      cwd: this.opts.cwd,
+      cwd: own?.cwd ?? this.opts.cwd,
       scratch: agentScratchDir(),
       admin: isElevated(),
       date: new Date().toLocaleDateString('en-CA'),
       memories: readMemory().map((m) => m.text),
-      planMode: this.opts.planMode
+      planMode: own?.planMode ?? this.opts.planMode
     }
   }
 
@@ -687,8 +688,11 @@ export class Agent extends EventEmitter {
    * the window. A history that is small even by a guess several times too low is not counted, so
    * an ordinary step costs nothing; one that might be near the limit is counted each step, which
    * takes tens of milliseconds and no model time. A server that cannot count gets the guess.
+   *
+   * Stopped with the turn: a count in flight against a server that stalls would otherwise keep
+   * the turn waiting out the count's own time limit after Stop was pressed.
    */
-  private async requestTokens(): Promise<number> {
+  private async requestTokens(signal: AbortSignal | undefined = this.abort?.signal): Promise<number> {
     const loaded = llama.loaded
     const tools = this.availableTools()
     const guess = estimateRequest(this.history, tools)
@@ -697,8 +701,8 @@ export class Agent extends EventEmitter {
       messages: this.history,
       tools,
       ...reasoningRequestFields(loaded.model.caps.reasoning, this.opts.reasoningChoice ?? null)
-    })
-    return counted ? counted.tokens + counted.media * IMAGE_TOKENS : guess
+    }, signal)
+    return counted ? totalOf(counted) : guess
   }
 
   /**
@@ -849,7 +853,7 @@ export class Agent extends EventEmitter {
       tools: this.availableTools(),
       cacheKey: `agent:${sessionId}`,
       effort: reasoningRequestFields(llama.loaded?.model.caps.reasoning, this.opts.reasoningChoice ?? null),
-      usedTokens: await this.requestTokens(),
+      usedTokens: await this.requestTokens(opts.signal ?? this.abort?.signal),
       signal: opts.signal ?? this.abort?.signal,
       background: opts.background,
       onProgress: (percent) =>
@@ -1028,15 +1032,21 @@ export class Agent extends EventEmitter {
    * `note` is what the app would put above the user's next message, which only a message can carry:
    * the facts about the session, in full when the model can no longer read them, so a preview can
    * count what compacting makes the next message cost beyond the words typed.
+   *
+   * The facts are the session's own (its folder, and plan mode as `planMode` says): the agent's
+   * options belong to whichever session ran last, and a preview of another one would count a
+   * "folder changed" update the real turn does not send.
    */
   requestFor(
     session: AgentSessionState,
     preserveReasoning: boolean,
-    quick?: QuickSpec
+    quick?: QuickSpec,
+    planMode?: boolean
   ): { messages: ChatMessage[]; tools: ToolDefinition[]; note: string | null } {
     const state = quick ? this.stateAfterQuick(session, quick) : this.peekPromptState(session)
     const shown = quick ? { ...session, quick } : session
-    const note = noteFor(state, this.sessionFacts(), new Set(this.liveMessages(shown).map((m) => m.id)), this.hasSummary(shown), 'next').note
+    const facts = this.sessionFacts({ cwd: session.cwd, planMode: planMode ?? this.opts.planMode })
+    const note = noteFor(state, facts, new Set(this.liveMessages(shown).map((m) => m.id)), this.hasSummary(shown), 'next').note
     return { messages: this.buildHistory(shown, { state, preserveReasoning }), tools: this.availableTools(state.tools), note }
   }
 

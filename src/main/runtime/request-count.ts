@@ -31,7 +31,7 @@ export interface CountableRequest {
 }
 
 export interface RequestCount {
-  /** The prompt's length in tokens, with each picture at a flat figure. */
+  /** The prompt's length in tokens, without the pictures: each stands in as a few tokens of text. Add them with `totalOf`. */
   tokens: number
   /** How many pictures, clips and recordings are in it: counted at a flat figure, not by the server. */
   media: number

@@ -84,7 +84,8 @@ import { chooseHelperPlacement, helperContext, helperVramNeed, keepBudget, keepR
 import { summariseTranscript, COMPACTION_FAILED } from './agent/summarise'
 import { summariseInPlace } from './agent/summarise-in-place'
 import { costOf, draftQuick, finishQuick, priorSpec, quickStamp, quickView, standing, strengthFor, withPreface, type QuickCounts, type QuickPlan, type QuickSpec } from './chat/quick-compact'
-import { IMAGE_TOKENS, estimateRequest } from './chat/token-estimate'
+import { estimateRequest } from './chat/token-estimate'
+import { totalOf } from './runtime/request-count'
 import { RECALL_TOOLS, isRecallTool, recallRead, recallSearch, type RecallVectors } from './chat/recall'
 import { setRecallSource, type RecallSource } from './agent/tools/recall'
 import { samplingOptions } from '../shared/sampling'
@@ -1462,13 +1463,15 @@ interface QuickRender {
  */
 function quickRenderer(key: string): ((spec?: QuickSpec) => QuickRender) | null {
   const id = key.slice(key.indexOf(':') + 1)
-  const preserve = loadSettings().reasoning.preserve
+  const settings = loadSettings()
+  const preserve = settings.reasoning.preserve
   if (key.startsWith('agent:')) {
     const session = chats.loadSession(id)
     if (!session) return null
     const messages = conversationMessages(key)
     const a = getAgent()
-    return (spec) => a.requestFor({ ...session, messages }, preserve, spec)
+    // The session's own folder and plan mode, as a turn on it would set them: the agent holds whichever session ran last.
+    return (spec) => a.requestFor({ ...session, messages }, preserve, spec, settings.agent.planMode)
   }
   const history = chats.loadMessages(id)
   return (spec) => {
@@ -1486,7 +1489,7 @@ async function countRender(r: QuickRender, effort: ReturnType<typeof effortField
   if (!counted) return null
   const note = r.note ? await llama.countText(r.note, signal) : 0
   if (note === null) return null
-  return { tokens: counted.tokens + counted.media * IMAGE_TOKENS + note, pictures: counted.media }
+  return { tokens: totalOf(counted) + note, pictures: counted.media }
 }
 
 /**
