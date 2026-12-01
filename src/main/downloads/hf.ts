@@ -102,6 +102,27 @@ function authHeaders(token: string | null): Record<string, string> {
 const HF_TIMEOUT_MS = 20_000
 
 /**
+ * A fetch to the Hugging Face API whose network failures are said in words.
+ *
+ * Offline, a DNS failure or a refused connection rejects with undici's bare "fetch failed", and a
+ * timeout with "The operation was aborted due to timeout"; Discover showed either as its error.
+ * The original error is kept as `cause`, for whoever is looking into it.
+ */
+async function hfFetch(url: string, token: string | null): Promise<Response> {
+  try {
+    return await fetch(url, { headers: authHeaders(token), signal: AbortSignal.timeout(HF_TIMEOUT_MS) })
+  } catch (err) {
+    const timedOut = err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')
+    throw new Error(
+      timedOut
+        ? 'Hugging Face took too long to answer. Try again in a moment.'
+        : 'Could not reach Hugging Face. Check your internet connection and try again.',
+      { cause: err }
+    )
+  }
+}
+
+/**
  * Encode a `owner/name` repository id for use in a URL path.
  *
  * `encodeURIComponent` on the whole thing would escape the separating slash, so each segment is
@@ -140,7 +161,7 @@ export async function searchModels(
 ): Promise<HfModelSummary[]> {
   // `gguf` filter keeps results to repos that actually contain something we can run.
   const url = `${HF_API}/models?search=${encodeURIComponent(query)}&filter=gguf&sort=downloads&direction=-1&limit=${limit}&full=false`
-  const res = await fetch(url, { headers: authHeaders(token), signal: AbortSignal.timeout(HF_TIMEOUT_MS) })
+  const res = await hfFetch(url, token)
   if (res.status === 401) throw new Error('HuggingFace rejected the token. Check it in Settings.')
   if (!res.ok) throw new Error(`HuggingFace search failed: HTTP ${res.status}`)
 
@@ -166,10 +187,7 @@ export async function searchModels(
 const QUANT_RE = /\b(IQ\d[A-Z_]*|Q\d(?:_[A-Z0-9]+)*|F16|BF16|F32)\b/i
 
 export async function listFiles(repo: string, token: string | null): Promise<HfFile[]> {
-  const res = await fetch(`${HF_API}/models/${encodeRepo(repo)}/tree/main?recursive=true`, {
-    headers: authHeaders(token),
-    signal: AbortSignal.timeout(HF_TIMEOUT_MS)
-  })
+  const res = await hfFetch(`${HF_API}/models/${encodeRepo(repo)}/tree/main?recursive=true`, token)
   if (res.status === 401) {
     throw new Error(`HuggingFace rejected the token, or ${repo} is private. Check the token in Settings.`)
   }

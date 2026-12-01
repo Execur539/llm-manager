@@ -123,6 +123,23 @@ try {
       msg = ''
       await hf.listFiles('owner/repo', null).catch((e) => (msg = e.message))
       check('anything else keeps its status', /HTTP 500/.test(msg), msg)
+      // Offline: undici rejects with a bare TypeError("fetch failed"); a timeout with a TimeoutError.
+      globalThis.fetch = async () => {
+        throw Object.assign(new TypeError('fetch failed'), { cause: new Error('getaddrinfo ENOTFOUND huggingface.co') })
+      }
+      let offline = null
+      await hf.listFiles('owner/repo', null).catch((e) => (offline = e))
+      check('offline, a file listing says Hugging Face could not be reached', /Could not reach Hugging Face/.test(offline?.message ?? ''), offline?.message)
+      check('and the original error is kept as the cause', /ENOTFOUND/.test(offline?.cause?.cause?.message ?? ''), String(offline?.cause))
+      offline = null
+      await hf.searchModels('llama', null).catch((e) => (offline = e))
+      check('offline, a search says so too, not "fetch failed"', /Could not reach Hugging Face/.test(offline?.message ?? '') && !/fetch failed/.test(offline.message), offline?.message)
+      globalThis.fetch = async () => {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError')
+      }
+      offline = null
+      await hf.searchModels('llama', null).catch((e) => (offline = e))
+      check('a timeout says Hugging Face took too long', /took too long/.test(offline?.message ?? ''), offline?.message)
       globalThis.fetch = async () => new Response(JSON.stringify([{ path: 'dir/a#b.gguf', type: 'file', size: 10 }, { path: 'readme.md', type: 'file' }]), { status: 200 })
       const files = await hf.listFiles('owner/repo', null)
       check('a listed file with # in its name gets a URL that reaches it', files.length === 1 && files[0].url.endsWith('/resolve/main/dir/a%23b.gguf'), JSON.stringify(files))

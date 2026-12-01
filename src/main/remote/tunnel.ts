@@ -9,6 +9,7 @@
 import { spawn, ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { runtimeBinary } from '../runtime/binaries'
+import { missingComponentMessage } from '../../shared/vendor'
 
 export interface TunnelState {
   running: boolean
@@ -105,7 +106,7 @@ class TunnelManager extends EventEmitter {
         settled = true
         clearTimeout(timer)
         const message = err.message.includes('ENOENT')
-          ? 'cloudflared is not bundled yet. Run `npm run fetch-vendor`.'
+          ? missingComponentMessage('The tunnel program (cloudflared)', 'cloudflared')
           : err.message
         this.update({ running: false, error: message })
         reject(new Error(message))

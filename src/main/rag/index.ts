@@ -35,6 +35,7 @@ import {
 } from '../protect/keys'
 import { childEnv, embeddingModelPath, llamaServerPath } from '../runtime/binaries'
 import type { Backend } from '@shared/types'
+import { missingComponentMessage } from '../../shared/vendor'
 
 export interface DocumentRecord {
   id: string
@@ -78,9 +79,7 @@ class EmbeddingService {
     this.starting = (async () => {
       await this.stop()
       if (!fs.existsSync(wanted)) {
-        throw new Error(
-          `The bundled embedding model is missing (expected at ${wanted}). Run \`npm run fetch-vendor\` in a development checkout, or reinstall the app.`
-        )
+        throw new Error(missingComponentMessage('The bundled embedding model', 'embedding', wanted))
       }
 
       const port = await freePort()
@@ -93,7 +92,7 @@ class EmbeddingService {
       const mockScript = process.env.LLMM_MOCK_SCRIPT ?? ''
       // Said here, in words, rather than surfacing later as a bare spawn ENOENT.
       if (!fs.existsSync(exe)) {
-        throw new Error(`The llama-server needed for document search is missing (expected at ${exe}).`)
+        throw new Error(missingComponentMessage('The llama.cpp runtime needed for document search', 'llama', exe))
       }
 
       const child = spawn(

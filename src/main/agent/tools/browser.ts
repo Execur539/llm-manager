@@ -25,6 +25,7 @@ import type { Browser, BrowserContext, Page } from 'playwright-core'
 import type { Tool } from './base'
 import { schema, str, int, bool, asBool } from './base'
 import { chromiumExecutable } from '../../runtime/binaries'
+import { missingComponentMessage } from '../../../shared/vendor'
 import { nativeImage } from 'electron'
 import { TOOL_OUTPUT_DIR } from '../../storage/paths'
 import { BidiSession } from './browser-bidi'
@@ -309,7 +310,7 @@ async function automationDriver(): Promise<Driver> {
   const { chromium } = await import('playwright-core')
   const executablePath = chromiumExecutable()
   if (!executablePath) {
-    throw new Error('Chromium is not bundled yet. Run `npm run fetch-vendor` to download it, or see BUILD_STATUS.md.')
+    throw new Error(missingComponentMessage('The automation browser (Chromium)', 'chromium'))
   }
   const browser = await chromium.launch({ executablePath, headless: true })
   const context = await browser.newContext({

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { HardwareSnapshot, ModelRecord } from '@shared/types'
+import { VENDOR_FIX_HINT } from '@shared/vendor'
 import { fmtBytes, invoke, displayModelName } from '../lib/api'
 import { Spinner } from '../components/Spinner'
 import type { LoadedModel, View } from '../App'
@@ -99,9 +100,7 @@ export default function Dashboard({
               {vendor.rootExists
                 ? 'Some components are absent from that directory.'
                 : 'That directory does not exist.'}{' '}
-              <span title="Running from a source checkout? npm run fetch-vendor downloads them.">
-                Reinstall the app, or download the latest release, to get them back.
-              </span>
+              {VENDOR_FIX_HINT}
             </div>
           </div>
         </div>

@@ -177,7 +177,7 @@ try {
   } catch (err) {
     startError = err instanceof Error ? err.message : String(err)
   }
-  check('a missing llama-server is refused quickly and clearly', /llama-server .*missing/.test(startError) && Date.now() - started < 5000, startError)
+  check('a missing llama-server is refused quickly and clearly', /llama.cpp runtime .*not installed/.test(startError) && /fetch-vendor llama/.test(startError) && Date.now() - started < 5000, startError)
   check('and leaves nothing half-started behind', rag.embeddings.child === null && rag.embeddings.port === null)
 
   // ------------------------------------------------------------------ ingestion and retrieval
