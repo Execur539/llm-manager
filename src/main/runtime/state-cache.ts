@@ -454,7 +454,9 @@ export function sweepOrphans(dir: string, now: number = Date.now(), maxAgeMs: nu
     if (!orphan) continue
     try {
       const file = path.join(dir, name)
-      if (now - fs.statSync(file).mtimeMs < maxAgeMs) continue
+      // An age limit of 0 means any age. Checking the age anyway would keep a file written this very
+      // millisecond: mtimeMs is fractional and can sit just past Date.now().
+      if (maxAgeMs > 0 && now - fs.statSync(file).mtimeMs < maxAgeMs) continue
       fs.rmSync(file, { force: true })
       removed.push(name)
     } catch {
