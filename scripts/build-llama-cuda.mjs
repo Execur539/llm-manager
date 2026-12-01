@@ -14,12 +14,13 @@
  * choose. The official build has none, and converts such a cache to f16 on every token instead.
  *
  * The expert-cache patch also changes the CPU backend, so every ggml-cpu-*.dll variant is rebuilt too,
- * with clang like the official windows-cpu job (LLMM_LLVM_PATH, or the portable LLVM under D:\Apps\LLVM).
+ * with clang like the official windows-cpu job (LLMM_LLVM_PATH, an LLVM install under Program Files, or
+ * clang.exe on PATH).
  *
  * Needs git, CMake, Visual Studio 2022 with C++, a CUDA 13 toolkit and LLVM (clang). It downloads the llama.cpp
  * source at the tag, the two pull requests, and CCCL 3.2 during configure.
  *
- *   node scripts/build-llama-cuda.mjs [--src D:\CODE\llama.cpp-qsa]
+ *   node scripts/build-llama-cuda.mjs [--src <folder for the llama.cpp checkout>]
  *
  * Re-run it after fetch-vendor, which puts the official files back.
  */
@@ -63,10 +64,13 @@ function cudaToolkit() {
 
 function llvmBin() {
   if (process.env.LLMM_LLVM_PATH) return process.env.LLMM_LLVM_PATH
-  const root = 'D:\\Apps\\LLVM'
-  const found = fs.existsSync(root) ? fs.readdirSync(root).filter((d) => d.startsWith('clang+llvm-')).sort() : []
-  if (!found.length) throw new Error('No LLVM found; set LLMM_LLVM_PATH to its bin folder')
-  return path.join(root, found[found.length - 1], 'bin')
+  const installs = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']]
+    .filter(Boolean)
+    .map((dir) => path.join(dir, 'LLVM', 'bin'))
+  const onPath = (process.env.PATH ?? '').split(path.delimiter).filter(Boolean)
+  const found = [...installs, ...onPath].find((dir) => fs.existsSync(path.join(dir, 'clang.exe')))
+  if (!found) throw new Error('No LLVM found; install it or set LLMM_LLVM_PATH to its bin folder')
+  return found
 }
 
 function visualStudio() {
