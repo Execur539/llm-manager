@@ -138,19 +138,23 @@ async function filesUnder(dir: string): Promise<string[]> {
  */
 async function recodeFiles(chatId: string, from: Buffer | null, to: Buffer | null): Promise<Map<string, string>> {
   const map = new Map<string, string>()
+  // The file being written when something fails is not in `map` yet, and is removed with the rest.
+  let writing: string | null = null
   try {
     for (const file of await filesUnder(path.join(ATTACHMENTS_DIR, segment(chatId)))) {
       const sealed = await isSealedFile(file)
       // Re-keying touches only encrypted files; encrypting only plain ones; decrypting only encrypted ones.
       if (from && to ? !sealed : to ? sealed : !sealed) continue
       const next = path.join(path.dirname(file), crypto.randomBytes(8).toString('hex') + path.extname(file).toLowerCase())
+      writing = next
       if (from && to) await resealFile(from, to, file, next)
       else if (to) await sealFile(to, file, next)
       else if (from) await openFile(from, file, next)
       map.set(path.resolve(file), next)
+      writing = null
     }
   } catch (err) {
-    await removeFiles([...map.values()])
+    await removeFiles([...map.values(), ...(writing ? [writing] : [])])
     throw err
   }
   return map

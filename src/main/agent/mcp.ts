@@ -15,10 +15,13 @@
 
 import { spawn, ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { ToolDefinition, ToolTier } from '@shared/types'
 import type { Tool, ToolContext } from './tools/base'
 import { app } from 'electron'
 import { all, run } from '../storage/db'
+import { killTree } from './tools/exec'
 
 const PROTOCOL_VERSION = '2025-06-18'
 
@@ -47,9 +50,87 @@ interface JsonRpcResponse {
   error?: { code: number; message: string }
 }
 
+/**
+ * The server's environment: this process's, with the configured variables laid over it.
+ *
+ * Windows variable names are not case-sensitive, so a configured `PATH` has to replace the real
+ * `Path` rather than sit beside it, where which one the child sees is anyone's guess.
+ */
+export function mergeEnv(base: NodeJS.ProcessEnv, over: Record<string, string> = {}, platform: string = process.platform): NodeJS.ProcessEnv {
+  const out: NodeJS.ProcessEnv = { ...base }
+  for (const [key, value] of Object.entries(over)) {
+    if (platform === 'win32') {
+      for (const existing of Object.keys(out)) if (existing.toLowerCase() === key.toLowerCase()) delete out[existing]
+    }
+    out[key] = value
+  }
+  return out
+}
+
+/**
+ * How to start a stdio server on this platform.
+ *
+ * The Settings example is `npx -y @modelcontextprotocol/server-filesystem`, and on Windows `npx` is
+ * `npx.cmd`: spawn without a shell cannot run a batch file, so it failed with ENOENT. The command
+ * is looked up on PATH the way a shell would (PATHEXT), and a .cmd or .bat is run through
+ * `cmd.exe /d /s /c` with its arguments quoted. Anything else is started directly.
+ *
+ * An argument that cmd.exe cannot be given safely (a double quote, a percent sign, a line break)
+ * is refused, not guessed at.
+ */
+export function stdioLauncher(
+  command: string,
+  args: string[],
+  env: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+  exists: (file: string) => boolean = (f) => {
+    try {
+      return fs.statSync(f).isFile()
+    } catch {
+      return false
+    }
+  }
+): { file: string; args: string[]; verbatim: boolean } {
+  if (platform !== 'win32') return { file: command, args, verbatim: false }
+
+  const pick = (key: string): string => {
+    const found = Object.keys(env).find((k) => k.toLowerCase() === key.toLowerCase())
+    return found ? (env[found] ?? '') : ''
+  }
+  const exts = (pick('PATHEXT') || '.COM;.EXE;.BAT;.CMD').split(';').filter(Boolean)
+  const hasDir = /[\\/]/.test(command)
+  const dirs = hasDir ? [''] : pick('PATH').split(';').filter(Boolean)
+  const withExt = path.extname(command) ? [''] : exts
+
+  let resolved: string | null = null
+  search: for (const dir of dirs) {
+    for (const ext of withExt) {
+      const candidate = dir ? path.join(dir, command + ext) : command + ext
+      if (exists(candidate)) {
+        resolved = candidate
+        break search
+      }
+    }
+  }
+  if (!resolved) return { file: command, args, verbatim: false }
+  if (!/\.(cmd|bat)$/i.test(resolved)) return { file: resolved, args, verbatim: false }
+
+  for (const a of args) {
+    if (/["%\r\n]/.test(a)) {
+      throw new Error(`The argument ${JSON.stringify(a)} cannot be passed to ${path.basename(resolved)} safely (it contains a quote, a percent sign or a line break).`)
+    }
+  }
+  const quote = (s: string): string => (s === '' || /[\s&|<>^()!,;=]/.test(s) ? `"${s}"` : s)
+  const line = [`"${resolved}"`, ...args.map(quote)].join(' ')
+  return { file: pick('ComSpec') || 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], verbatim: true }
+}
+
 /** One live connection to an MCP server. */
-class McpConnection {
+export class McpConnection {
   private child: ChildProcess | null = null
+  /** Set when the process could not be started, so a request made afterwards fails at once too. */
+  private spawnError: Error | null = null
+  private protocolVersion: string | null = null
   private nextId = 1
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>()
   private buffer = ''
@@ -62,21 +143,26 @@ class McpConnection {
 
   constructor(public config: McpServerConfig) {}
 
-  async connect(): Promise<void> {
+  async connect(timeoutMs = 30000): Promise<void> {
     try {
       if (this.config.transport === 'stdio') await this.connectStdio()
       else await this.connectHttp()
 
-      await this.request('initialize', {
-        protocolVersion: PROTOCOL_VERSION,
-        capabilities: {},
-        // Read rather than written down: the literal here said 0.1.0 and would have kept saying
-        // it, telling every MCP server the wrong thing about who it was talking to.
-        clientInfo: { name: 'LLM Manager', version: app.getVersion() }
-      })
+      const init = (await this.request(
+        'initialize',
+        {
+          protocolVersion: PROTOCOL_VERSION,
+          capabilities: {},
+          // Read rather than written down: the literal here said 0.1.0 and would have kept saying
+          // it, telling every MCP server the wrong thing about who it was talking to.
+          clientInfo: { name: 'LLM Manager', version: app.getVersion() }
+        },
+        timeoutMs
+      )) as { protocolVersion?: string } | undefined
+      this.protocolVersion = typeof init?.protocolVersion === 'string' ? init.protocolVersion : PROTOCOL_VERSION
       await this.notify('notifications/initialized', {})
 
-      const listed = (await this.request('tools/list', {})) as { tools?: McpToolSpec[] }
+      const listed = (await this.request('tools/list', {}, timeoutMs)) as { tools?: McpToolSpec[] }
       this.tools = listed.tools ?? []
       this.connected = true
       this.lastError = null
@@ -86,20 +172,32 @@ class McpConnection {
       // A server that fails to start usually says why on stderr and nowhere else.
       const tail = this.stderr.trim().slice(-500)
       this.lastError = tail ? `${message}\n${tail}` : message
+      // The caller drops a connection that failed, so nothing else would ever stop the process it
+      // started; one was left running for every failed attempt.
+      this.close()
       throw err
     }
   }
 
   private async connectStdio(): Promise<void> {
     if (!this.config.command) throw new Error('stdio server needs a command')
-    const child = spawn(this.config.command, this.config.args ?? [], {
+    const env = mergeEnv(process.env, this.config.env)
+    const launch = stdioLauncher(this.config.command, this.config.args ?? [], env)
+    const child = spawn(launch.file, launch.args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
-      env: { ...process.env, ...(this.config.env ?? {}) }
+      windowsVerbatimArguments: launch.verbatim,
+      env
     })
     this.child = child
 
-    child.stdout?.on('data', (d: Buffer) => this.onStdout(d.toString()))
+    // Decoded with state kept between chunks: a multi-byte character split across two reads would
+    // otherwise corrupt the line it was in, and a line that fails to parse is dropped as noise.
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (d: string) => this.onStdout(d))
+    // A write to a server that has died is reported on the stream; unhandled, it would be thrown.
+    child.stdin?.on('error', () => undefined)
     /*
      * stderr is piped, so it has to be read.
      *
@@ -108,8 +206,8 @@ class McpConnection {
      * dead mid-conversation with no error anywhere: every subsequent request simply timed out.
      * The tail is kept because it is the only diagnostic a server that fails to start leaves.
      */
-    child.stderr?.on('data', (d: Buffer) => {
-      this.stderr = `${this.stderr}${d.toString()}`.slice(-8192)
+    child.stderr?.on('data', (d: string) => {
+      this.stderr = `${this.stderr}${d}`.slice(-8192)
     })
     child.on('exit', () => {
       this.connected = false
@@ -117,7 +215,12 @@ class McpConnection {
       this.pending.clear()
     })
     child.on('error', (err) => {
-      this.lastError = err.message
+      // Failing the requests now, rather than leaving them to time out half a minute later with
+      // "initialize timed out" in place of what actually went wrong.
+      this.spawnError = new Error(`Could not start "${this.config.command}": ${err.message}`)
+      this.lastError = this.spawnError.message
+      for (const [, p] of this.pending) p.reject(this.spawnError)
+      this.pending.clear()
     })
   }
 
@@ -156,35 +259,15 @@ class McpConnection {
     const payload = { jsonrpc: '2.0' as const, id, method, params }
 
     if (this.config.transport === 'http') {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-        Accept: 'application/json, text/event-stream'
-      }
-      if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId
-      const res = await fetch(this.config.url as string, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(timeoutMs)
-      })
-      const sid = res.headers.get('Mcp-Session-Id')
-      if (sid) this.sessionId = sid
+      const res = await this.post(payload, timeoutMs)
       if (!res.ok) throw new Error(`MCP HTTP ${res.status}`)
-
-      const text = await res.text()
-      // A streamable-HTTP server may answer as SSE even for a single call.
-      const jsonText = text.startsWith('data:')
-        ? text
-            .split('\n')
-            .filter((l) => l.startsWith('data:'))
-            .map((l) => l.slice(5).trim())
-            .join('')
-        : text
-      const parsed = JSON.parse(jsonText) as JsonRpcResponse
+      const parsed = pickResponse(await res.text(), res.headers.get('content-type') ?? '', id)
+      if (!parsed) throw new Error(`MCP server sent no response to ${method}`)
       if (parsed.error) throw new Error(parsed.error.message)
       return parsed.result
     }
 
+    if (this.spawnError) throw this.spawnError
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id)
@@ -205,8 +288,34 @@ class McpConnection {
     })
   }
 
+  /** One POST to a streamable-HTTP server, carrying the session and protocol version once known. */
+  private async post(payload: object, timeoutMs: number): Promise<Response> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream'
+    }
+    if (this.sessionId) headers['Mcp-Session-Id'] = this.sessionId
+    // Required on every request after initialize, so the server knows which revision was agreed.
+    if (this.protocolVersion) headers['MCP-Protocol-Version'] = this.protocolVersion
+    const res = await fetch(this.config.url as string, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs)
+    })
+    const sid = res.headers.get('Mcp-Session-Id')
+    if (sid) this.sessionId = sid
+    return res
+  }
+
   private async notify(method: string, params: unknown): Promise<void> {
-    if (this.config.transport === 'http') return
+    if (this.config.transport === 'http') {
+      // The server waits for this before it treats the session as open; it answers 202 with no body.
+      const res = await this.post({ jsonrpc: '2.0', method, params }, 10000)
+      await res.body?.cancel().catch(() => undefined)
+      if (!res.ok) throw new Error(`MCP HTTP ${res.status}`)
+      return
+    }
     this.child?.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
   }
 
@@ -224,13 +333,52 @@ class McpConnection {
 
   close(): void {
     try {
-      this.child?.kill()
+      // The tree: a launcher such as npx.cmd is only the parent of the server.
+      if (this.child) killTree(this.child)
     } catch {
       /* best effort */
     }
     this.child = null
     this.connected = false
+    // Ends the session a streamable-HTTP server is holding for us; a server may refuse, which is fine.
+    if (this.config.transport === 'http' && this.sessionId && this.config.url) {
+      const headers: Record<string, string> = { 'Mcp-Session-Id': this.sessionId }
+      if (this.protocolVersion) headers['MCP-Protocol-Version'] = this.protocolVersion
+      fetch(this.config.url, { method: 'DELETE', headers, signal: AbortSignal.timeout(3000) }).catch(() => undefined)
+      this.sessionId = null
+    }
   }
+}
+
+/**
+ * The reply to request `id` out of a response body, which is one JSON message or a stream of
+ * server-sent events. A stream may carry progress notifications and logging before the result, and
+ * the old reading joined every `data:` line into one string, which no longer parsed as JSON.
+ */
+export function pickResponse(text: string, contentType: string, id: number): JsonRpcResponse | null {
+  const trimmed = text.trim()
+  if (!trimmed) return null
+  const streamed = /text\/event-stream/i.test(contentType) || /^(data|event|id|retry):/.test(trimmed)
+  const messages: unknown[] = []
+  if (streamed) {
+    for (const block of trimmed.split(/\r?\n\r?\n/)) {
+      const data = block
+        .split(/\r?\n/)
+        .filter((l) => l.startsWith('data:'))
+        .map((l) => l.slice(5).replace(/^ /, ''))
+        .join('\n')
+      if (!data.trim()) continue
+      try {
+        messages.push(JSON.parse(data))
+      } catch {
+        /* a keep-alive or a partial event */
+      }
+    }
+  } else {
+    messages.push(JSON.parse(trimmed))
+  }
+  const flat = messages.flatMap((m) => (Array.isArray(m) ? m : [m])) as JsonRpcResponse[]
+  return flat.find((m) => m && Number(m.id) === id && ('result' in m || 'error' in m)) ?? null
 }
 
 class McpManager {

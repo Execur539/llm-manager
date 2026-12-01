@@ -23,7 +23,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Browser, BrowserContext, Page } from 'playwright-core'
 import type { Tool } from './base'
-import { schema, str, int, bool } from './base'
+import { schema, str, int, bool, asBool } from './base'
 import { chromiumExecutable } from '../../runtime/binaries'
 import { nativeImage } from 'electron'
 import { TOOL_OUTPUT_DIR } from '../../storage/paths'
@@ -31,6 +31,22 @@ import { BidiSession } from './browser-bidi'
 
 const exec = promisify(execFile)
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
+
+/** A wait that Stop ends: resolves when the time is up or the signal fires, whichever is first. */
+function sleepUnlessStopped(ms: number, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve(false)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      resolve(false)
+    }
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve(true)
+    }, ms)
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
 
 /** What the tools need of a browser, whichever one it is. */
 interface Driver {
@@ -171,13 +187,17 @@ const LOCATE = (target: { selector?: string; text?: string }): string => `(() =>
   return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
 })()`
 
-class BidiDriver implements Driver {
+export class BidiDriver implements Driver {
   readonly attached = true
+  /** The tab this driver opened, which is the only one it may close; `tab` moves when the user switches. */
+  private readonly ownTab: string
   constructor(
     readonly label: string,
     private session: BidiSession,
     private tab: string
-  ) {}
+  ) {
+    this.ownTab = tab
+  }
 
   alive(): boolean {
     return this.session.connected
@@ -270,8 +290,10 @@ class BidiDriver implements Driver {
     this.tab = tabs[index].id
     await this.session.activate(this.tab).catch(() => undefined)
   }
-  dispose(): Promise<void> {
-    return this.session.close()
+  async dispose(): Promise<void> {
+    // Every attach opens a tab in the user's own browser; hanging up used to leave it behind.
+    await this.session.closeTab(this.ownTab).catch(() => undefined)
+    await this.session.close()
   }
 }
 
@@ -397,9 +419,15 @@ async function attachFirefox(opts: AttachOptions): Promise<{ driver: Driver; not
   const connect = async (): Promise<Driver | null> => {
     try {
       const session = await BidiSession.connect(port, 2500)
-      // A tab of its own, so nothing the user has open is taken over until they say so.
-      const tab = await session.newTab()
-      return new BidiDriver('Firefox', session, tab)
+      try {
+        // A tab of its own, so nothing the user has open is taken over until they say so.
+        const tab = await session.newTab()
+        return new BidiDriver('Firefox', session, tab)
+      } catch (err) {
+        // The retry loop below makes a new session each time round; this one would stay open.
+        await session.close().catch(() => undefined)
+        throw err
+      }
     } catch {
       return null
     }
@@ -549,7 +577,7 @@ const attach: Tool = {
     restart: bool('Close and reopen the browser if that is what it takes. Ask the user before setting this.')
   }),
   async run(args) {
-    return attachBrowser({ browser: args.browser === undefined ? undefined : String(args.browser), restart: !!args.restart })
+    return attachBrowser({ browser: args.browser === undefined ? undefined : String(args.browser), restart: asBool(args.restart) })
   }
 }
 
@@ -649,8 +677,8 @@ const fillField: Tool = {
   ),
   async run(args) {
     const d = await current()
-    await d.fill(String(args.selector), String(args.text), !!args.submit)
-    return `Filled ${args.selector}${args.submit ? ' and submitted' : ''}. Now at ${await d.url()}`
+    await d.fill(String(args.selector), String(args.text), asBool(args.submit))
+    return `Filled ${args.selector}${asBool(args.submit) ? ' and submitted' : ''}. Now at ${await d.url()}`
   }
 }
 
@@ -665,7 +693,7 @@ const screenshotPage: Tool = {
     const d = await current()
     fs.mkdirSync(TOOL_OUTPUT_DIR, { recursive: true })
     const file = path.join(TOOL_OUTPUT_DIR, `page-${crypto.randomBytes(4).toString('hex')}.png`)
-    const buffer = await d.screenshot(Boolean(args.full_page))
+    const buffer = await d.screenshot(asBool(args.full_page))
     fs.writeFileSync(file, buffer)
 
     const text = `Saved screenshot of ${await d.url()} to ${file}`
@@ -704,13 +732,22 @@ const waitFor: Tool = {
   description: 'Wait for a selector to appear, or for a fixed number of milliseconds.',
   tier: 'read',
   parameters: schema({ selector: str('CSS selector to wait for'), ms: int('Milliseconds to wait instead') }),
-  async run(args) {
+  async run(args, ctx) {
+    // Both waits end when the user presses Stop; a two-minute sleep used to hold the turn to its end.
     if (args.selector) {
       const d = await current()
-      await d.waitForSelector(String(args.selector), 30000)
+      const waiting = d.waitForSelector(String(args.selector), 30000)
+      // If Stop wins the race, this wait is still running and will end in a timeout nobody awaits.
+      waiting.catch(() => undefined)
+      const outcome = await Promise.race([
+        waiting.then(() => 'found' as const),
+        sleepUnlessStopped(31000, ctx.signal).then(() => 'stopped' as const)
+      ])
+      if (ctx.signal.aborted || outcome === 'stopped') throw new Error('Stopped while waiting.')
       return `${args.selector} appeared.`
     }
-    await sleep(Math.min(120_000, Number(args.ms ?? 1000)))
+    const waited = await sleepUnlessStopped(Math.min(120_000, Number(args.ms ?? 1000)), ctx.signal)
+    if (!waited) throw new Error('Stopped while waiting.')
     return `Waited ${args.ms ?? 1000}ms.`
   }
 }

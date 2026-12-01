@@ -12,7 +12,7 @@
 
 import type { ToolDefinition } from '@shared/types'
 import type { ToolOutput } from '../agent/tools/base'
-import { schema, str, int, bool } from '../agent/tools/base'
+import { schema, str, int, bool, asBool } from '../agent/tools/base'
 import { lookAtVideo } from '../agent/tools/video'
 import { MAX_TEXT_BYTES, ScratchpadError, type Scratchpad, type ScratchItem } from './store'
 
@@ -184,8 +184,8 @@ export async function runChatTool(name: string, args: Record<string, unknown>, c
         const existing = find()
         if (existing && existing.kind !== 'text') return `${existing.name} is a ${existing.kind}, not a text file, so it cannot be written to. Choose another name.`
         if (Buffer.byteLength(args.content) > MAX_TEXT_BYTES) return `That is more than ${MAX_TEXT_BYTES / 1024 / 1024} MB of text, the most a file here can hold.`
-        const item = await ctx.pad.writeText(ctx.chatId, wanted, args.content, args.append === true)
-        return `${args.append === true && existing ? 'Added to' : 'Wrote'} ${item.name} (${size(item.bytes)}).`
+        const item = await ctx.pad.writeText(ctx.chatId, wanted, args.content, asBool(args.append))
+        return `${asBool(args.append) && existing ? 'Added to' : 'Wrote'} ${item.name} (${size(item.bytes)}).`
       }
 
       case 'scratchpad_delete': {

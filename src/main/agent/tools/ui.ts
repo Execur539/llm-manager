@@ -17,7 +17,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int, bool } from './base'
+import { schema, str, int, bool, asBool } from './base'
 import { agentScratchDir, runPowerShell } from './exec'
 import { DPI_AWARE, toScreen } from './screen-space'
 
@@ -499,7 +499,7 @@ const uiInspect: Tool = {
     offscreen: bool('Include controls that are scrolled out of view')
   }),
   async run(args, ctx) {
-    const { out, timedOut } = await runScript(UI_SCRIPT, { ...args, mode: 'inspect' }, ctx, 45_000)
+    const { out, timedOut } = await runScript(UI_SCRIPT, { ...args, text: asBool(args.text), offscreen: asBool(args.offscreen), mode: 'inspect' }, ctx, 45_000)
     if (timedOut) {
       return (
         (out ? `${out}\n` : '') +
@@ -580,8 +580,8 @@ const clickMouse: Tool = {
   async run(args, ctx) {
     const at = toScreen(Number(args.x), Number(args.y), args.coords)
     const right = String(args.button ?? 'left') === 'right'
-    await pointerOp({ op: 'click', x: at.x, y: at.y, right, times: args.double ? 2 : 1 }, ctx)
-    return `${args.double ? 'Double-clicked' : 'Clicked'} ${right ? 'right' : 'left'} at (${at.x}, ${at.y}).`
+    await pointerOp({ op: 'click', x: at.x, y: at.y, right, times: asBool(args.double) ? 2 : 1 }, ctx)
+    return `${asBool(args.double) ? 'Double-clicked' : 'Clicked'} ${right ? 'right' : 'left'} at (${at.x}, ${at.y}).`
   }
 }
 

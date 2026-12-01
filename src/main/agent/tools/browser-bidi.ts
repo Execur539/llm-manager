@@ -21,22 +21,26 @@ interface Pending {
   timer: ReturnType<typeof setTimeout>
 }
 
-/** WebDriver's names for the keys that are not characters. */
+/**
+ * WebDriver's names for the keys that are not characters. The values are the spec's code points in
+ * the Unicode private-use area (U+E007 is Enter), written as escapes because the characters
+ * themselves are invisible in an editor and in a diff.
+ */
 const KEYS: Record<string, string> = {
-  Enter: '',
-  Tab: '',
-  Backspace: '',
-  Delete: '',
-  Escape: '',
-  Control: '',
-  ArrowUp: '',
-  ArrowDown: '',
-  ArrowLeft: '',
-  ArrowRight: '',
-  PageDown: '',
-  PageUp: '',
-  Home: '',
-  End: ''
+  Enter: '\uE007',
+  Tab: '\uE004',
+  Backspace: '\uE003',
+  Delete: '\uE017',
+  Escape: '\uE00C',
+  Control: '\uE009',
+  ArrowUp: '\uE013',
+  ArrowDown: '\uE015',
+  ArrowLeft: '\uE012',
+  ArrowRight: '\uE014',
+  PageDown: '\uE00F',
+  PageUp: '\uE00E',
+  Home: '\uE011',
+  End: '\uE010'
 }
 
 export class BidiSession {
@@ -49,7 +53,14 @@ export class BidiSession {
   static async connect(port: number, timeoutMs = 4000): Promise<BidiSession> {
     const session = new BidiSession()
     await session.open(`ws://127.0.0.1:${port}/session`, timeoutMs)
-    await session.send('session.new', { capabilities: {} })
+    try {
+      await session.send('session.new', { capabilities: {} })
+    } catch (err) {
+      // The socket is open by now; without this it stayed open for every refused attempt.
+      session.closed = true
+      session.socket?.close()
+      throw err
+    }
     return session
   }
 

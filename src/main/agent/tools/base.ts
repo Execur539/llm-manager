@@ -8,6 +8,7 @@
  */
 
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import type { Backend, ToolDefinition, ToolResult, ToolTier } from '@shared/types'
@@ -28,6 +29,19 @@ export interface ToolContext {
   settings: {
     hfToken: string | null
   }
+  /**
+   * Passwords the loop substituted into this call's arguments. A tool that keeps what it was
+   * given beyond the call (a background job's command and output) strikes these from anything it
+   * hands back later, because the loop's own redaction covers only the call that substituted them.
+   */
+  secrets?: string[]
+  /**
+   * Set while the turn may only read: plan mode, a planning sample, a remote session whose tools are
+   * off. A read-tier tool that still changes something durable (the saved notes) checks it.
+   */
+  readOnly?: boolean
+  /** The call's arguments as the model wrote them, saved-login references still in place. */
+  displayArgs?: Record<string, unknown>
 }
 
 /**
@@ -149,6 +163,35 @@ export function schema(
 export const str = (description: string) => ({ type: 'string', description })
 export const int = (description: string) => ({ type: 'integer', description })
 export const bool = (description: string) => ({ type: 'boolean', description })
+
+/**
+ * Read a file the edit tools are about to rewrite, refusing one that is not valid UTF-8.
+ *
+ * `readFile(file, 'utf8')` turns every byte it cannot decode into U+FFFD, and the edit then writes
+ * that back: a Windows-1252 file with an accented letter, or a UTF-16 file, came out of a one-word
+ * edit with its other characters destroyed. A byte-order mark is kept as the character it decodes
+ * to, so it is written back where it was.
+ */
+export async function readTextStrict(file: string): Promise<string> {
+  const bytes = await fsp.readFile(file)
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+  } catch {
+    throw new Error(
+      `${file} is not valid UTF-8 (it may be UTF-16 or an older Windows code page), so it was not changed. ` +
+        'Edit it with a command that knows its encoding.'
+    )
+  }
+}
+
+/**
+ * A flag the model passed, read strictly. Small models send "false" as a string, and a bare
+ * truthiness test turned that into true, which for `recursive` or `replace_all` is the
+ * dangerous direction. Only true, "true", 1 and "1" count.
+ */
+export function asBool(v: unknown): boolean {
+  return v === true || v === 1 || (typeof v === 'string' && /^(true|1)$/i.test(v.trim()))
+}
 
 export function makeResult(
   callId: string,

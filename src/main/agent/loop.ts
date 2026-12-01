@@ -204,6 +204,12 @@ export class Agent extends EventEmitter {
   /** The session whose turn is running, for work the loop starts on its own behalf. */
   private runningSessionId = ''
   /**
+   * For a sub-agent, the conversation it works for. Its own session is a throwaway, so file
+   * snapshots are filed under the real conversation instead, where the user can rewind them and
+   * where deleting the conversation discards them.
+   */
+  private checkpointSessionId: string | null = null
+  /**
    * Set while a planning sample is running.
    *
    * A sample is not the turn — it is one of several guesses at how the turn should go, and the
@@ -577,7 +583,7 @@ export class Agent extends EventEmitter {
 
     if (tool.tier === 'write') {
       try {
-        await checkpointFiles(sessionId, collectPaths(call.args, this.opts.cwd))
+        await checkpointFiles(this.checkpointSessionId ?? sessionId, collectPaths(call.args, this.opts.cwd))
       } catch (err) {
         // A change that cannot be undone is not made: the snapshot is the only way back.
         const why = err instanceof Error ? err.message : String(err)
@@ -604,7 +610,10 @@ export class Agent extends EventEmitter {
       // Read from the loaded model rather than remembered, so swapping models mid-session
       // cannot leave a tool believing it can hand back a picture nothing will look at.
       vision: !!llama.loaded?.model.caps.vision,
-      settings: { hfToken: this.opts.hfToken }
+      settings: { hfToken: this.opts.hfToken },
+      secrets,
+      displayArgs: call.args,
+      readOnly: this.opts.planMode || (this.opts.remote && !this.opts.remoteToolsEnabled)
     }
 
     /*
@@ -639,7 +648,6 @@ export class Agent extends EventEmitter {
     return this.historyTokens() > loaded.plan.contextLength * 0.97
   }
 
-  /** Force a compaction now, regardless of budget. */
   /**
    * Compact a session on demand, and make it stick.
    *
@@ -870,19 +878,6 @@ export class Agent extends EventEmitter {
   }
 
   /**
-   * Seed the rolling history from a persisted session (used on resume).
-   *
-   * A compacted session is rebuilt from its summary plus everything after the point that summary
-   * covers. This is the whole reason compaction is stored rather than kept in memory: every turn
-   * rebuilds the history from the session, so a compaction that lived only in the rolling window
-   * was undone by the next message the user sent — the transcript shrank for one turn and was
-   * back to full size for the next.
-   *
-   * A summary whose boundary message no longer exists is ignored rather than trusted. Rewinding
-   * to a checkpoint can remove the messages it described, and a summary of work that has been
-   * undone tells the model about things that did not happen.
-   */
-  /**
    * Fold a resumed answer's new text back into the message it continues.
    *
    * Mutated in place rather than replaced, because the same object is the one the bridge
@@ -907,6 +902,19 @@ export class Agent extends EventEmitter {
     return message
   }
 
+  /**
+   * Seed the rolling history from a persisted session (used on resume).
+   *
+   * A compacted session is rebuilt from its summary plus everything after the point that summary
+   * covers. This is the whole reason compaction is stored rather than kept in memory: every turn
+   * rebuilds the history from the session, so a compaction that lived only in the rolling window
+   * was undone by the next message the user sent — the transcript shrank for one turn and was
+   * back to full size for the next.
+   *
+   * A summary whose boundary message no longer exists is ignored rather than trusted. Rewinding
+   * to a checkpoint can remove the messages it described, and a summary of work that has been
+   * undone tells the model about things that did not happen.
+   */
   hydrate(session: AgentSessionState): void {
     this.history = this.buildHistory(session)
   }
@@ -1542,6 +1550,7 @@ export class Agent extends EventEmitter {
       this.depth + 1
     )
     child.loadPermissionRules(this.permissions.export())
+    child.checkpointSessionId = this.checkpointSessionId ?? this.runningSessionId
 
     // Stop stops the whole tree. The child builds its own controller, so aborting the parent
     // ended the call this loop was awaiting and left the sub-agent running its remaining

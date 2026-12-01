@@ -10,7 +10,7 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int } from './base'
+import { schema, str, int, asBool, readTextStrict } from './base'
 
 function resolve(cwd: string, p: string): string {
   return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd, p)
@@ -56,7 +56,7 @@ const multiEdit: Tool = {
     const edits = (args.edits as Edit[] | undefined) ?? []
     if (!edits.length) throw new Error('No edits given.')
 
-    let content = await fsp.readFile(file, 'utf8')
+    let content = await readTextStrict(file)
     const applied: string[] = []
 
     /*
@@ -78,13 +78,14 @@ const multiEdit: Tool = {
             (i > 0 ? 'Note that earlier edits in this call may have changed the text you were matching against.' : '')
         )
       }
-      if (count > 1 && !edit.replace_all) {
+      const replaceAll = asBool(edit.replace_all)
+      if (count > 1 && !replaceAll) {
         throw new Error(
           `Edit ${i + 1}: old_string appears ${count} times. Nothing was written. Add surrounding context, or set replace_all.`
         )
       }
-      content = edit.replace_all ? content.split(oldStr).join(newStr) : content.replace(oldStr, newStr)
-      applied.push(`${i + 1}. ${edit.replace_all ? `${count} occurrence(s)` : '1 occurrence'}`)
+      content = replaceAll ? content.split(oldStr).join(newStr) : content.replace(oldStr, () => newStr)
+      applied.push(`${i + 1}. ${replaceAll ? `${count} occurrence(s)` : '1 occurrence'}`)
     })
 
     await fsp.writeFile(file, content, 'utf8')

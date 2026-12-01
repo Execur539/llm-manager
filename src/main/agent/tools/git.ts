@@ -14,7 +14,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int, bool } from './base'
+import { schema, str, int, bool, asBool } from './base'
 
 const exec = promisify(execFile)
 
@@ -81,7 +81,7 @@ const gitDiff: Tool = {
   }),
   async run(args, ctx) {
     const argv = ['diff']
-    if (args.staged) argv.push('--staged')
+    if (asBool(args.staged)) argv.push('--staged')
     if (args.ref) argv.push(safeRef(args.ref, 'ref'))
     if (args.path) argv.push('--', String(args.path))
     const out = await git(argv, ctx)
@@ -130,7 +130,7 @@ const gitCommit: Tool = {
     {
       message: str('Commit message. First line is the subject.'),
       paths: { type: 'array', items: { type: 'string' }, description: 'Files to stage; omit and set all instead' },
-      all: bool('Stage every tracked modification')
+      all: bool('Stage every modification to files git already tracks (new files need their paths)')
     },
     ['message']
   ),
@@ -140,8 +140,8 @@ const gitCommit: Tool = {
 
     const paths = (args.paths as string[] | undefined) ?? []
     if (paths.length) await git(['add', '--', ...paths], ctx)
-    else if (args.all) await git(['add', '-A'], ctx)
-    else throw new Error('Nothing staged: pass paths, or set all to stage every tracked change.')
+    else if (asBool(args.all)) await git(['add', '-u'], ctx)
+    else throw new Error('Nothing staged: pass paths, or set all to stage every tracked change. New files need their paths.')
 
     const staged = await git(['diff', '--cached', '--name-only'], ctx)
     if (staged === '(no output)') return 'Nothing to commit — the staged set is empty.'
@@ -180,7 +180,7 @@ const gitCheckout: Tool = {
     if (dirty !== '(no output)') {
       return `Refusing to switch: there are uncommitted changes.\n\n${dirty}\n\nCommit them or stash them first.`
     }
-    return git(args.create ? ['checkout', '-b', ref] : ['checkout', ref], ctx)
+    return git(asBool(args.create) ? ['checkout', '-b', ref] : ['checkout', ref], ctx)
   }
 }
 
@@ -188,7 +188,7 @@ const gitStash: Tool = {
   name: 'git_stash',
   description:
     'Save uncommitted changes aside (push), bring the most recent set back (pop), or list what ' +
-    'is stashed. Nothing here deletes a stash.',
+    'is stashed. Pop applies the most recent stash and removes it from the list.',
   tier: 'write',
   parameters: schema({ action: str("'push' (default), 'pop' or 'list'"), message: str('Label for a push') }),
   async run(args, ctx) {

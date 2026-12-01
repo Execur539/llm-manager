@@ -93,7 +93,7 @@ compared with the prediction and the difference is emitted as `autofit:verified`
 | Directory | Role |
 | --- | --- |
 | `models/`, `downloads/` | library scan, GGUF parsing, Hugging Face search and the download queue |
-| `protect/` | encryption of protected conversations |
+| `protect/` | encryption of protected conversations: messages, titles, attachments, saved model state. Files an agent tool writes for its own use (overflow tool output, screenshots, scratch scripts) are outside it |
 | `remote/` | remote web server, auth, tunnel and self-hosting helpers |
 | `update/` | release feed check and the in-place updater |
 | `scratchpad/` | the per-conversation file store served to the model and UI |
