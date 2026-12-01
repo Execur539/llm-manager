@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FitPlan, FitResult, ModelRecord } from '@shared/types'
-import { displayModelName, fmtBytes, invoke } from '../lib/api'
+import { displayModelName, errorMessage, fmtBytes, invoke } from '../lib/api'
+import { latestOnly } from '../lib/optimistic'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Icon from '../components/Icon'
 import { Skeleton, Spinner } from '../components/Spinner'
@@ -426,25 +427,46 @@ export default function Library({
     }
   }, [models, detection])
 
+  /*
+   * Only the newest plan request for the dialog may answer.
+   *
+   * A confirmed plan is a llama.cpp dry run and takes a while. Opening another model, or changing
+   * an override, while one is in flight used to let the slow answer land last and show a plan for
+   * the wrong model or settings under the right name.
+   */
+  const planRequests = useRef(latestOnly())
+
   const select = async (m: ModelRecord): Promise<void> => {
+    const token = planRequests.current.next()
     setSelected(m)
     setError(null)
     setOverrides({})
     setFit(fits[m.id] ?? null)
-    // The dialog shows what will load, so its plans are confirmed with llama.cpp's own dry run.
-    const result = await invoke<FitResult | { error: string }>('autofit:plan', m.id, undefined, true)
-    setFit(result)
-    setFits((prev) => ({ ...prev, [m.id]: result }))
+    try {
+      // The dialog shows what will load, so its plans are confirmed with llama.cpp's own dry run.
+      const result = await invoke<FitResult | { error: string }>('autofit:plan', m.id, undefined, true)
+      // Still the right answer for this model's badge, whatever the dialog shows by now.
+      setFits((prev) => ({ ...prev, [m.id]: result }))
+      if (planRequests.current.isCurrent(token)) setFit(result)
+    } catch (err) {
+      if (planRequests.current.isCurrent(token)) setFit({ error: errorMessage(err) })
+    }
   }
 
   // A plan with overrides is for this dialog only; the library badge stays the automatic one.
   const replan = async (o: PlacementOverrides): Promise<void> => {
     if (!selected) return
+    const token = planRequests.current.next()
     setOverrides(o)
     setFit(null)
     setError(null)
     const clean = Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== ''))
-    setFit(await invoke<FitResult | { error: string }>('autofit:plan', selected.id, clean, true))
+    try {
+      const result = await invoke<FitResult | { error: string }>('autofit:plan', selected.id, clean, true)
+      if (planRequests.current.isCurrent(token)) setFit(result)
+    } catch (err) {
+      if (planRequests.current.isCurrent(token)) setFit({ error: errorMessage(err) })
+    }
   }
 
   /*
