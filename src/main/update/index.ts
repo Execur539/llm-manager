@@ -225,6 +225,33 @@ export async function applyUpdate(
   url: string,
   onProgress: (p: { done: number; total: number }) => void
 ): Promise<{ ok: boolean; message: string }> {
+  /*
+   * One install at a time.
+   *
+   * A second click (or a second remote tab) while the first was downloading started another
+   * download beside it, and both went on to record themselves as the pending update and launch
+   * a new version. The flag is released when an install fails, and kept once it has handed over:
+   * the app is about to quit, and a request in that last moment must not start a second one.
+   */
+  if (installing) return { ok: false, message: 'An update is already being installed.' }
+  installing = true
+  let handedOver = false
+  try {
+    const result = await installUpdate(url, onProgress)
+    handedOver = result.ok
+    return result
+  } finally {
+    if (!handedOver) installing = false
+  }
+}
+
+/** Set while applyUpdate is running, and after it has handed over to the new version. */
+let installing = false
+
+async function installUpdate(
+  url: string,
+  onProgress: (p: { done: number; total: number }) => void
+): Promise<{ ok: boolean; message: string }> {
   if (!app.isPackaged) {
     return { ok: false, message: 'Updates only apply to a packaged build. In development, pull and rebuild.' }
   }
@@ -337,7 +364,17 @@ export async function applyUpdate(
    * loaded (completeUpdate).
    */
   const pending: PendingUpdate = { version, staged, target, from: app.getVersion(), at: Date.now() }
-  await fsp.writeFile(userFile(PENDING_FILE), JSON.stringify(pending), 'utf8')
+  try {
+    await fsp.writeFile(userFile(PENDING_FILE), JSON.stringify(pending), 'utf8')
+  } catch (err) {
+    // Without the record the hand-off cannot be followed up, so it does not happen: the download
+    // is removed and this version carries on, rather than the call throwing with the file left behind.
+    await discard()
+    await clearPending()
+    const reason = err instanceof Error ? err.message : String(err)
+    logger.warn('update', 'could not record the pending update', { version, reason })
+    return { ok: false, message: `The update could not be prepared (${reason.replace(/\.?$/, '')}). Nothing was changed.` }
+  }
 
   const started = await new Promise<Error | null>((resolve) => {
     try {
