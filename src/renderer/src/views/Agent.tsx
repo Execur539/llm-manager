@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AgentMessage, ToolCall } from '@shared/types'
 import { continuedMessage } from '@shared/continuation'
-import { invoke, on, toolImageUrl } from '../lib/api'
+import { errorMessage, invoke, on, toolImageUrl } from '../lib/api'
+import { commitSetting } from '../lib/optimistic'
 import { isPlainEnter } from '../lib/keys'
 import {
   select,
@@ -480,10 +481,18 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
   }
 
   const togglePlanMode = async (): Promise<void> => {
-    const next = !planMode
-    setPlanMode(next)
-    const s = await invoke<{ agent: Record<string, unknown> }>('settings:get')
-    await invoke('settings:patch', { agent: { ...s.agent, planMode: next } })
+    // Shown at once, put back with the reason if it is not saved.
+    await commitSetting({
+      previous: planMode,
+      next: !planMode,
+      show: setPlanMode,
+      save: async (value) => {
+        const s = await invoke<{ agent: Record<string, unknown> }>('settings:get')
+        return invoke<{ agent: { planMode: boolean } }>('settings:patch', { agent: { ...s.agent, planMode: value } })
+      },
+      read: (saved) => saved.agent.planMode,
+      fail: (err) => toast(`Could not change plan mode: ${errorMessage(err)}`, 'error')
+    })
   }
 
   const pickCwd = async (): Promise<void> => {

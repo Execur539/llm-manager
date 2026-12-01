@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { invoke, on, fmtDuration } from '../lib/api'
+import { errorMessage, invoke, on, fmtDuration } from '../lib/api'
+import { commitSetting } from '../lib/optimistic'
 import NumberField from '../components/NumberField'
 import { Toolbar } from '../lib/shell'
 
@@ -52,10 +53,12 @@ export default function ServerView(): JSX.Element {
 
   useEffect(() => {
     void invoke<ServerStatus>('server:status').then(setStatus).catch(() => undefined)
-    void invoke<{ server: { port: number; jitLoad: boolean } }>('settings:get').then((s) => {
-      setPort(s.server.port)
-      setJitLoad(s.server.jitLoad)
-    })
+    void invoke<{ server: { port: number; jitLoad: boolean } }>('settings:get')
+      .then((s) => {
+        setPort(s.server.port)
+        setJitLoad(s.server.jitLoad)
+      })
+      .catch((err: unknown) => setError(errorMessage(err)))
 
     const tick = (): void => {
       void invoke<RequestEntry[]>('server:requests', 50).then(setRequests).catch(() => undefined)
@@ -77,8 +80,31 @@ export default function ServerView(): JSX.Element {
       if (status.running) setStatus(await invoke<ServerStatus>('server:stop'))
       else setStatus(await invoke<ServerStatus>('server:start'))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     }
+  }
+
+  /** One server setting: shown at once, put back with the reason if it is not saved. */
+  const saveServerSetting = <K extends 'port' | 'jitLoad'>(
+    key: K,
+    previous: { port: number; jitLoad: boolean }[K],
+    next: { port: number; jitLoad: boolean }[K],
+    show: (value: { port: number; jitLoad: boolean }[K]) => void
+  ): Promise<boolean> => {
+    setError(null)
+    return commitSetting({
+      previous,
+      next,
+      show,
+      save: async (value) => {
+        const s = await invoke<{ server: Record<string, unknown> }>('settings:get')
+        return invoke<{ server: { port: number; jitLoad: boolean } }>('settings:patch', {
+          server: { ...s.server, [key]: value }
+        })
+      },
+      read: (saved) => saved.server[key],
+      fail: (err) => setError(errorMessage(err))
+    })
   }
 
   const baseUrl = `http://127.0.0.1:${status.port ?? port}/v1`
@@ -135,11 +161,7 @@ export default function ServerView(): JSX.Element {
                 min={1}
                 max={65535}
                 disabled={status.running}
-                onCommit={async (n) => {
-                  setPort(n)
-                  const s = await invoke<{ server: Record<string, unknown> }>('settings:get')
-                  await invoke('settings:patch', { server: { ...s.server, port: n } })
-                }}
+                onCommit={(n) => void saveServerSetting('port', port, n, setPort)}
               />
             </div>
           </div>
@@ -153,11 +175,7 @@ export default function ServerView(): JSX.Element {
                 type="checkbox"
                 checked={jitLoad}
                 aria-label="Auto-load models"
-                onChange={async (e) => {
-                  setJitLoad(e.target.checked)
-                  const s = await invoke<{ server: Record<string, unknown> }>('settings:get')
-                  await invoke('settings:patch', { server: { ...s.server, jitLoad: e.target.checked } })
-                }}
+                onChange={(e) => void saveServerSetting('jitLoad', jitLoad, e.target.checked, setJitLoad)}
               />
             </div>
           </div>
