@@ -87,6 +87,7 @@ await build({
   entryPoints: {
     data: dataEntry,
     git: path.join(ROOT, 'src/main/agent/tools/git.ts'),
+    web: path.join(ROOT, 'src/main/agent/tools/web.ts'),
     exec: path.join(ROOT, 'src/main/agent/tools/exec.ts'),
     filesystem: path.join(ROOT, 'src/main/agent/tools/filesystem.ts'),
     workflow: path.join(ROOT, 'src/main/agent/tools/workflow.ts'),
@@ -107,6 +108,7 @@ const { execTools, buildElevatedLauncher, ELEVATED_MAX_CHARS } = await load('exe
 const { asBool } = await load('base')
 const data = await load('data')
 const { gitTools } = await load('git')
+const { webTools, isPrivateHost, assertFetchable, fetchChecked } = await load('web')
 const { filesystemTools } = await load('filesystem')
 const { workflowTools } = await load('workflow')
 const tool = (list, name) => list.find((t) => t.name === name)
@@ -341,6 +343,67 @@ try {
     check('remember is refused while the turn may only read', /read-only/.test(refused) && data.allMemory().length === before, refused)
     await t('remember').run({ text: 'a note' }, ctx)
     check('remember saves otherwise', data.allMemory().length === before + 1)
+  }
+
+  // ------------------------------------------------------------ web tools
+  section('web tools: a server that stalls cannot hold the call')
+  {
+    const silent = http.createServer(() => {
+      /* accepts the request and never answers */
+    })
+    const trickle = http.createServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      const t = setInterval(() => res.write('x'), 50)
+      res.on('close', () => clearInterval(t))
+    })
+    await new Promise((r) => silent.listen(0, '127.0.0.1', r))
+    await new Promise((r) => trickle.listen(0, '127.0.0.1', r))
+    const request = tool(webTools, 'http_request')
+    for (const [what, srv] of [['never answers', silent], ['trickles forever', trickle]]) {
+      const started = Date.now()
+      const e = await rejects(request.run({ url: `http://127.0.0.1:${srv.address().port}/` }, ctxFor({ timeoutMs: 700 })))
+      check(`a server that ${what} is given up on at the timeout`, Date.now() - started < 4000 && /No complete response/.test(e ?? ''), `${Date.now() - started} ms ${e}`)
+    }
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 300)
+    const e = await rejects(request.run({ url: `http://127.0.0.1:${silent.address().port}/` }, ctxFor({ signal: ac.signal, timeoutMs: 60000 })))
+    check('Stop still ends it at once', e !== null)
+    silent.closeAllConnections()
+    trickle.closeAllConnections()
+    silent.close()
+    trickle.close()
+  }
+
+  section('fetch_url: addresses on this computer and its network are refused')
+  {
+    const refused = [
+      'http://127.0.0.1:8080/', 'http://localhost/', 'http://app.localhost/', 'http://[::1]/', 'http://10.1.2.3/',
+      'http://172.16.0.1/', 'http://172.31.255.1/', 'http://192.168.1.1/', 'http://169.254.169.254/latest/meta-data/',
+      'http://0.0.0.0/', 'http://printer.local/', 'http://metadata.google.internal/', 'http://2130706433/', 'http://0x7f.1/',
+      'http://[::ffff:127.0.0.1]/', 'http://[fe80::1]/', 'http://[fd00::1]/', 'http://100.64.0.1/'
+    ]
+    for (const u of refused) check(`refuses ${u}`, /http_request/.test((() => { try { assertFetchable(u); return '' } catch (e) { return e.message } })()))
+    const allowed = ['https://example.com/', 'http://93.184.216.34/', 'https://172.32.0.1/', 'http://[2606:4700::1111]/', 'https://8.8.8.8/x?y=1']
+    for (const u of allowed) check(`allows ${u}`, (() => { try { assertFetchable(u); return true } catch { return false } })())
+    check('non-http schemes are refused', ['file:///C:/x', 'ftp://example.com/', 'not a url'].every((u) => { try { assertFetchable(u); return false } catch { return true } }))
+    check('isPrivateHost reads the bare host', isPrivateHost('127.0.0.1') && !isPrivateHost('example.com'))
+
+    // A public page that redirects somewhere private is stopped at the second hop.
+    const seen = []
+    const fake = async (u) => {
+      seen.push(u)
+      return u.startsWith('https://public.example/')
+        ? new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/' } })
+        : new Response('secret', { status: 200 })
+    }
+    const e = await rejects(fetchChecked('https://public.example/start', {}, fake))
+    check('a redirect into a private address is refused', /http_request/.test(e ?? '') && seen.length === 1, `${e} ${seen}`)
+    const ok = await fetchChecked('https://public.example/a', {}, async (u) =>
+      u.endsWith('/a') ? new Response(null, { status: 301, headers: { location: '/b' } }) : new Response('fine', { status: 200 })
+    )
+    check('a relative redirect is followed', ok.finalUrl === 'https://public.example/b' && (await ok.res.text()) === 'fine')
+    const loop = await rejects(fetchChecked('https://public.example/a', {}, async () => new Response(null, { status: 302, headers: { location: '/a' } })))
+    check('a redirect loop ends', /Too many redirects/.test(loop ?? ''))
   }
 } catch (err) {
   fail++

@@ -30,6 +30,109 @@ function stripTags(html: string): string {
   return decodeEntities(html.replace(/<[^>]*>/g, '')).replace(/\s+/g, ' ').trim()
 }
 
+/**
+ * The signal for one request: Stop, or the command timeout, whichever comes first.
+ *
+ * It covers reading the body as well as the connection, so a server that accepts the request and
+ * then never answers, or trickles bytes forever, cannot hold the turn until the user notices.
+ */
+function requestSignal(ctx: { signal: AbortSignal; timeoutMs: number }): AbortSignal {
+  const ms = Number.isFinite(ctx.timeoutMs) && ctx.timeoutMs > 0 ? ctx.timeoutMs : 120_000
+  return AbortSignal.any([ctx.signal, AbortSignal.timeout(ms)])
+}
+
+/** What a failed request says; a timeout is named as one rather than as "operation was aborted". */
+function describeFailure(err: unknown, ctx: { signal: AbortSignal; timeoutMs: number }): Error {
+  if (ctx.signal.aborted) return err instanceof Error ? err : new Error(String(err))
+  if (err instanceof Error && (err.name === 'TimeoutError' || /timeout/i.test(err.message))) {
+    return new Error(`No complete response within ${Math.round(ctx.timeoutMs / 1000)} s.`)
+  }
+  return err instanceof Error ? err : new Error(String(err))
+}
+
+/**
+ * Whether a literal host is the machine itself, the local network or a link-local address.
+ *
+ * fetch_url runs without asking, so a page that told the model to fetch "http://127.0.0.1:PORT/..."
+ * could have probed this app's own servers (the model's llama-server, the remote UI), a router's
+ * admin page or a cloud metadata address with nothing on screen to show for it. http_request is the
+ * tool that may reach those, and it asks first. Only the literal host is looked at: a name that
+ * resolves to a private address is not caught here.
+ */
+export function isPrivateHost(hostname: string): boolean {
+  let h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!h) return true
+  if (h === 'localhost' || /\.(localhost|local|internal|lan|localdomain)$/.test(h) || h.endsWith('.home.arpa')) return true
+
+  // An IPv4 address carried inside an IPv6 one (::ffff:7f00:1 is how the URL parser writes 127.0.0.1).
+  const mapped = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(h)
+  if (mapped) {
+    const hi = parseInt(mapped[1], 16)
+    const lo = parseInt(mapped[2], 16)
+    h = `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`
+  } else if (h.startsWith('::ffff:') && h.includes('.')) {
+    h = h.slice(7)
+  }
+
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])]
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    )
+  }
+  if (h.includes(':')) {
+    return h === '::' || h === '::1' || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h)
+  }
+  return false
+}
+
+/** Throws unless the URL is http(s) to a host fetch_url may reach without asking. */
+export function assertFetchable(raw: string): URL {
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error('fetch_url requires an http(s) URL')
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('fetch_url requires an http(s) URL')
+  if (isPrivateHost(url.hostname)) {
+    throw new Error(
+      `fetch_url does not open addresses on this computer or its local network (${url.hostname}). ` +
+        'If that is what the task needs, use http_request, which asks the user first.'
+    )
+  }
+  return url
+}
+
+const MAX_REDIRECTS = 5
+
+/**
+ * GET a URL, following redirects by hand so that every hop is checked, not just the first. A public
+ * page that redirects to http://169.254.169.254/ would otherwise walk straight past the check.
+ */
+export async function fetchChecked(
+  raw: string,
+  init: RequestInit,
+  doFetch: typeof fetch = fetch
+): Promise<{ res: Response; finalUrl: string }> {
+  let current = assertFetchable(raw).href
+  for (let hop = 0; ; hop++) {
+    const res = await doFetch(current, { ...init, redirect: 'manual' })
+    const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
+    if (!location) return { res, finalUrl: current }
+    await res.body?.cancel().catch(() => undefined)
+    if (hop >= MAX_REDIRECTS) throw new Error('Too many redirects.')
+    current = assertFetchable(new URL(location, current).href).href
+  }
+}
+
 /** Most any single response may contribute. Well above a page, far below a problem. */
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 
@@ -83,16 +186,26 @@ const webSearch: Tool = {
     const max = Math.min(25, Number(args.max_results ?? 8))
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
 
-    const res = await fetch(url, {
-      headers: { 'User-Agent': UA, Accept: 'text/html' },
-      signal: ctx.signal
-    })
+    let res: Response
+    try {
+      res = await fetch(url, {
+        headers: { 'User-Agent': UA, Accept: 'text/html' },
+        signal: requestSignal(ctx)
+      })
+    } catch (err) {
+      throw describeFailure(err, ctx)
+    }
     if (res.status === 429) {
       throw new Error('DuckDuckGo rate-limited this search. Wait a moment and retry, or narrow the query.')
     }
     if (!res.ok) throw new Error(`Search failed: HTTP ${res.status}`)
 
-    const html = await res.text()
+    let html: string
+    try {
+      html = (await readCapped(res)).text
+    } catch (err) {
+      throw describeFailure(err, ctx)
+    }
     const results: { title: string; url: string; snippet: string }[] = []
 
     const linkRe = /<a[^>]+class="[^"]*result__a[^"]*"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/g
@@ -125,13 +238,19 @@ const fetchUrl: Tool = {
   parameters: schema({ url: str('URL to fetch'), max_chars: int('Truncate the extracted text at this length') }, ['url']),
   async run(args, ctx) {
     const url = String(args.url)
-    if (!/^https?:\/\//i.test(url)) throw new Error('fetch_url requires an http(s) URL')
+    assertFetchable(url)
 
-    const res = await fetch(url, { headers: { 'User-Agent': UA }, signal: ctx.signal, redirect: 'follow' })
-    if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
-
-    const type = res.headers.get('content-type') ?? ''
-    const { text: body, truncated } = await readCapped(res)
+    let body: string
+    let truncated: boolean
+    let type: string
+    try {
+      const { res } = await fetchChecked(url, { headers: { 'User-Agent': UA }, signal: requestSignal(ctx) })
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
+      type = res.headers.get('content-type') ?? ''
+      ;({ text: body, truncated } = await readCapped(res))
+    } catch (err) {
+      throw describeFailure(err, ctx)
+    }
     const cut = truncated ? '\n\n[response exceeded the read limit and was cut short]' : ''
 
     if (!type.includes('html')) {
@@ -183,13 +302,20 @@ const httpRequest: Tool = {
   async run(args, ctx) {
     const method = String(args.method ?? 'GET').toUpperCase()
     const headers = (args.headers as Record<string, string>) ?? {}
-    const res = await fetch(String(args.url), {
-      method,
-      headers: { 'User-Agent': UA, ...headers },
-      body: args.body === undefined || method === 'GET' || method === 'HEAD' ? undefined : String(args.body),
-      signal: ctx.signal
-    })
-    const { text, truncated } = await readCapped(res)
+    let res: Response
+    let text: string
+    let truncated: boolean
+    try {
+      res = await fetch(String(args.url), {
+        method,
+        headers: { 'User-Agent': UA, ...headers },
+        body: args.body === undefined || method === 'GET' || method === 'HEAD' ? undefined : String(args.body),
+        signal: requestSignal(ctx)
+      })
+      ;({ text, truncated } = await readCapped(res))
+    } catch (err) {
+      throw describeFailure(err, ctx)
+    }
     const headerLines = [...res.headers.entries()].map(([k, v]) => `${k}: ${v}`).join('\n')
     const cut = truncated ? '\n\n[response exceeded the read limit and was cut short]' : ''
     return `HTTP ${res.status} ${res.statusText}\n${headerLines}\n\n${text}${cut}`

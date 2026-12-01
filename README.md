@@ -197,6 +197,13 @@ filesystem:
 - **Checkpoints** — every write is snapshotted first; any turn can be rewound.
 - **Tool output is data** — the system prompt is explicit that instructions found in files, command
   output or web pages are never to be followed.
+- **Reading the web does not reach your own network** — `fetch_url` runs without asking, so it refuses
+  this computer's own addresses, local-network and link-local addresses and `.local` names, on every
+  redirect hop; `http_request` can reach them and asks first. A page address can still carry text
+  in its query string to a public site, which is an accepted limit of a tool that runs unprompted.
+- **Protected conversations cover the conversation, not every file a tool writes** — a long command's
+  full output, screenshots and the agent's throwaway scripts are plain files under `tool-output/` and
+  the temp folder, swept weekly. They are not encrypted.
 - **Remote tools are off by default** — remote sessions can read and chat but not write or execute
   unless you explicitly enable it.
 - **The inference server never binds beyond loopback.** Everything from outside goes through the
