@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import type { HardwareSnapshot, ModelCapabilities, ModelRecord } from '@shared/types'
-import { invoke, on, isDesktop, displayModelName } from './lib/api'
+import { invoke, on, isDesktop, displayModelName, fmtContext } from './lib/api'
 import Dashboard from './views/Dashboard'
 import Library from './views/Library'
 import Discover from './views/Discover'
@@ -259,9 +259,7 @@ export default function App(): JSX.Element {
                   {displayModelName(loaded.model)}
                 </div>
                 <div className="loaded-meta truncate">
-                  {loaded.plan.contextLength >= 1000
-                    ? `${Math.round(loaded.plan.contextLength / 1000)}K context`
-                    : `${loaded.plan.contextLength} context`}
+                  {fmtContext(loaded.plan.contextLength)} context
                   {loaded.plan.gpuLayers < loaded.plan.totalLayers
                     ? ` · ${loaded.plan.gpuLayers}/${loaded.plan.totalLayers} layers on GPU`
                     : ''}

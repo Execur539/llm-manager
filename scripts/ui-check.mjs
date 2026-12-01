@@ -31,7 +31,8 @@ const check = (name, cond, extra = '') => {
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-ui-'))
 const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.ts'),
   optimistic: path.join(R, 'lib/optimistic.ts'),
-  downloads: path.join(R, 'lib/downloads.ts')
+  downloads: path.join(R, 'lib/downloads.ts'),
+  dragdrop: path.join(R, 'lib/dragdrop.ts')
 }
 await build({
   entryPoints: entries,
@@ -46,6 +47,7 @@ const keys = await load('keys')
 const api = await load('api')
 const opt = await load('optimistic')
 const dl = await load('downloads')
+const dd = await load('dragdrop')
 
 try {
   // ---- keys: Enter-to-send and Enter/Space activation
@@ -95,6 +97,34 @@ try {
   check('missing content type reported', !!noType.error)
   const broken = api.readBridgeReply(200, 'application/json', '{"result":')
   check('truncated JSON reported', /could not be read/.test(broken.error ?? ''))
+  console.log('formatters')
+  check('119.6 s is 2m 0s, not 1m 60s', api.fmtDuration(119600) === '2m 0s')
+  check('59.99 s moves to the minutes form', api.fmtDuration(59990) === '1m 0s')
+  check('59.9 s stays in seconds', api.fmtDuration(59900) === '59.9s')
+  check('90 s is 1m 30s', api.fmtDuration(90000) === '1m 30s')
+  check('sub-second durations in ms', api.fmtDuration(420) === '420ms')
+  check('context 32768 is 32K, not 33K', api.fmtContext(32768) === '32K')
+  check('context 262144 is 256K', api.fmtContext(262144) === '256K')
+  check('context 1048576 is 1M', api.fmtContext(1048576) === '1M')
+  check('context 1572864 is 1.5M', api.fmtContext(1572864) === '1.5M')
+  check('a small context is plain', api.fmtContext(512) === '512')
+  check('token counts share the units', api.fmtTokens(32768) === '32K' && api.fmtTokens(84500) === '82.5K' && api.fmtTokens(900) === '900')
+
+  console.log('dragdrop')
+  check('a file drag is recognised', dd.isFileDrag(['text/plain', 'Files']))
+  check('dragged text is not a file drag', !dd.isFileDrag(['text/plain']))
+  check('no types is not a file drag', !dd.isFileDrag(null) && !dd.isFileDrag(undefined))
+  {
+    const handlers = {}
+    dd.blockStrayFileDrops({ addEventListener: (type, fn) => (handlers[type] = fn) })
+    let stopped = 0
+    const ev = (types) => ({ dataTransfer: { types }, preventDefault: () => stopped++ })
+    handlers.dragover(ev(['Files']))
+    handlers.drop(ev(['Files']))
+    handlers.drop(ev(['text/plain']))
+    check('stray file drag and drop are prevented, other drags are not', stopped === 2 && !!handlers.dragover && !!handlers.drop)
+  }
+
   // ---- optimistic settings and the stale-answer guard
   console.log('optimistic')
   {

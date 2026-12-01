@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FitPlan, FitResult, ModelRecord } from '@shared/types'
-import { displayModelName, errorMessage, fmtBytes, invoke } from '../lib/api'
+import { displayModelName, errorMessage, fmtBytes, fmtContext, invoke } from '../lib/api'
 import { latestOnly } from '../lib/optimistic'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Icon from '../components/Icon'
@@ -14,12 +14,6 @@ interface ImportResult {
   skipped: string[]
   failed: { file: string; error: string }[]
   linked: number
-}
-
-/** A context length as people say it: 500K, 1M. */
-function fmtContext(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_048_576).toFixed(n % 1_048_576 ? 1 : 0)}M`
-  return `${Math.round(n / 1000)}K`
 }
 
 function CapBadges({ model }: { model: ModelRecord }): JSX.Element {
@@ -703,7 +697,7 @@ export default function Library({
                         {m.mixedQuant && ' *'}
                       </span>
                     )}
-                    {m.arch && m.arch.contextLength > 0 && <span>{(m.arch.contextLength / 1024).toFixed(0)}K trained</span>}
+                    {m.arch && m.arch.contextLength > 0 && <span>{fmtContext(m.arch.contextLength)} trained</span>}
                     {m.arch && (
                       <span className="model-arch">
                         {m.arch.architecture} · {m.arch.blockCount} layers

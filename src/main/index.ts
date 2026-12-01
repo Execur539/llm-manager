@@ -187,6 +187,19 @@ function createWindow(): void {
     void mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'))
   }
 
+  // The window only ever shows the app's own page. A dropped file or a link that tried to replace
+  // it would leave no way back to the app, so any other navigation is refused.
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    try {
+      const target = new URL(url)
+      const devUrl = process.env['ELECTRON_RENDERER_URL']
+      if (devUrl ? target.origin === new URL(devUrl).origin : target.protocol === 'file:' && /\/renderer\/index\.html$/.test(target.pathname)) return
+    } catch {
+      /* unparseable: refuse below */
+    }
+    event.preventDefault()
+  })
+
   // External links open in the real browser, never inside the app window.
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     void shell.openExternal(url)
