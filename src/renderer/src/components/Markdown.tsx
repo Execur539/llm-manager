@@ -68,7 +68,7 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         // Only http(s) links become anchors; anything else stays inert text, so a model cannot
         // emit a javascript: or file: target and have it rendered as clickable.
         return /^https?:\/\//i.test(token.href ?? '') ? (
-          <a href={token.href} key={key} target="_blank" rel="noreferrer noopener">
+          <a href={token.href} key={key} target="_blank" rel="noreferrer noopener" title={token.href}>
             {token.value}
           </a>
         ) : (

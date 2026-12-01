@@ -188,7 +188,9 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
 
   const setUltraSamples = (next: number): void => {
     setUltraSamplesState(next)
-    void invoke('settings:patch', { ultra: { samples: next } }).catch(() => undefined)
+    void invoke('settings:patch', { ultra: { samples: next } }).catch((err) =>
+      toast(`Could not save the number of samples: ${errorMessage(err)}`, 'error')
+    )
   }
 
   /*

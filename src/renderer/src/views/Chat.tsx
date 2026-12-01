@@ -116,7 +116,9 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
 
   const setUltraSamples = (next: number): void => {
     setUltraSamplesState(next)
-    void invoke('settings:patch', { ultra: { samples: next } }).catch(() => undefined)
+    void invoke('settings:patch', { ultra: { samples: next } }).catch((err) =>
+      toast(`Could not save the number of samples: ${errorMessage(err)}`, 'error')
+    )
   }
 
   const refreshChats = async (): Promise<void> => {
