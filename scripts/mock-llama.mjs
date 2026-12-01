@@ -71,6 +71,9 @@ const MODEL = String(values.model).split(/[\\/]/).pop()
 // Startup delay so the app's health-polling loop is genuinely exercised rather than
 // short-circuited by an instantly-ready server.
 const READY_DELAY_MS = Number(process.env.LLMM_MOCK_READY_MS ?? 1200)
+// Time between streamed tokens. Set LLMM_MOCK_TOKEN_MS=0 for a run that is held to a time
+// limit and does not test streaming itself; [[mock:slow]] still streams slowly.
+const TOKEN_MS = Math.max(0, Number(process.env.LLMM_MOCK_TOKEN_MS ?? 12))
 let ready = false
 setTimeout(() => {
   ready = true
@@ -315,7 +318,7 @@ const server = http.createServer(async (req, res) => {
         (namedTool && !marker(messages, 'toolonce'))) &&
       body.tools?.length
     const toolCount = markerValue(messages, 'tools') ?? 1
-    const delay = marker(messages, 'slow') ? 250 : 12
+    const delay = marker(messages, 'slow') ? 250 : TOKEN_MS
     const reply = marker(messages, 'params')
       ? paramsReply(body)
       : marker(messages, 'prompt')
@@ -381,7 +384,7 @@ const server = http.createServer(async (req, res) => {
         for (const token of tokenise(THINKING).slice(0, 24)) {
           if (aborted) return
           send(frame({ reasoning_content: token }))
-          await sleep(delay)
+          await pause(delay)
         }
       }
       const calls = buildToolCalls(body.tools, toolCount, namedTool, forcedArgs)
@@ -401,7 +404,7 @@ const server = http.createServer(async (req, res) => {
         for (let i = 0; i < args.length; i += 7) {
           if (aborted) return
           send(frame({ tool_calls: [{ index, function: { arguments: args.slice(i, i + 7) } }] }))
-          await sleep(delay)
+          await pause(delay)
         }
       }
       send(frame({}, 'tool_calls'))
@@ -452,14 +455,14 @@ const server = http.createServer(async (req, res) => {
         if (aborted) return
         send(frame({ reasoning_content: token }))
         slotText += token
-        await sleep(delay)
+        await pause(delay)
       }
     }
     for (const token of tokenise(reply.slice(wroteAnswer.length))) {
       if (aborted) return
       send(frame({ content: token }))
       slotText += token
-      await sleep(delay)
+      await pause(delay)
     }
     send(frame({}, 'stop'))
     // A final usage frame, as llama.cpp sends — without it the client's prompt-token
@@ -561,6 +564,9 @@ const THINKING = [
 ].join(' ')
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+// Between streamed tokens. A timer on Windows waits about 15 ms whatever it is asked for, so 0 skips
+// it and only yields, letting each token go out as its own write.
+const pause = (ms) => (ms > 0 ? sleep(ms) : new Promise((r) => setImmediate(r)))
 
 server.listen(PORT, HOST, () => {
   const addr = server.address()
