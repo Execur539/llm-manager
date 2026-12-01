@@ -196,6 +196,7 @@ try {
     check('a failed download keeps its row', groups.length === 1 && groups[0].status === 'failed')
     check('Cancel acts on a failed entry', groups[0].items.every((d) => dl.DOWNLOAD_ACTIONS.cancel.includes(d.status)))
     check('Resume still acts on a failed entry', dl.DOWNLOAD_ACTIONS.resume.includes('failed'))
+    check('Pause acts on an entry that is being verified, where the button is shown', dl.DOWNLOAD_ACTIONS.pause.includes('verifying'))
     check('Cancel does not touch finished entries', !dl.DOWNLOAD_ACTIONS.cancel.includes('done'))
     const split = dl.groupDownloads([
       item({ id: 'p1', filename: 'm-00001-of-00002.gguf', status: 'done' }),
