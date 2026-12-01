@@ -12,6 +12,7 @@ import { extractArchInfo, readGguf, readGgufParts, templateSupportsTools } from 
 import { detectReasoning, NO_REASONING } from './reasoning'
 import { draftModuleInfo, pickDraftModule, type DraftModuleInfo } from './draft-module'
 import { APPDATA_DIR } from '../storage/paths'
+import { logger } from '../log'
 
 const INDEX_FILE = path.join(APPDATA_DIR, 'model-index.json')
 
@@ -77,9 +78,15 @@ async function loadIndex(): Promise<Map<string, IndexEntry>> {
   }
 }
 
+/**
+ * Written beside the index and renamed over it, so a crash mid-write leaves the old index rather
+ * than a truncated one (which loadIndex would discard, re-parsing every model).
+ */
 async function saveIndex(entries: IndexEntry[]): Promise<void> {
   await fsp.mkdir(APPDATA_DIR, { recursive: true })
-  await fsp.writeFile(INDEX_FILE, JSON.stringify({ schema: INDEX_SCHEMA, entries }, null, 2))
+  const tmp = `${INDEX_FILE}.tmp`
+  await fsp.writeFile(tmp, JSON.stringify({ schema: INDEX_SCHEMA, entries }, null, 2))
+  await fsp.rename(tmp, INDEX_FILE)
 }
 
 /** Walk the models dir for .gguf files, skipping the partial-download staging area. */
@@ -130,7 +137,7 @@ interface ModelEntry {
  * holding no tensors at all and reporting its size as a few megabytes, the other seven with no
  * architecture and an error each.
  */
-function modelEntries(files: string[]): ModelEntry[] {
+export function modelEntries(files: string[]): ModelEntry[] {
   const out: ModelEntry[] = []
   const groups = new Map<string, { total: number; byIndex: Map<number, string> }>()
   for (const file of files) {
@@ -142,9 +149,19 @@ function modelEntries(files: string[]): ModelEntry[] {
       out.push({ head: file, parts: [file], missing: [], total: 1 })
       continue
     }
-    const key = path.join(path.dirname(file), base.slice(0, shard.index)).toLowerCase()
-    const group = groups.get(key) ?? { total: Number(shard[2]), byIndex: new Map<number, string>() }
-    group.byIndex.set(Number(shard[1]), file)
+    const index = Number(shard[1])
+    const total = Number(shard[2])
+    // A part number the name itself rules out (`-00002-of-00001`, `-00000-of-00000`) belongs to no
+    // split set. It is kept as a model of its own, so it shows up with the parse error it earns
+    // instead of making an entry with no first part.
+    if (total < 1 || index < 1 || index > total) {
+      out.push({ head: file, parts: [file], missing: [], total: 1 })
+      continue
+    }
+    // The count is part of the key: two sets that share a stem but disagree on it are not one model.
+    const key = `${path.join(path.dirname(file), base.slice(0, shard.index)).toLowerCase()}|${total}`
+    const group = groups.get(key) ?? { total, byIndex: new Map<number, string>() }
+    group.byIndex.set(index, file)
     groups.set(key, group)
   }
   for (const group of groups.values()) {
@@ -162,10 +179,11 @@ function modelEntries(files: string[]): ModelEntry[] {
 
 /**
  * An mmproj file is the multimodal projector that pairs with a text model.
- * Convention is a sibling file with "mmproj" in the name; we match within the same folder
- * and fall back to any mmproj in the model's directory.
+ * Convention is a sibling file with "mmproj" in the name; we match within the same folder.
+ * A projector whose name does not share the model's stem is taken only when the model is the
+ * only one in its folder: with several, another model's projector would be handed to this one.
  */
-function findMmproj(modelPath: string, allFiles: string[]): string | null {
+export function findMmproj(modelPath: string, allFiles: string[], entries: ModelEntry[] = modelEntries(allFiles)): string | null {
   const dir = path.dirname(modelPath)
   const base = path.basename(modelPath, '.gguf').toLowerCase()
 
@@ -177,7 +195,10 @@ function findMmproj(modelPath: string, allFiles: string[]): string | null {
   // Prefer one whose name shares the model's stem.
   const stem = base.replace(/[-_.](q\d.*|f16|f32|bf16)$/i, '')
   const exact = candidates.find((c) => path.basename(c).toLowerCase().includes(stem.slice(0, 12)))
-  return exact ?? candidates[0]
+  if (exact) return exact
+  const dirKey = (f: string): string => path.dirname(f).toLowerCase()
+  const siblings = entries.filter((e) => dirKey(e.head) === dirKey(modelPath))
+  return siblings.length === 1 ? candidates[0] : null
 }
 
 async function detectCapabilities(
@@ -258,7 +279,8 @@ export async function scanLibrary(roots: string | readonly string[]): Promise<Mo
   const records: ModelRecord[] = []
   const nextIndex: IndexEntry[] = []
 
-  for (const entry of modelEntries(files)) {
+  const entries = modelEntries(files)
+  for (const entry of entries) {
     const file = entry.head
     const split = entry.total > 1
     const stats: fs.Stats[] = []
@@ -274,7 +296,7 @@ export async function scanLibrary(roots: string | readonly string[]): Promise<Mo
 
     // Part of the signature too: a projector added beside a model that is already indexed changes
     // what it can do without touching the model file, and the cached record would hide it for good.
-    const mmproj = findMmproj(file, files)
+    const mmproj = findMmproj(file, files, entries)
     const cached = index.get(file)
     if (cached && cached.size === size && cached.mtimeMs === mtimeMs && cached.record.caps.mmprojPath === mmproj) {
       records.push(cached.record)
@@ -362,7 +384,12 @@ export async function scanLibrary(roots: string | readonly string[]): Promise<Mo
   }
 
   await pairDraftModules(records, files)
-  await saveIndex(nextIndex)
+  // The index only saves re-parsing: failing to write it must not hide the models just scanned.
+  try {
+    await saveIndex(nextIndex)
+  } catch (err) {
+    logger.warn('library', 'could not save the model index; the next scan will re-read the models', { error: err instanceof Error ? err.message : String(err) })
+  }
   return records
 }
 

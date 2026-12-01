@@ -405,11 +405,51 @@ export function listStates(dir: string): StateMeta[] {
   return out
 }
 
+/** How old a stray file must be before it is taken for left behind rather than being written now. */
+export const ORPHAN_AGE_MS = 24 * 60 * 60 * 1000
+
+/**
+ * Remove what a crash or a power cut left in the folder: a save's `.next.*` file, an opened copy of
+ * an encrypted state, a record's `.tmp`, a state file with no record, a record with no state file.
+ *
+ * Only files untouched for a day go. A save in progress is rewriting its `.next.*` file as it goes,
+ * and a state file is renamed into place and its record written within the same moment, so nothing
+ * that is being written now is that old. Returns the names removed.
+ */
+export function sweepOrphans(dir: string, now: number = Date.now(), maxAgeMs: number = ORPHAN_AGE_MS): string[] {
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch {
+    return []
+  }
+  const have = new Set(names)
+  const removed: string[] = []
+  for (const name of names) {
+    const m = /^(state-[0-9a-f]{20})(\.next\.bin|\.next\.lk|\.open\.bin|\.json\.tmp|\.bin|\.json)$/.exec(name)
+    if (!m) continue
+    const [, stem, ext] = m
+    const orphan =
+      ext === '.bin' ? !have.has(`${stem}.json`) : ext === '.json' ? !have.has(`${stem}.bin`) : true
+    if (!orphan) continue
+    try {
+      const file = path.join(dir, name)
+      if (now - fs.statSync(file).mtimeMs < maxAgeMs) continue
+      fs.rmSync(file, { force: true })
+      removed.push(name)
+    } catch {
+      /* in use, or already gone */
+    }
+  }
+  return removed
+}
+
 /**
  * Bring the folder under its budget, least recently used first, never touching a pinned one.
  * Returns the conversations whose state was removed.
  */
 export function prune(dir: string, budgetBytes: number, pinned: ReadonlySet<string>): string[] {
+  sweepOrphans(dir)
   const states = listStates(dir).sort((a, b) => a.usedAt - b.usedAt)
   let total = states.reduce((n, s) => n + s.bytes, 0)
   const removed: string[] = []
@@ -682,7 +722,10 @@ export async function restoreState(o: {
       return { ok: false, why: `the server restored ${String(loaded.n_restored)} tokens where ${meta.tokens} were saved` }
     }
     const used: StateMeta = { ...meta, usedAt: Date.now() }
-    fs.writeFileSync(metaPath(o.dir, o.key), JSON.stringify(used))
+    // Beside and renamed over, as the save does it: a cut here must not leave a record that does not parse.
+    const touched = `${metaPath(o.dir, o.key)}.tmp`
+    fs.writeFileSync(touched, JSON.stringify(used))
+    fs.renameSync(touched, metaPath(o.dir, o.key))
     return { ok: true, meta: used }
   } catch (err) {
     return { ok: false, why: err instanceof Error ? err.message : String(err) }

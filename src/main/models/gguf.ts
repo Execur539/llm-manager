@@ -300,8 +300,15 @@ export async function readGguf(path: string): Promise<GgufMetadata> {
     }
     const tensorCount = await r.u64()
     const kvCount = await r.u64()
+    // A real entry takes at least a length-prefixed key and a type (12 bytes) or a name, a
+    // dimension count, a type and an offset (24); counts the file is too small to hold are a
+    // corrupt header, not a long loop to spend reading zeros out of it.
+    if (kvCount * 12 > info.size || tensorCount * 24 > info.size) {
+      throw new Error('GGUF: header counts exceed the file size')
+    }
 
-    const kv: Record<string, GgufValue> = {}
+    // No prototype: a key named `__proto__` is just a key, and cannot re-point the object.
+    const kv: Record<string, GgufValue> = Object.create(null)
     for (let i = 0; i < kvCount; i++) {
       const key = await r.str()
       const type = (await r.u32()) as GgufType
@@ -325,6 +332,8 @@ export async function readGguf(path: string): Promise<GgufMetadata> {
     for (let i = 0; i < tensorCount; i++) {
       const name = await r.str()
       const nDims = await r.u32()
+      // ggml tensors have at most four dimensions (GGML_MAX_DIMS).
+      if (nDims > 4) throw new Error(`GGUF: implausible tensor rank ${nDims}`)
       const dims: number[] = []
       for (let d = 0; d < nDims; d++) dims.push(await r.u64())
       const ggmlType = await r.u32()
@@ -332,7 +341,13 @@ export async function readGguf(path: string): Promise<GgufMetadata> {
       tensors.push({ name, dims, ggmlType, offset, bytes: tensorByteSize(ggmlType, dims) })
     }
 
-    const alignment = typeof kv['general.alignment'] === 'number' ? (kv['general.alignment'] as number) : 32
+    // The alignment is a power of two by the format; anything else would make the data offset NaN
+    // or land mid-tensor, so a header that declares one is rejected rather than guessed around.
+    const declared = kv['general.alignment']
+    const alignment = typeof declared === 'number' ? declared : 32
+    if (!Number.isInteger(alignment) || alignment <= 0 || alignment > 2 ** 30 || !Number.isInteger(Math.log2(alignment))) {
+      throw new Error(`GGUF: invalid alignment ${String(declared)}`)
+    }
     const dataOffset = Math.ceil(r.offset / alignment) * alignment
 
     return { version, tensorCount, kv, tensors, dataOffset }
@@ -533,7 +548,8 @@ export function extractArchInfo(meta: GgufMetadata, fileSize?: number, actualWei
   const ssmConvKernel = p('ssm.conv_kernel') ?? 0
   const isHybrid = fullAttentionInterval > 1 && ssmStateSize > 0
 
-  const attentionLayers = isHybrid ? Math.ceil(blockCount / fullAttentionInterval) : blockCount
+  // The engine marks layer il as attention when (il + 1) % interval === 0, i.e. floor(n / interval) of them.
+  const attentionLayers = isHybrid ? Math.max(1, Math.floor(blockCount / fullAttentionInterval)) : blockCount
   const ssmLayers = isHybrid ? blockCount - attentionLayers : 0
 
   // Recurrent state per SSM layer: the convolution window plus the recurrent state itself.

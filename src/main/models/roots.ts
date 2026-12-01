@@ -19,7 +19,9 @@ const fold = (p: string): string => (process.platform === 'win32' ? p.toLowerCas
 export function isInside(file: string, dir: string): boolean {
   const rel = path.relative(fold(path.resolve(dir)), fold(path.resolve(file)))
   // `..\Models2` must not count as inside `Models`, and a path on another drive comes back absolute.
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+  // Only a leading `..` *segment* climbs out: a folder that merely starts with dots (`..old`) is inside.
+  const climbs = rel === '..' || rel.startsWith('..' + path.sep)
+  return rel === '' || (!climbs && !path.isAbsolute(rel))
 }
 
 /**
