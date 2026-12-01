@@ -96,6 +96,23 @@ console.log('\nIn memory')
   const twin = await pad.add('chat-a', 'clip.mp4', streamOf(Buffer.from('x')), 'video', 1)
   check('a second file of the same name gets its own', twin.name === 'clip (2).mp4')
 
+  // Two adds that overlap must not be handed the same free name.
+  const slow = (text) =>
+    Readable.from(
+      (async function* () {
+        await new Promise((r) => setTimeout(r, 30))
+        yield Buffer.from(text)
+      })()
+    )
+  const [one, two] = await Promise.all([
+    pad.add('chat-race', 'race.bin', slow('first'), 'file', 5),
+    pad.add('chat-race', 'race.bin', slow('second'), 'file', 6)
+  ])
+  check('two overlapping adds of one name get two names', new Set([one.name, two.name]).size === 2 && [one.name, two.name].sort().join() === 'race (2).bin,race.bin', `${one.name} ${two.name}`)
+  check('and both are kept, each with its own bytes', pad.list('chat-race').length === 2 && pad.get('chat-race', one.name).id === one.id && pad.get('chat-race', two.name).id === two.id)
+  const later = await pad.add('chat-race', 'race.bin', streamOf(Buffer.from('x')), 'file', 1)
+  check('the reservation is released afterwards', later.name === 'race (3).bin', later.name)
+
   const tight = new Scratchpad({ folder: () => null, memoryLimit: () => 1000, now })
   let refused = null
   try {

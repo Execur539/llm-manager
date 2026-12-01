@@ -111,16 +111,25 @@ export class Scratchpad {
     return m
   }
 
+  /**
+   * Names handed to an add() that has not finished yet, per conversation. An entry is only
+   * registered once its bytes are in, so without this two adds of the same name that overlapped
+   * were both given the same free one, and the second silently replaced the first.
+   */
+  private reserved = new Map<string, Set<string>>()
+
   /** A name not yet taken in this conversation: "clip.mp4", then "clip (2).mp4". */
   private freeName(chatId: string, wanted: string): string {
     const taken = this.items(chatId)
+    const held = this.reserved.get(chatId)
+    const isTaken = (name: string): boolean => taken.has(name.toLowerCase()) || !!held?.has(name.toLowerCase())
     const base = safeName(wanted)
-    if (!taken.has(base.toLowerCase())) return base
+    if (!isTaken(base)) return base
     const ext = path.extname(base)
     const stem = base.slice(0, base.length - ext.length)
     for (let n = 2; ; n++) {
       const candidate = `${stem} (${n})${ext}`
-      if (!taken.has(candidate.toLowerCase())) return candidate
+      if (!isTaken(candidate)) return candidate
     }
   }
 
@@ -136,7 +145,20 @@ export class Scratchpad {
    * read, so a file too large to hold is refused with a reason instead of half-loaded.
    */
   async add(chatId: string, wanted: string, source: Readable, kind: ScratchKind, expectedBytes?: number): Promise<ScratchItem> {
+    // Chosen and held in the same step, before the first await, so no other add can be given it.
     const name = this.freeName(chatId, wanted)
+    let held = this.reserved.get(chatId)
+    if (!held) this.reserved.set(chatId, (held = new Set()))
+    held.add(name.toLowerCase())
+    try {
+      return await this.addNamed(chatId, name, source, kind, expectedBytes)
+    } finally {
+      held.delete(name.toLowerCase())
+      if (!held.size && this.reserved.get(chatId) === held) this.reserved.delete(chatId)
+    }
+  }
+
+  private async addNamed(chatId: string, name: string, source: Readable, kind: ScratchKind, expectedBytes?: number): Promise<ScratchItem> {
     const root = this.ownedRoot(chatId)
     const at = this.now()
     const entry: Entry = { id: crypto.randomBytes(16).toString('hex'), chatId, name, kind, bytes: 0, createdAt: at, usedAt: at }
