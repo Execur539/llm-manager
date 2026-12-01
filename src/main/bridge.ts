@@ -2123,7 +2123,29 @@ async function refreshApiExposure(): Promise<void> {
   // Restarting cuts any reply still streaming to an editor or SDK client, so only do it when what
   // the server listens on would actually change.
   if (exposeApiToNetwork(loadSettings().remote, remoteWeb.running) === apiServer.exposeRequested) return
-  await (handlers['server:start'] as () => Promise<unknown>)()
+  await startApiServer()
+}
+
+/**
+ * Start the API server (or restart it: ApiServer.start stops first). The server captures its key and
+ * the address it listens on when it starts, so anything that changes either one restarts it.
+ */
+async function startApiServer(): Promise<{ running: true; port: number }> {
+  const s = loadSettings()
+  const port = await apiServer.start({
+    port: s.server.port,
+    apiKey: getApiKey(),
+    jitLoad: s.server.jitLoad,
+    exposeToNetwork: exposeApiToNetwork(s.remote, remoteWeb.running),
+    loadModel: async (id) => {
+      await loadModelById(id)
+    },
+    listModels: () => library.map((m) => ({ id: m.id, filename: m.filename, bytes: m.bytes })),
+    embed: async (texts) => rag.embeddings.embed(texts, (await getHardware()).backend)
+  })
+  patchSettings({ server: { ...s.server, enabled: true } })
+  emit('server:status', { running: true, port })
+  return { running: true, port }
 }
 
 export const handlers: Record<string, (...args: never[]) => unknown> = {
@@ -2648,9 +2670,12 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     const owner = ownerOf(kind, id)
     refuseWhileBusy(owner)
     const result = await protection.protect(owner, password || undefined)
-    // Files a chat's scratchpad holds on disk are plain; protecting the chat drops them, as deleting it would.
+    // Files a chat's scratchpad holds on disk are plain; protecting the chat drops them. A protected
+    // chat's files are kept in memory only, so those entries are the model's notes and stay.
     if (owner.kind === 'chat') {
-      await scratchpad.clearChat(owner.id, 'protection was switched on')
+      for (const item of scratchpad.list(owner.id)) {
+        if (item.where !== 'memory') await scratchpad.remove(owner.id, item.name, 'protection was switched on')
+      }
       scratchpadChanged()
     }
     dropSavedStates(owner)
@@ -4097,23 +4122,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 
   // ---- API server
   // (remote:enable and remote:disable restart a running server, so what it listens on follows them)
-  'server:start': async () => {
-    const s = loadSettings()
-    const port = await apiServer.start({
-      port: s.server.port,
-      apiKey: getApiKey(),
-      jitLoad: s.server.jitLoad,
-      exposeToNetwork: exposeApiToNetwork(s.remote, remoteWeb.running),
-      loadModel: async (id) => {
-        await loadModelById(id)
-      },
-      listModels: () => library.map((m) => ({ id: m.id, filename: m.filename, bytes: m.bytes })),
-      embed: async (texts) => rag.embeddings.embed(texts, (await getHardware()).backend)
-    })
-    patchSettings({ server: { ...s.server, enabled: true } })
-    emit('server:status', { running: true, port })
-    return { running: true, port }
-  },
+  'server:start': () => startApiServer(),
   'server:stop': async () => {
     await apiServer.stop()
     const s = loadSettings()
@@ -4137,9 +4146,16 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     hasApiKey: !!getApiKey(),
     networkBlocked: apiServer.exposureRefused
   }),
-  'server:generate-key': () => generateApiKey(),
-  'server:clear-key': () => {
+  'server:generate-key': async () => {
+    const key = generateApiKey()
+    // A running server checks the key it started with, so restart it: the old key stops working now.
+    if (apiServer.running) await startApiServer()
+    return key
+  },
+  'server:clear-key': async () => {
     setApiKey(null)
+    // Without a key the server may not listen beyond this computer, and a running one only learns that on a restart.
+    if (apiServer.running) await startApiServer()
     return true
   },
   'server:requests': (limit?: number) => requestLog(clampLimit(limit)),

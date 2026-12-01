@@ -83,8 +83,7 @@ function describeFailure(err: unknown, ctx: { signal: AbortSignal; timeoutMs: nu
  * could have probed this app's own servers (the model's llama-server, the remote UI), a router's
  * admin page or a cloud metadata address with nothing on screen to show for it. http_request is the
  * tool that may reach those, and it asks first. Only the literal host is looked at: a name that
- * resolves to a private address is
- * not caught here; fetchChecked looks those up.
+ * resolves to a private address is not caught here; fetchChecked looks those up.
  */
 export function isPrivateHost(hostname: string): boolean {
   let h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
@@ -155,7 +154,7 @@ const LOOKUP_TIMEOUT_MS = 5000
  * answers differently the second time (DNS rebinding) is the limit that remains.
  */
 async function assertNameIsPublic(url: URL, lookup: HostLookup): Promise<void> {
-  const host = url.hostname.replace(/^[|]$/g, '')
+  const host = url.hostname.replace(/^\[|\]$/g, '')
   if (net.isIP(host)) return
   let addresses: string[]
   let timer: NodeJS.Timeout | undefined

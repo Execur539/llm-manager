@@ -376,10 +376,12 @@ try {
     const embedding = new m.ApiServer()
     const ep = await freePort()
     let available = true
+    let failure = null // an error the embedder throws instead, when set
     await embedding.start({
       port: ep, apiKey: null, jitLoad: true, exposeToNetwork: false, loadModel, listModels: () => models,
       embed: async (texts) => {
         seen.push(texts)
+        if (failure) throw failure
         if (!available) throw new Error('the embedding model is missing')
         return texts.map((_, i) => [i, 0.5])
       }
@@ -392,6 +394,16 @@ try {
       available = false
       const down = await request(ep, 'POST', '/v1/embeddings', { body: { input: 'x' } })
       check('an embedding model that is not there is a 503 with the reason', down.status === 503 && /embedding model is missing/.test(down.body), down.body)
+      available = true
+      failure = Object.assign(new Error('Embedding request failed: HTTP 500 (input is too large to process)'), { status: 500 })
+      const big = await request(ep, 'POST', '/v1/embeddings', { body: { input: 'x' } })
+      check('an input the embedding model cannot fit is a 400, not an outage', big.status === 400 && /invalid_request_error/.test(big.body), `${big.status} ${big.body}`)
+      failure = Object.assign(new Error('Embedding request failed: HTTP 422 (bad input)'), { status: 422 })
+      const bad = await request(ep, 'POST', '/v1/embeddings', { body: { input: 'x' } })
+      check('a 4xx from the embedding model is a 400', bad.status === 400, `${bad.status} ${bad.body}`)
+      failure = Object.assign(new Error('Embedding request failed: HTTP 500 (boom)'), { status: 500 })
+      const broke = await request(ep, 'POST', '/v1/embeddings', { body: { input: 'x' } })
+      check('any other answer from a running embedding model is a 502, not a retried 503', broke.status === 502, `${broke.status} ${broke.body}`)
     } finally {
       await embedding.stop()
     }

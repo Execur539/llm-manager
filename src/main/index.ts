@@ -13,7 +13,7 @@ import { loadSettings, patchSettings } from './storage/settings'
 import { getDb } from './storage/db'
 import { detectHardware } from './hardware/gpu'
 import { scanLibrary } from './models/library'
-import { keepInPlace, type RelocationProposal } from './models/relocation'
+import { keepInPlace, type MoveProgress, type RelocationProposal } from './models/relocation'
 import { downloadQueue } from './downloads/queue'
 import { mcpManager } from './agent/mcp'
 import { getHfToken } from './remote/auth'
@@ -356,7 +356,19 @@ async function firstRunChecks(): Promise<void> {
     return
   }
 
-  await invokeBridge('relocation:move', [])
+  // Nothing else listens to the move, so what it has to say (the models are in place but the old
+  // folder could not be fully removed, or the move failed) is said here.
+  const moved = (await invokeBridge('relocation:move', [])) as MoveProgress
+  if (moved.error || moved.warning) {
+    const note: Electron.MessageBoxOptions = {
+      type: moved.error ? 'error' : 'warning',
+      title: 'LLM Manager',
+      message: moved.error ? 'The models could not be moved.' : 'The models were moved, with one thing to know.',
+      detail: moved.error ?? moved.warning
+    }
+    if (parent && !parent.isDestroyed()) await dialog.showMessageBox(parent, note)
+    else await dialog.showMessageBox(note)
+  }
 }
 
 /*

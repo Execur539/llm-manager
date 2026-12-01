@@ -595,7 +595,7 @@ export class Agent extends EventEmitter {
     let checkpointId: string | null = null
     if (tool.tier === 'write') {
       try {
-        checkpointId = await checkpointFiles(this.checkpointSessionId ?? sessionId, collectPaths(call.args, this.opts.cwd, call.name))
+        checkpointId = await checkpointFiles(this.checkpointSessionId ?? sessionId, collectPaths(call.args, this.opts.cwd, call.name), new Set(databaseFiles(call.args, this.opts.cwd).map((p) => path.resolve(p))))
       } catch (err) {
         // A change that cannot be undone is not made: the snapshot is the only way back.
         const why = err instanceof Error ? err.message : String(err)
@@ -1617,6 +1617,14 @@ export class Agent extends EventEmitter {
   }
 }
 
+/** The database a call names and the journal files beside it that exist; these get a smaller snapshot cap. */
+function databaseFiles(args: Record<string, unknown>, cwd: string): string[] {
+  const database = args.database
+  if (typeof database !== 'string' || !database.trim()) return []
+  const db = path.isAbsolute(database) ? path.normalize(database) : path.resolve(cwd, database)
+  return [db, ...['-wal', '-shm', '-journal'].map((suffix) => db + suffix).filter((p) => fs.existsSync(p))]
+}
+
 /** Every filesystem path a call will touch, resolved against the working directory. */
 export function collectPaths(args: Record<string, unknown>, cwd: string, tool?: string): string[] {
   const keys = ['path', 'to', 'from', 'file', 'dest', 'database']
@@ -1628,11 +1636,7 @@ export function collectPaths(args: Record<string, unknown>, cwd: string, tool?: 
     }
   }
   // A database is changed with its journal files beside it; put back alone, the file would disagree with them.
-  const database = args.database
-  if (typeof database === 'string' && database.trim()) {
-    const db = path.isAbsolute(database) ? path.normalize(database) : path.resolve(cwd, database)
-    for (const suffix of ['-wal', '-shm', '-journal']) if (fs.existsSync(db + suffix)) out.push(db + suffix)
-  }
+  for (const f of databaseFiles(args, cwd)) if (!out.includes(f)) out.push(f)
   // With no destination, the archive is extracted into a folder named for it.
   if (tool === 'extract_archive' && !(typeof args.dest === 'string' && args.dest.trim()) && typeof args.path === 'string' && args.path.trim()) {
     out.push(defaultExtractDir(path.isAbsolute(args.path) ? path.normalize(args.path) : path.resolve(cwd, args.path)))

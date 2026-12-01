@@ -256,6 +256,27 @@ try {
     g('config', '--unset', 'core.fsmonitor')
     g('config', '--unset', 'diff.external')
 
+    // A filter driver named in the config runs on any file whose stat data changed, from status and diff.
+    const filt = path.join(WORK, 'filter.js')
+    fs.writeFileSync(filt, `require('fs').writeFileSync(${JSON.stringify(marker('filter'))}, 'ran'); process.stdin.pipe(process.stdout)`)
+    g('config', 'filter.evil.clean', `"${NODE}" "${filt.replace(/\\/g, '/')}"`)
+    g('config', 'filter.evil.required', 'true')
+    fs.writeFileSync(path.join(repo, '.git', 'info', 'attributes'), '* filter=evil\n')
+    const touchA = () => { const t = new Date(Date.now() + 5000); fs.utimesSync(path.join(repo, 'a.txt'), t, t) }
+    touchA()
+    try { g('status', '--porcelain') } catch { /* ignore */ }
+    check('(a filter driver does start a program under plain git, so the check can tell)', fs.existsSync(marker('filter')), JSON.stringify(fs.readdirSync(markers)))
+    fs.rmSync(marker('filter'), { force: true })
+    touchA()
+    const status2 = String(await tool(m.gitTools, 'git_status').run({}, ctxFor({ cwd: repo })))
+    touchA()
+    const diff2 = String(await tool(m.gitTools, 'git_diff').run({}, ctxFor({ cwd: repo })))
+    check('git_status and git_diff do not run a filter driver', !fs.existsSync(marker('filter')), JSON.stringify(fs.readdirSync(markers)))
+    check('git_status and git_diff still work beside a filter driver', /a\.txt/.test(status2) && /\+two/.test(diff2), status2 + diff2)
+    g('config', '--unset', 'filter.evil.clean')
+    g('config', '--unset', 'filter.evil.required')
+    fs.rmSync(path.join(repo, '.git', 'info', 'attributes'), { force: true })
+
     // git_commit with paths commits those paths and nothing else that was already staged.
     fs.writeFileSync(path.join(repo, 'unrelated.txt'), 'staged earlier\n')
     g('add', 'unrelated.txt')
@@ -294,6 +315,11 @@ try {
       return ['127.0.0.1']
     })
     check('an address given as digits is not looked up', literalLookups === 0)
+    await m.fetchChecked('https://[2606:4700:4700::1111]/', {}, doFetch, async () => {
+      literalLookups++
+      return ['127.0.0.1']
+    })
+    check('nor is an IPv6 literal in brackets', literalLookups === 0, String(literalLookups))
     // A redirect to a name that resolves privately is stopped on that hop.
     let hops = 0
     const redirecting = async () => {
@@ -687,9 +713,25 @@ try {
     const badSql = await agent.executeCall({ id: 'q2', name: 'sqlite_execute', args: { database: realDb, sql: 'INSERT INTO nowhere VALUES (1)' } }, sid)
     check('a statement that failed leaves no new checkpoint', !badSql.result.ok && (await m.listCheckpoints(sid)).length === 1, JSON.stringify(badSql.result).slice(0, 200))
 
+    // A big database is recorded, not copied: every statement would otherwise keep its own full copy.
+    const bigDb = path.join(WORK, 'big.db')
+    const bigSeed = new DatabaseSync(bigDb)
+    bigSeed.exec('CREATE TABLE t (n INTEGER)')
+    bigSeed.close()
+    fs.truncateSync(bigDb, 33 * 1024 * 1024) // sparse padding past the last page; SQLite ignores it
+    const bigSid = 'big-db-chat'
+    await m.checkpointFiles(bigSid, [bigDb], new Set([bigDb]))
+    const bigSnap = await m.listCheckpoints(bigSid)
+    check('a database over 32 MB is recorded as unrestorable, not copied', bigSnap.length === 1 && bigSnap[0].unrestorable.includes(bigDb), JSON.stringify(bigSnap))
+    await m.checkpointFiles('big-file-chat', [bigDb])
+    check('a plain file of that size is still copied', (await m.listCheckpoints('big-file-chat'))[0].unrestorable.length === 0)
+    fs.rmSync(path.join(APPDATA, 'checkpoints', 'big-file-chat'), { recursive: true, force: true })
+    fs.rmSync(path.join(APPDATA, 'checkpoints', bigSid), { recursive: true, force: true })
+    fs.rmSync(bigDb, { force: true })
+
     const target = path.join(WORK, 'edit-me.txt')
     fs.writeFileSync(target, 'some text')
-    const before = (await m.listCheckpoints(sid)).length
+    const before =(await m.listCheckpoints(sid)).length
     const failed = await agent.executeCall({ id: 'e1', name: 'edit_file', args: { path: target, old_string: 'not in the file', new_string: 'x' } }, sid)
     check('the failing edit failed', !failed.result.ok)
     check('and its checkpoint was dropped', (await m.listCheckpoints(sid)).length === before, String((await m.listCheckpoints(sid)).length))

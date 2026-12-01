@@ -80,7 +80,7 @@ the winning plan once for real.
 **Agent.** A supervised tool-calling loop in the spirit of Claude Code: read and write files, run
 commands and background jobs, search and browse the web, control the desktop, execute Python and
 JavaScript, and connect any MCP server for everything else. Reads run freely; writes and commands
-ask first, and the prompt shows the fully-resolved target — and the code or text it will run — not the
+ask first, and the prompt shows the resolved target and the code or text it will run, not the
 model's description of it. Every file a write-tier tool is about to change is copied aside first; there is
 no rewind button yet, so putting a file back means taking the copy from the checkpoint folder by hand.
 

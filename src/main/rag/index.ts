@@ -232,7 +232,10 @@ class EmbeddingService {
         if (!res.ok) {
           // The server says why in the body (an input too large, a bad request); a bare status hides it.
           const why = (await res.text().catch(() => '')).replace(/\s+/g, ' ').trim()
-          throw new Error(`Embedding request failed: HTTP ${res.status}${why ? ` (${safeSlice(why, 0, 300)})` : ''}`)
+          // `status` lets the API tell "the model answered and refused this input" from "it is not there".
+          throw Object.assign(new Error(`Embedding request failed: HTTP ${res.status}${why ? ` (${safeSlice(why, 0, 300)})` : ''}`), {
+            status: res.status
+          })
         }
         json = (await res.json()) as { data: { embedding: number[] }[] }
       } finally {

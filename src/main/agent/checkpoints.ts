@@ -136,7 +136,7 @@ async function measureDir(dir: string): Promise<{ bytes: number; entries: number
   return (await walk(dir)) ? { bytes, entries } : null
 }
 
-async function snapshotOne(abs: string, dir: string): Promise<CheckpointEntry> {
+async function snapshotOne(abs: string, dir: string, maxFileBytes = MAX_FILE_BYTES): Promise<CheckpointEntry> {
   let st
   try {
     st = await fsp.stat(abs)
@@ -149,7 +149,7 @@ async function snapshotOne(abs: string, dir: string): Promise<CheckpointEntry> {
 
   try {
     if (st.isFile()) {
-      if (st.size > MAX_FILE_BYTES) {
+      if (st.size > maxFileBytes) {
         return { originalPath: abs, storedAs: null, bytes: st.size, kind: 'unrestorable', reason: 'too large to snapshot' }
       }
       const stored = path.join(dir, `${crypto.randomBytes(4).toString('hex')}-${path.basename(abs)}`)
@@ -171,8 +171,18 @@ async function snapshotOne(abs: string, dir: string): Promise<CheckpointEntry> {
   }
 }
 
-/** Snapshot the given paths. Returns the checkpoint id. */
-export async function checkpointFiles(sessionId: string, paths: string[]): Promise<string | null> {
+/**
+ * A database is copied for a checkpoint only up to this size. Every statement run against one is its
+ * own checkpoint, kept until the conversation is deleted, so a database near MAX_FILE_BYTES would fill
+ * the disk after a few dozen inserts. A larger one is recorded as unrestorable instead.
+ */
+export const MAX_DATABASE_BYTES = 32 * 1024 * 1024
+
+/**
+ * Snapshot the given paths. Returns the checkpoint id. `databasePaths` are copied only up to
+ * `MAX_DATABASE_BYTES` (a bigger one is recorded, not copied); every other path up to MAX_FILE_BYTES.
+ */
+export async function checkpointFiles(sessionId: string, paths: string[], databasePaths: ReadonlySet<string> = new Set()): Promise<string | null> {
   if (!paths.length) return null
 
   // Read first: if the history cannot be read, nothing is copied and the caller is told.
@@ -183,7 +193,10 @@ export async function checkpointFiles(sessionId: string, paths: string[]): Promi
   await fsp.mkdir(dir, { recursive: true })
 
   const entries: CheckpointEntry[] = []
-  for (const p of paths) entries.push(await snapshotOne(path.resolve(p), dir))
+  for (const p of paths) {
+    const abs = path.resolve(p)
+    entries.push(await snapshotOne(abs, dir, databasePaths.has(abs) ? MAX_DATABASE_BYTES : MAX_FILE_BYTES))
+  }
 
   checkpoints.push({ id, sessionId, createdAt: Date.now(), entries })
   await writeManifest(sessionId, checkpoints)

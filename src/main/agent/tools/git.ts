@@ -27,7 +27,10 @@ const MAX_BUFFER = 8 * 1024 * 1024
  *
  * - core.fsmonitor names a program git runs on status and diff;
  * - GIT_OPTIONAL_LOCKS=0 stops status writing the index, which can run the post-index-change hook;
- * - diff and show callers add --no-ext-diff and --no-textconv (see DIFF_SAFE) for diff.external and textconv.
+ * - diff and show callers add --no-ext-diff and --no-textconv (see DIFF_SAFE) for diff.external and textconv;
+ * - filter.<name>.clean/.smudge/.process are programs git runs on files that .git/info/attributes or
+ *   .gitattributes route through a filter, and status and diff run the clean one on any file whose
+ *   stat data changed. The read tools blank every such command (see filterOverrides).
  *
  * Hooks that belong to a commit are left alone: git_commit asks first and a repository's hooks are
  * part of how its owner wants commits made.
@@ -35,9 +38,56 @@ const MAX_BUFFER = 8 * 1024 * 1024
 const SAFE_CONFIG = ['-c', 'core.fsmonitor=false']
 const DIFF_SAFE = ['--no-ext-diff', '--no-textconv']
 
-async function git(args: string[], ctx: ToolContext): Promise<string> {
+/** The commands Git LFS registers, spelled exactly as `git lfs install` writes them. */
+const KNOWN_FILTER_COMMANDS = new Set([
+  'git-lfs clean -- %f',
+  'git-lfs smudge -- %f',
+  'git-lfs smudge --skip -- %f',
+  'git-lfs filter-process',
+  'git-lfs filter-process --skip'
+])
+
+/**
+ * `-c filter.<name>.<clean|smudge|process>=` for every filter command the repository's config defines
+ * (Git LFS's own excepted), so a cloned repository cannot start a program through git_status or
+ * git_diff. An empty value turns a driver off. LFS keeps working because without its clean filter
+ * every pointer file would be reported as modified.
+ */
+async function filterOverrides(ctx: ToolContext): Promise<string[]> {
+  let raw = ''
   try {
-    const { stdout, stderr } = await exec('git', [...SAFE_CONFIG, ...args], {
+    const { stdout } = await exec('git', [...SAFE_CONFIG, 'config', '-z', '--get-regexp', '^filter\\..+\\.(clean|smudge|process)$'], {
+      cwd: ctx.cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+      windowsHide: true,
+      maxBuffer: MAX_BUFFER,
+      timeout: ctx.timeoutMs,
+      signal: ctx.signal
+    })
+    raw = stdout
+  } catch {
+    return [] // exit 1: no such key (or not a repository; the real command then says so)
+  }
+  const out: string[] = []
+  for (const entry of raw.split('\0')) {
+    if (!entry) continue
+    const nl = entry.indexOf('\n')
+    const key = nl < 0 ? entry : entry.slice(0, nl)
+    const value = nl < 0 ? '' : entry.slice(nl + 1)
+    if (!value || KNOWN_FILTER_COMMANDS.has(value.trim())) continue
+    out.push('-c', `${key}=`)
+    // A filter marked required makes git die when its command is empty, so it stops being required.
+    const required = `${key.slice(0, key.lastIndexOf('.'))}.required=false`
+    if (!out.includes(required)) out.push('-c', required)
+  }
+  return out
+}
+
+/** `readOnly` marks the no-prompt tools: they additionally switch off the repository's filter drivers. */
+async function git(args: string[], ctx: ToolContext, readOnly = false): Promise<string> {
+  try {
+    const overrides = readOnly ? await filterOverrides(ctx) : []
+    const { stdout, stderr } = await exec('git', [...SAFE_CONFIG, ...overrides, ...args], {
       cwd: ctx.cwd,
       env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       windowsHide: true,
@@ -78,7 +128,7 @@ const gitStatus: Tool = {
   parameters: schema({}),
   async run(_args, ctx) {
     const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD'], ctx).catch(() => '(no commits yet)')
-    const status = await git(['status', '--porcelain=v1', '--branch'], ctx)
+    const status = await git(['status', '--porcelain=v1', '--branch'], ctx, true)
     return `On branch ${branch.trim()}\n\n${status}`
   }
 }
@@ -99,7 +149,7 @@ const gitDiff: Tool = {
     if (asBool(args.staged)) argv.push('--staged')
     if (args.ref) argv.push(safeRef(args.ref, 'ref'))
     if (args.path) argv.push('--', String(args.path))
-    const out = await git(argv, ctx)
+    const out = await git(argv, ctx, true)
     return out === '(no output)' ? 'No changes.' : out
   }
 }
@@ -118,7 +168,7 @@ const gitLog: Tool = {
     const limit = clampInt(args.limit, 20, 1, 200)
     const argv = ['log', `-n${limit}`, ...DIFF_SAFE, '--pretty=format:%h  %an  %ar  %s']
     if (args.path) argv.push('--', String(args.path))
-    return git(argv, ctx)
+    return git(argv, ctx, true)
   }
 }
 
@@ -128,7 +178,7 @@ const gitShow: Tool = {
   tier: 'read',
   parameters: schema({ ref: str('Commit hash, tag or branch (default HEAD)') }),
   async run(args, ctx) {
-    return git(['show', ...DIFF_SAFE, args.ref ? safeRef(args.ref, 'ref') : 'HEAD'], ctx)
+    return git(['show', ...DIFF_SAFE, args.ref ? safeRef(args.ref, 'ref') : 'HEAD'], ctx, true)
   }
 }
 

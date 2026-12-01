@@ -397,9 +397,18 @@ export class ApiServer {
       try {
         vectors = await requestQueue.enqueue(client === 'local' ? 0 : 1, () => (embed ? embed(texts) : llama.embed(texts)))
       } catch (err) {
-        // The embedding model is missing or would not start: the service is unavailable, not broken.
         if (!embed) throw err
-        throw new BadRequest(`The embedding model is not available: ${err instanceof Error ? err.message : String(err)}`, 503, 'overloaded_error')
+        const reason = err instanceof Error ? err.message : String(err)
+        const status = (err as { status?: unknown } | null)?.status
+        // No status: the embedding model is missing or would not start, so the service is unavailable
+        // (a 503, which clients rightly retry).
+        if (typeof status !== 'number') throw new BadRequest(`The embedding model is not available: ${reason}`, 503, 'overloaded_error')
+        // The model answered. A 4xx, or the 500 llama-server gives an input it cannot fit, is the
+        // caller's input; retrying it would fail the same way. Anything else is a failed upstream.
+        if ((status >= 400 && status < 500) || /too large|too long|exceeds|batch size/i.test(reason)) {
+          throw new BadRequest(`The embedding model rejected the input: ${reason}`)
+        }
+        throw new BadRequest(`The embedding model failed: ${reason}`, 502, 'api_error')
       }
       const promptTokens = Math.ceil(texts.join('').length / 4)
       logRequest(url.pathname, null, promptTokens, 0, Date.now() - started, client, ip, 200)
