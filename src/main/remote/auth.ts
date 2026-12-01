@@ -5,14 +5,24 @@
  * until a password is set — that check lives here rather than in the UI so it cannot be
  * bypassed by a config edit.
  *
- * Secrets are stored under DPAPI, so lifting %APPDATA% onto another machine yields nothing
- * usable. Passwords are scrypt-hashed; sessions are HMAC-signed with a per-install key.
+ * The password hash, the session key and the saved tokens (API key, Hugging Face, FreeDNS) are
+ * stored under DPAPI, so lifting %APPDATA% onto another machine yields nothing usable. The
+ * Let's Encrypt account key and the certificate's private key under certs/ are NOT part of that:
+ * they are plain files protected by Windows file permissions only (see selfhost.ts).
+ * Passwords are scrypt-hashed; sessions are HMAC-signed with a per-install key.
+ *
+ * A secrets file that exists but cannot be read (locked by a scanner, DPAPI refusing, a damaged
+ * file) is an error, never an empty file: every setter reads, changes one field and writes the
+ * whole file back, so treating "could not read" as "nothing there" would erase the password, the
+ * session key and every token on the next save. Getters degrade to "not set" so the app keeps
+ * running; setters throw and leave the file as it was.
  */
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import { safeStorage } from 'electron'
 import { APPDATA_DIR, SECRETS_FILE } from '../storage/paths'
+import { logger } from '../log'
 
 interface Secrets {
   passwordHash?: string
@@ -26,26 +36,71 @@ interface Secrets {
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, keylen: 64 }
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
+/**
+ * The saved secrets. A missing file (or an empty one, which holds nothing to lose) is `{}`; any
+ * other failure throws, so a caller that goes on to write cannot overwrite what it failed to read.
+ */
 function readSecrets(): Secrets {
+  let raw: Buffer
   try {
-    const raw = fs.readFileSync(SECRETS_FILE)
+    raw = fs.readFileSync(SECRETS_FILE)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return {}
+    return unreadable(err)
+  }
+  if (raw.length === 0) return {}
+  try {
     // Encrypted at rest whenever the OS provides it.
-    if (safeStorage.isEncryptionAvailable()) {
-      return JSON.parse(safeStorage.decryptString(raw)) as Secrets
-    }
-    return JSON.parse(raw.toString('utf8')) as Secrets
-  } catch {
-    return {}
+    const text = safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(raw) : raw.toString('utf8')
+    const parsed = JSON.parse(text) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not a JSON object')
+    return parsed as Secrets
+  } catch (err) {
+    return unreadable(err)
   }
 }
 
+let lastUnreadableLog = 0
+
+function unreadable(err: unknown): never {
+  const reason = err instanceof Error ? err.message : String(err)
+  // Read on most requests; one line a minute is enough to show it in a diagnostics bundle.
+  if (Date.now() - lastUnreadableLog > 60_000) {
+    lastUnreadableLog = Date.now()
+    logger.error('remote', 'the secrets file could not be read; saved logins are unavailable and nothing was overwritten', { file: SECRETS_FILE, reason })
+  }
+  throw new Error(`The saved secrets file could not be read (${reason}). Nothing was changed; restart the app, or restore secrets.json.bak if the file is damaged.`)
+}
+
+/** Runs a read-only lookup, answering `fallback` when the secrets file cannot be read. */
+function readOnly<T>(fallback: T, fn: (s: Secrets) => T): T {
+  try {
+    return fn(readSecrets())
+  } catch {
+    return fallback
+  }
+}
+
+/**
+ * Writes the whole file or none of it: to a temp file first, then renamed over the real one, with
+ * the previous file kept as `.bak`. A crash or a full disk mid-write leaves the old file intact.
+ */
 function writeSecrets(secrets: Secrets): void {
   fs.mkdirSync(APPDATA_DIR, { recursive: true })
   const text = JSON.stringify(secrets)
   const payload = safeStorage.isEncryptionAvailable()
     ? safeStorage.encryptString(text)
     : Buffer.from(text, 'utf8')
-  fs.writeFileSync(SECRETS_FILE, payload)
+  const tmp = `${SECRETS_FILE}.tmp`
+  fs.writeFileSync(tmp, payload)
+  try {
+    // The setters read before they write, so a file that exists here was read successfully.
+    if (fs.existsSync(SECRETS_FILE)) fs.copyFileSync(SECRETS_FILE, `${SECRETS_FILE}.bak`)
+  } catch {
+    /* a backup is a convenience; the rename below is what matters */
+  }
+  fs.renameSync(tmp, SECRETS_FILE)
+  cachedSessionKey = secrets.sessionKey ?? null
 }
 
 function scrypt(password: string, salt: string): string {
@@ -55,8 +110,7 @@ function scrypt(password: string, salt: string): string {
 }
 
 export function hasPassword(): boolean {
-  const s = readSecrets()
-  return !!(s.passwordHash && s.passwordSalt)
+  return readOnly(false, (s) => !!(s.passwordHash && s.passwordSalt))
 }
 
 export function setPassword(password: string): void {
@@ -73,19 +127,28 @@ export function setPassword(password: string): void {
 }
 
 export function verifyPassword(password: string): boolean {
-  const s = readSecrets()
+  const s = readOnly<Secrets>({}, (x) => x)
   if (!s.passwordHash || !s.passwordSalt) return false
   const candidate = Buffer.from(scrypt(password, s.passwordSalt))
   const stored = Buffer.from(s.passwordHash)
   return candidate.length === stored.length && crypto.timingSafeEqual(candidate, stored)
 }
 
+/**
+ * The HMAC key, kept in memory: every request verifies a cookie, and reading it from disk meant
+ * a file read and a DPAPI decrypt each time. writeSecrets refreshes it, so a new password (which
+ * rotates the key) takes effect at once.
+ */
+let cachedSessionKey: string | null = null
+
 function sessionKey(): string {
+  if (cachedSessionKey) return cachedSessionKey
   const secrets = readSecrets()
   if (!secrets.sessionKey) {
     secrets.sessionKey = crypto.randomBytes(32).toString('hex')
     writeSecrets(secrets)
   }
+  cachedSessionKey = secrets.sessionKey
   return secrets.sessionKey
 }
 
@@ -99,6 +162,15 @@ export function issueSession(): string {
 
 export function verifySession(token: string | undefined): boolean {
   if (!token) return false
+  try {
+    return verifyToken(token)
+  } catch {
+    // The key could not be read: nobody is signed in until it can be.
+    return false
+  }
+}
+
+function verifyToken(token: string): boolean {
   const parts = token.split('.')
   if (parts.length !== 3) return false
   const [expires, nonce, sig] = parts
@@ -113,7 +185,7 @@ export function verifySession(token: string | undefined): boolean {
 // ---------------------------------------------------------------- other secrets
 
 export function getApiKey(): string | null {
-  return readSecrets().apiKey ?? null
+  return readOnly(null, (s) => s.apiKey ?? null)
 }
 
 export function setApiKey(key: string | null): void {
@@ -130,7 +202,7 @@ export function generateApiKey(): string {
 }
 
 export function getHfToken(): string | null {
-  return readSecrets().hfToken ?? null
+  return readOnly(null, (s) => s.hfToken ?? null)
 }
 
 export function setHfToken(token: string | null): void {
@@ -141,7 +213,7 @@ export function setHfToken(token: string | null): void {
 }
 
 export function getFreednsToken(): string | null {
-  return readSecrets().freednsToken ?? null
+  return readOnly(null, (s) => s.freednsToken ?? null)
 }
 
 export function setFreednsToken(token: string | null): void {
@@ -164,7 +236,20 @@ const MAX_ATTEMPTS = 6
 const WINDOW_MS = 15 * 60 * 1000
 const LOCKOUT_MS = 15 * 60 * 1000
 
+/** Drops every address whose failures have aged out of the window and whose lockout is over. */
+function pruneAttempts(now: number): void {
+  for (const [ip, a] of attempts) {
+    if (a.lockedUntil <= now && now - a.firstAt > WINDOW_MS) attempts.delete(ip)
+  }
+}
+
+/** How many addresses are being tracked; for the test that proves old ones are dropped. */
+export function trackedAttempts(): number {
+  return attempts.size
+}
+
 export function isLockedOut(ip: string): number {
+  pruneAttempts(Date.now())
   const a = attempts.get(ip)
   if (!a) return 0
   if (a.lockedUntil > Date.now()) return Math.ceil((a.lockedUntil - Date.now()) / 1000)
@@ -173,6 +258,7 @@ export function isLockedOut(ip: string): number {
 
 export function recordFailure(ip: string): void {
   const now = Date.now()
+  pruneAttempts(now)
   const a = attempts.get(ip) ?? { count: 0, firstAt: now, lockedUntil: 0 }
   if (now - a.firstAt > WINDOW_MS) {
     a.count = 0

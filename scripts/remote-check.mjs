@@ -47,7 +47,7 @@ await build({
   alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(ROOT, 'scripts/electron-stub.mjs') }
 })
 const { RemoteWebServer, DESKTOP_ONLY } = await import(pathToFileURL(out).href)
-const { setPassword } = await (async () => {
+const auth = await (async () => {
   const authOut = path.join(work, 'auth.mjs')
   await build({
     entryPoints: [path.join(ROOT, 'src/main/remote/auth.ts')],
@@ -60,6 +60,7 @@ const { setPassword } = await (async () => {
   })
   return import(pathToFileURL(authOut).href)
 })()
+const { setPassword } = auth
 
 // ---- every handler that opens a dialog or reveals a file is desktop-only
 {
@@ -81,6 +82,78 @@ const { setPassword } = await (async () => {
   for (const channel of ['protect:on', 'protect:off', 'protect:set-password', 'protect:remove-password', 'protect:unlock', 'server:generate-key', 'server:clear-key', 'relocation:move', 'relocation:keep', 'relocation:cancel']) {
     check(`${channel} is desktop-only`, DESKTOP_ONLY.has(channel))
   }
+}
+
+// ---- the secrets file: a failed read never becomes an empty file, a write is all or nothing
+{
+  const secretsFile = path.join(work, 'appdata', 'secrets.json')
+  check('with no secrets file the getters say not set', auth.getHfToken() === null && auth.hasPassword() === false)
+  auth.setHfToken('hf_first')
+  check('a first save creates the file with no temp file left', fs.existsSync(secretsFile) && !fs.existsSync(`${secretsFile}.tmp`))
+  check('and it reads back', auth.getHfToken() === 'hf_first')
+  auth.setApiKey('llmm-key')
+  check('a later save keeps the earlier previous copy as .bak', fs.existsSync(`${secretsFile}.bak`))
+  check('and does not lose the other fields', auth.getHfToken() === 'hf_first' && auth.getApiKey() === 'llmm-key')
+
+  // A file that exists but is unreadable (a damaged write, DPAPI refusing) must not be treated as empty.
+  fs.writeFileSync(secretsFile, 'this is not json {{{')
+  const damaged = fs.readFileSync(secretsFile)
+  let threw = ''
+  try {
+    auth.setHfToken('hf_second')
+  } catch (err) {
+    threw = String(err.message)
+  }
+  check('a setter refuses to write over a file it could not read', /could not be read/.test(threw), threw)
+  check('and the file is exactly as it was', fs.readFileSync(secretsFile).equals(damaged))
+  let threwKey = false
+  try {
+    auth.setApiKey(null)
+  } catch {
+    threwKey = true
+  }
+  check('every setter does the same', threwKey && fs.readFileSync(secretsFile).equals(damaged))
+  check('the getters degrade to not set instead of throwing', auth.getHfToken() === null && auth.getApiKey() === null && auth.hasPassword() === false)
+  check('a session cannot verify while the key is unreadable', auth.verifySession('9999999999999.abc.def') === false)
+  check('and a login attempt simply fails', auth.verifyPassword('anything at all') === false)
+  fs.writeFileSync(secretsFile, '')
+  auth.setHfToken('hf_third')
+  check('an empty file holds nothing to lose and is written normally', auth.getHfToken() === 'hf_third')
+  fs.rmSync(secretsFile, { force: true })
+  fs.rmSync(`${secretsFile}.bak`, { force: true })
+}
+
+// ---- sessions: the key is cached and a new password revokes every session; old attempts are dropped
+{
+  auth.setPassword('first password here')
+  const token = auth.issueSession()
+  check('an issued session verifies', auth.verifySession(token) === true)
+  check('a tampered one does not', auth.verifySession(token.slice(0, -1) + (token.endsWith('0') ? '1' : '0')) === false)
+  auth.setPassword('second password here')
+  check('a new password rotates the key, so the cached key does not outlive it', auth.verifySession(token) === false)
+  check('and sessions issued after verify', auth.verifySession(auth.issueSession()) === true)
+
+  const realNow = Date.now
+  let t = realNow()
+  Date.now = () => t
+  try {
+    auth.recordFailure('10.0.0.1')
+    auth.recordFailure('10.0.0.2')
+    check('failed addresses are tracked', auth.trackedAttempts() === 2)
+    t += 16 * 60 * 1000
+    auth.isLockedOut('10.0.0.3')
+    check('addresses whose window passed are dropped', auth.trackedAttempts() === 0, String(auth.trackedAttempts()))
+    for (let i = 0; i < 6; i++) auth.recordFailure('10.0.0.9')
+    check('a locked address is reported locked', auth.isLockedOut('10.0.0.9') > 0)
+    t += 5 * 60 * 1000
+    auth.isLockedOut('10.0.0.4')
+    check('and is kept while the lockout lasts', auth.trackedAttempts() === 1 && auth.isLockedOut('10.0.0.9') > 0)
+    t += 20 * 60 * 1000
+    check('then dropped once it is over', auth.isLockedOut('10.0.0.9') === 0 && auth.trackedAttempts() === 0)
+  } finally {
+    Date.now = realNow
+  }
+  fs.rmSync(path.join(work, 'appdata', 'secrets.json'), { force: true })
 }
 
 // ---- the live server
