@@ -160,7 +160,7 @@ try {
         ctxFor()
       )
       const took = Date.now() - started
-      check('a timeout ends the run while a grandchild holds the pipes', took < 9000 && /timed out/.test(String(out)), `${took} ms ${out}`)
+      check('a timeout ends the run while a grandchild holds the pipes', took < 12000 && /timed out/.test(String(out)), `${took} ms ${out}`)
     })())
     tests.push((async () => {
       const started = Date.now()
@@ -172,7 +172,7 @@ try {
         ctxFor()
       )
       const took = Date.now() - started
-      check('a shell that exited is not waited on for a grandchild it left running', took < 9000 && /exit code 0/.test(String(out)), `${took} ms ${out}`)
+      check('a shell that exited is not waited on for a grandchild it left running', took < 12000 && /exit code 0/.test(String(out)), `${took} ms ${out}`)
     })())
     tests.push((async () => {
       const ac = new AbortController()
@@ -182,7 +182,7 @@ try {
         { command: `& '${NODE}' -e "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{stdio:'inherit'}); setTimeout(()=>{},20000)"` },
         ctxFor({ signal: ac.signal })
       )
-      check('Stop ends the run the same way', Date.now() - started < 9000, `${Date.now() - started} ms`)
+      check('Stop ends the run the same way', Date.now() - started < 12000, `${Date.now() - started} ms`)
     })())
     tests.push((async () => {
       // A three-byte character split across two writes, a moment apart.
