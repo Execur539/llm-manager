@@ -426,6 +426,8 @@ try {
     check('non-http schemes are refused', ['file:///C:/x', 'ftp://example.com/', 'not a url'].every((u) => { try { assertFetchable(u); return false } catch { return true } }))
     check('isPrivateHost reads the bare host', isPrivateHost('127.0.0.1') && !isPrivateHost('example.com'))
 
+    // No network: a name answers with a public address.
+    const publicLookup = async () => ['93.184.216.34']
     // A public page that redirects somewhere private is stopped at the second hop.
     const seen = []
     const fake = async (u) => {
@@ -434,13 +436,14 @@ try {
         ? new Response(null, { status: 302, headers: { location: 'http://169.254.169.254/latest/' } })
         : new Response('secret', { status: 200 })
     }
-    const e = await rejects(fetchChecked('https://public.example/start', {}, fake))
+    const e = await rejects(fetchChecked('https://public.example/start', {}, fake, publicLookup))
     check('a redirect into a private address is refused', /http_request/.test(e ?? '') && seen.length === 1, `${e} ${seen}`)
     const ok = await fetchChecked('https://public.example/a', {}, async (u) =>
-      u.endsWith('/a') ? new Response(null, { status: 301, headers: { location: '/b' } }) : new Response('fine', { status: 200 })
+      u.endsWith('/a') ? new Response(null, { status: 301, headers: { location: '/b' } }) : new Response('fine', { status: 200 }),
+      publicLookup
     )
     check('a relative redirect is followed', ok.finalUrl === 'https://public.example/b' && (await ok.res.text()) === 'fine')
-    const loop = await rejects(fetchChecked('https://public.example/a', {}, async () => new Response(null, { status: 302, headers: { location: '/a' } })))
+    const loop = await rejects(fetchChecked('https://public.example/a', {}, async () => new Response(null, { status: 302, headers: { location: '/a' } }), publicLookup))
     check('a redirect loop ends', /Too many redirects/.test(loop ?? ''))
   }
 
