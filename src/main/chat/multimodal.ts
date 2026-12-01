@@ -20,7 +20,7 @@ import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import type { ContentPart } from '../runtime/llama'
 import type { ModelCapabilities } from '@shared/types'
-import { planVideo, chooseTimestamps, type VideoDetail } from './video-plan'
+import { planVideo, chooseTimestamps, concatList, type VideoDetail } from './video-plan'
 import { safeSlice } from './quick-compact'
 import { runtimeBinary } from '../runtime/binaries'
 import { TOOL_OUTPUT_DIR } from '../storage/paths'
@@ -757,12 +757,7 @@ async function encodeCondensed(frames: string[], dir: string): Promise<string | 
   const dur = (1 / SERVER_DECODE_FPS).toFixed(4)
   // Concat demuxer rather than a numbered pattern: the frames are already named in order and
   // this avoids re-deriving a glob that has to match exactly.
-  await fsp.writeFile(
-    listFile,
-    frames.map((f) => `file '${f.replace(/\\/g, '/')}'\nduration ${dur}`).join('\n') +
-      `\nfile '${frames[frames.length - 1].replace(/\\/g, '/')}'\n`,
-    'utf8'
-  )
+  await fsp.writeFile(listFile, concatList(frames, dur), 'utf8')
   const out = path.join(dir, 'condensed.mp4')
   await runTool(
     exe,
