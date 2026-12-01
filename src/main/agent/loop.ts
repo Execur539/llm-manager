@@ -51,6 +51,7 @@ import {
   factsBlock,
   noteFor,
   parsePromptState,
+  restoreDropped,
   toldFacts,
   withNote,
   type PromptState,
@@ -1022,7 +1023,18 @@ export class Agent extends EventEmitter {
     const all = session.messages.filter((m) => m.role !== 'system')
     const skip = all.length - this.liveMessages(session).length
     const { dropSent } = quickView(all, quick, { skip, recall: true })
-    return afterQuick(this.peekPromptState(session), dropSent, RECALL_TOOLS)
+    // From the state before any earlier quick compact set announcements aside, so a plan made again
+    // (a different cut, or starting over) forgets only what its own strengths leave unsent.
+    return afterQuick(restoreDropped(this.peekPromptState(session), all.map((m) => m.id)), dropSent, RECALL_TOOLS)
+  }
+
+  /**
+   * Take a quick compact off a session: the messages it shortened are sent whole again, and what
+   * the model had been told by them stands again, so the next message does not tell it twice.
+   */
+  removeQuick(session: AgentSessionState): void {
+    this.savePromptState(session, restoreDropped(this.peekPromptState(session), session.messages.filter((m) => m.role !== 'system').map((m) => m.id)))
+    this.history = []
   }
 
   /**

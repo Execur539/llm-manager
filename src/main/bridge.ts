@@ -3817,8 +3817,13 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       await llama.preemptIdle()
       const before = (await measureConversation(k))?.tokens ?? null
       chats.setQuick(id, null)
-      // Rebuilt at the next turn from what is now stored, as a resume would give; the prompt's fixed start stays as it is.
-      if (k.startsWith('agent:')) getAgent().resetHistory()
+      // Rebuilt at the next turn from what is now stored, as a resume would give. The prompt's fixed start stays as it is,
+      // and what the model was told by the messages sent whole again stands again, so it is not told twice.
+      if (k.startsWith('agent:')) {
+        const session = chats.loadSession(id)
+        if (session) getAgent().removeQuick(session)
+        else getAgent().resetHistory()
+      }
       const settled = await settleMeter(k, null)
       logger.info('compaction', `quick compact removed from ${k}`, { before, after: settled?.afterTokens ?? null })
       return { ok: true, message: 'Quick compact removed', beforeTokens: before ?? undefined, afterTokens: settled?.afterTokens, exact: settled?.exact }

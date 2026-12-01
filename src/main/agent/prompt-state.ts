@@ -38,6 +38,12 @@ export interface PromptState {
   announced: { messageId: string; facts: SessionFacts }[]
   /** What the model had been told when the conversation was last summarised. */
   summaryFacts?: SessionFacts
+  /**
+   * Announcements a quick compact set aside because the messages that made them are no longer sent
+   * as they were. Kept so that taking the compact off puts them back (restoreDropped): those
+   * messages are then sent whole again, facts note included, and the next one must not tell it twice.
+   */
+  quickDropped?: { messageId: string; facts: SessionFacts }[]
 }
 
 const OPEN = '[Session information from the app, not written by the user]'
@@ -174,7 +180,26 @@ export function afterSummary(state: PromptState, told: SessionFacts | null, live
  */
 export function afterQuick(state: PromptState, notSent: Set<string>, recall: ToolDefinition[]): PromptState {
   const tools = state.tools.some((t) => t.name === 'recall_search') ? state.tools : [...state.tools, ...recall]
-  return { ...state, tools, announced: state.announced.filter((a) => !notSent.has(a.messageId)) }
+  return {
+    ...state,
+    tools,
+    announced: state.announced.filter((a) => !notSent.has(a.messageId)),
+    quickDropped: [...(state.quickDropped ?? []), ...state.announced.filter((a) => notSent.has(a.messageId))]
+  }
+}
+
+/**
+ * The announcements a quick compact set aside, put back where they stood (by `order`, the
+ * conversation's message ids), for taking the compact off, and for planning one again from the
+ * messages as they were. An entry whose message is no longer in the conversation is left out.
+ */
+export function restoreDropped(state: PromptState, order: string[]): PromptState {
+  if (!state.quickDropped?.length) return state
+  const at = new Map(order.map((id, i) => [id, i]))
+  const back = state.quickDropped.filter((a) => at.has(a.messageId) && !state.announced.some((b) => b.messageId === a.messageId))
+  const announced = [...state.announced, ...back].sort((a, b) => (at.get(a.messageId) ?? Infinity) - (at.get(b.messageId) ?? Infinity))
+  const { quickDropped: _set, ...rest } = state
+  return { ...rest, announced }
 }
 
 /** A stored state read back, or null when it is missing or not one. */
@@ -183,7 +208,7 @@ export function parsePromptState(raw: string | null | undefined): PromptState | 
   try {
     const s = JSON.parse(raw) as Partial<PromptState>
     if (typeof s.system !== 'string' || !Array.isArray(s.tools) || !Array.isArray(s.announced)) return null
-    return { system: s.system, tools: s.tools, announced: s.announced, summaryFacts: s.summaryFacts }
+    return { system: s.system, tools: s.tools, announced: s.announced, summaryFacts: s.summaryFacts, quickDropped: Array.isArray(s.quickDropped) ? s.quickDropped : undefined }
   } catch {
     return null
   }

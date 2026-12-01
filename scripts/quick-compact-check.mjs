@@ -235,6 +235,17 @@ try {
   check('the recall tools are added once, after the others', after.tools.map((t) => t.name).join() === 'read_file,recall_search,recall_read' && ps.afterQuick(after, new Set(), [{ name: 'recall_search' }]).tools.length === 3)
   check('what a message told the model is forgotten only when that message is no longer sent', after.announced.map((a) => a.messageId).join() === 'u11' && after.system === 's')
   check('a gentle strength tells the model nothing again', ps.afterQuick(state, new Set(), []).announced.length === 2)
+  const order = ['u1', 'u5', 'u11', 'u20']
+  const richer = { ...state, announced: [{ messageId: 'u1', facts: { date: 'a' } }, { messageId: 'u5', facts: { date: 'b' } }, { messageId: 'u11', facts: { date: 'c' } }] }
+  const dropped = ps.afterQuick(richer, new Set(['u1', 'u5']), [])
+  const twice = ps.afterQuick(dropped, new Set(['u1', 'u5', 'u11']), [])
+  check('what a compact sets aside is kept, across a second compact', dropped.quickDropped.length === 2 && twice.quickDropped.length === 3 && twice.announced.length === 0)
+  const back = ps.restoreDropped(twice, order)
+  check('taking the compact off puts the announcements back in the order of the messages, so nothing is told twice', back.announced.map((x) => x.messageId + x.facts.date).join() === 'u1a,u5b,u11c' && !('quickDropped' in back))
+  check('an announcement of a message that is gone is not put back, and a state with none set aside is returned as it is', ps.restoreDropped(twice, ['u11']).announced.map((x) => x.messageId).join() === 'u11' && ps.restoreDropped(richer, order) === richer)
+  check('and it survives being stored', ps.parsePromptState(JSON.stringify(dropped)).quickDropped.length === 2)
+  const replanned = ps.afterQuick(ps.restoreDropped(twice, order), new Set(['u1']), [])
+  check('planning again from the restored state forgets only what the new strengths leave unsent', replanned.announced.map((x) => x.messageId).join() === 'u5,u11')
 
   console.log('recall: finding')
   const opts = { visibleFrom: messages.findIndex((m) => m.id === 'a10') + 1 }
