@@ -50,9 +50,15 @@ function run(exe: string, args: string[], timeoutMs: number, signal?: AbortSigna
     const stop = (): void => {
       child.kill('SIGKILL')
     }
-    signal?.addEventListener('abort', stop, { once: true })
-    child.stdout?.on('data', (d: Buffer) => (stdout += d.toString()))
-    child.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
+    // A listener added to a signal that has already fired never runs, so a clip started just after
+    // Stop was pressed would otherwise be decoded to the end.
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
+    // With a decoder that keeps its state, so a character split across two reads stays whole.
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (d: string) => (stdout += d))
+    child.stderr?.on('data', (d: string) => (stderr += d))
     const done = (code: number | null): void => {
       clearTimeout(timer)
       signal?.removeEventListener('abort', stop)
@@ -72,7 +78,8 @@ function runBytes(exe: string, args: string[], timeoutMs: number, signal?: Abort
     const stop = (): void => {
       child.kill('SIGKILL')
     }
-    signal?.addEventListener('abort', stop, { once: true })
+    if (signal?.aborted) stop()
+    else signal?.addEventListener('abort', stop, { once: true })
     child.stdout?.on('data', (d: Buffer) => chunks.push(d))
     child.stderr?.resume()
     const done = (): void => {

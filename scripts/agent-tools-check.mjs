@@ -89,6 +89,8 @@ await build({
     git: path.join(ROOT, 'src/main/agent/tools/git.ts'),
     web: path.join(ROOT, 'src/main/agent/tools/web.ts'),
     mcp: path.join(ROOT, 'src/main/agent/mcp.ts'),
+    bidi: path.join(ROOT, 'src/main/agent/tools/browser-bidi.ts'),
+    browser: path.join(ROOT, 'src/main/agent/tools/browser.ts'),
     exec: path.join(ROOT, 'src/main/agent/tools/exec.ts'),
     filesystem: path.join(ROOT, 'src/main/agent/tools/filesystem.ts'),
     workflow: path.join(ROOT, 'src/main/agent/tools/workflow.ts'),
@@ -111,6 +113,8 @@ const data = await load('data')
 const { gitTools } = await load('git')
 const { webTools, isPrivateHost, assertFetchable, fetchChecked } = await load('web')
 const { McpConnection, stdioLauncher, pickResponse, mergeEnv } = await load('mcp')
+const { BidiSession } = await load('bidi')
+const { BidiDriver, browserTools } = await load('browser')
 const { filesystemTools } = await load('filesystem')
 const { workflowTools } = await load('workflow')
 const tool = (list, name) => list.find((t) => t.name === name)
@@ -534,6 +538,96 @@ process.stdin.on('data', (d) => {
     check('closing ends the session with a DELETE', seen.deleted)
     server.closeAllConnections()
     server.close()
+  }
+
+  // ------------------------------------------------------------ browser tools
+  section('browser_wait ends when Stop is pressed')
+  {
+    const wait = tool(browserTools, 'browser_wait')
+    const ac = new AbortController()
+    setTimeout(() => ac.abort(), 400)
+    const started = Date.now()
+    const e = await rejects(wait.run({ ms: 60000 }, ctxFor({ signal: ac.signal })))
+    check('a long wait returns promptly once the signal fires', Date.now() - started < 3000 && /Stopped/.test(e ?? ''), `${Date.now() - started} ms ${e}`)
+    const already = new AbortController()
+    already.abort()
+    check('a signal that has already fired ends it at once', /Stopped/.test((await rejects(wait.run({ ms: 60000 }, ctxFor({ signal: already.signal })))) ?? ''))
+    const full = await wait.run({ ms: 50 }, ctxFor())
+    check('an ordinary wait still waits and says so', /Waited 50ms/.test(String(full)))
+  }
+
+  section('WebDriver BiDi: a refused session, the tab it opened, the key table')
+  {
+    // A minimal WebSocket server: enough of RFC 6455 to answer the driver's JSON messages.
+    const crypto = await import('node:crypto')
+    const received = []
+    let refuseSession = false
+    const openSockets = new Set()
+    const closedSockets = new Set()
+    const wsServer = http.createServer()
+    wsServer.on('upgrade', (req, socket) => {
+      const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key'] + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64')
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+      openSockets.add(socket)
+      socket.on('close', () => closedSockets.add(socket))
+      socket.on('error', () => undefined)
+      let buf = Buffer.alloc(0)
+      const reply = (obj) => {
+        const payload = Buffer.from(JSON.stringify(obj))
+        const head = payload.length < 126 ? Buffer.from([0x81, payload.length]) : Buffer.from([0x81, 126, payload.length >> 8, payload.length & 255])
+        socket.write(Buffer.concat([head, payload]))
+      }
+      socket.on('data', (d) => {
+        buf = Buffer.concat([buf, d])
+        for (;;) {
+          if (buf.length < 2) return
+          const op = buf[0] & 15
+          let len = buf[1] & 127
+          let off = 2
+          if (len === 126) { if (buf.length < 4) return; len = buf.readUInt16BE(2); off = 4 }
+          if (buf.length < off + 4 + len) return
+          const mask = buf.subarray(off, off + 4)
+          const body = Buffer.from(buf.subarray(off + 4, off + 4 + len).map((b, i) => b ^ mask[i % 4]))
+          buf = buf.subarray(off + 4 + len)
+          if (op === 8) { socket.end(); return }
+          if (op !== 1) continue
+          const m = JSON.parse(body.toString('utf8'))
+          received.push(m)
+          if (m.method === 'session.new' && refuseSession) reply({ type: 'error', id: m.id, error: 'session not created', message: 'refused' })
+          else if (m.method === 'browsingContext.create') reply({ type: 'success', id: m.id, result: { context: 'tab-1' } })
+          else reply({ type: 'success', id: m.id, result: {} })
+        }
+      })
+    })
+    await new Promise((r) => wsServer.listen(0, '127.0.0.1', r))
+    const port = wsServer.address().port
+
+    refuseSession = true
+    const e = await rejects(BidiSession.connect(port, 3000))
+    await sleep(300)
+    check('a session the browser refuses is rejected', /refused/.test(e ?? ''), e)
+    check('and the socket it opened is closed', openSockets.size === 1 && closedSockets.size === 1, `${openSockets.size} open ${closedSockets.size} closed`)
+    refuseSession = false
+
+    const session = await BidiSession.connect(port, 3000)
+    const tab = await session.newTab()
+    const driver = new BidiDriver('Firefox', session, tab)
+    received.length = 0
+    await driver.dispose()
+    const closed = received.find((m) => m.method === 'browsingContext.close')
+    check('browser_close closes the tab the attach opened', closed?.params?.context === 'tab-1', JSON.stringify(received.map((m) => m.method)))
+    check('and then ends the session', received.at(-1)?.method === 'session.end')
+
+    const s2 = await BidiSession.connect(port, 3000)
+    received.length = 0
+    const names = ['Enter', 'Tab', 'Backspace', 'Delete', 'Escape', 'Control', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'PageDown', 'PageUp', 'Home', 'End']
+    await s2.press('tab-1', names)
+    const pressed = received.find((m) => m.method === 'input.performActions').params.actions[0].actions.filter((a) => a.type === 'keyDown').map((a) => a.value.codePointAt(0).toString(16))
+    const expected = ['e007', 'e004', 'e003', 'e017', 'e00c', 'e009', 'e013', 'e015', 'e012', 'e014', 'e00f', 'e00e', 'e011', 'e010']
+    check('the key table still holds WebDriver\'s code points', JSON.stringify(pressed) === JSON.stringify(expected), JSON.stringify(pressed))
+    await s2.close()
+    for (const s of openSockets) s.destroy()
+    wsServer.close()
   }
 } catch (err) {
   fail++
