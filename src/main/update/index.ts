@@ -46,6 +46,7 @@ import {
   type PendingUpdate
 } from './install'
 import { errorMessage } from '@shared/format'
+import { sleep } from '../util/sleep'
 
 /** Where the portable launcher unpacks the app. */
 function unpackCacheRoot(): string {
@@ -455,7 +456,7 @@ export async function waitForPreviousVersion(graceMs = 60_000): Promise<void> {
   const deadline = Date.now() + graceMs
   while (Date.now() < deadline) {
     if (!isRunning(pid)) return
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await sleep(200)
   }
   logger.warn('update', 'the previous version was still running after a minute; ending it', { pid })
   try {
@@ -466,7 +467,7 @@ export async function waitForPreviousVersion(graceMs = 60_000): Promise<void> {
   const ended = Date.now() + 5_000
   while (Date.now() < ended) {
     if (!isRunning(pid)) return
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    await sleep(100)
   }
   logger.warn('update', 'the previous version could not be ended; starting anyway', { pid })
 }
@@ -633,7 +634,7 @@ async function removeStrayLauncher(file: string): Promise<void> {
       await fsp.rm(file, { force: true })
       break
     } catch {
-      await new Promise((resolve) => setTimeout(resolve, 1000))
+      await sleep(1000)
     }
   }
   const dir = path.dirname(file)

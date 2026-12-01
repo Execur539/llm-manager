@@ -28,6 +28,7 @@ import { TRAY_ICON } from './tray-icon'
 import { isAppUrl, isSafeExternalUrl } from './storage/inputs'
 import { pathToFileURL } from 'node:url'
 import { errorMessage } from '@shared/format'
+import { sleep } from './util/sleep'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -412,7 +413,7 @@ async function startApp(): Promise<void> {
     const handingOver = !!process.env.LLMM_UPDATE_TARGET
     let locked = app.requestSingleInstanceLock()
     for (let i = 0; !locked && handingOver && i < 20; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 250))
+      await sleep(250)
       locked = app.requestSingleInstanceLock()
     }
     if (!locked) {

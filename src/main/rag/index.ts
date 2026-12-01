@@ -36,6 +36,7 @@ import {
 import { childEnv, embeddingModelPath, llamaServerPath } from '../runtime/binaries'
 import type { Backend } from '@shared/types'
 import { missingComponentMessage } from '../../shared/vendor'
+import { sleep } from '../util/sleep'
 
 export interface DocumentRecord {
   id: string
@@ -174,7 +175,7 @@ class EmbeddingService {
         } catch {
           /* not up yet */
         }
-        await new Promise((r) => setTimeout(r, 400))
+        await sleep(400)
       }
 
       /*

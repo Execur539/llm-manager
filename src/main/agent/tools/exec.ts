@@ -16,6 +16,7 @@ import { runtimeBinary } from '../../runtime/binaries'
 import { redactSecrets } from '../credential-refs'
 import { psLiteral } from './psquote'
 import { PS_UTF8_OUTPUT } from './ps-utf8'
+import { sleep } from '../../util/sleep'
 
 interface BackgroundJob {
   id: string
@@ -386,7 +387,7 @@ const writeJob: Tool = {
     await new Promise<void>((resolve, reject) => stdin.write(text, (err) => (err ? reject(err) : resolve())))
     if (asBool(args.close_input)) stdin.end()
     // Long enough for a prompt to answer, so the usual next step — reading the reply — is already here.
-    await new Promise((r) => setTimeout(r, 400))
+    await sleep(400)
     const tail = redactSecrets(job.output.join(''), job.secrets).slice(-1500)
     return `Sent to job ${job.id}.${tail ? `\nOutput so far ends with:\n${tail}` : ''}`
   }

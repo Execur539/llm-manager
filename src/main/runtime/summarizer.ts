@@ -13,6 +13,7 @@ import type { Backend, ModelRecord } from '@shared/types'
 import { childEnv, llamaServerPath } from './binaries'
 import { logger } from '../log'
 import { HELPER_UBATCH, helperContext, type HelperPlacement } from '../agent/compaction'
+import { sleep } from '../util/sleep'
 
 async function freePort(): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -145,7 +146,7 @@ class SummarizerService {
         .then((r) => r.ok)
         .catch(() => false)
       if (healthy) break
-      await new Promise((r) => setTimeout(r, 400))
+      await sleep(400)
     }
     if (generation !== this.generation) {
       child.kill()

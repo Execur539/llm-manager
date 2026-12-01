@@ -35,6 +35,7 @@ import { draftModuleArgs, SIDECAR_MAX_DRAFT } from '../models/draft-module'
 import { MEDIA_MARKER } from './state-cache'
 import { missingComponentMessage } from '../../shared/vendor'
 import { errorMessage } from '@shared/format'
+import { sleep } from '../util/sleep'
 
 /**
  * Environment for llama-server from the runtime settings.
@@ -905,7 +906,7 @@ export class LlamaRuntime extends EventEmitter {
       } catch {
         /* not up yet */
       }
-      await new Promise((r) => setTimeout(r, 500))
+      await sleep(500)
     }
     throw new Error('llama-server did not become healthy within 10 minutes')
   }
