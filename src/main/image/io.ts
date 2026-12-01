@@ -14,7 +14,7 @@ import type { Source } from './engine'
 
 export class IoError extends Error {}
 
-function exec(exe: string, args: string[], input?: Uint8Array, timeoutMs = 120_000): Promise<{ out: Buffer; err: string }> {
+export function exec(exe: string, args: string[], input?: Uint8Array, timeoutMs = 120_000): Promise<{ out: Buffer; err: string }> {
   return new Promise((resolve, reject) => {
     const child = spawn(exe, args, { windowsHide: true })
     const out: Buffer[] = []

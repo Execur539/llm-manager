@@ -24,6 +24,22 @@ interface MemoryEntry {
   updatedAt: number
 }
 
+interface ImageSessionEntry {
+  chatId: string
+  name: string
+  path: string
+  steps: number | null
+  chat: string | null
+  protected: boolean
+}
+
+interface ImageRecipeEntry {
+  id: string
+  name: string
+  note: string | null
+  steps: number
+}
+
 const SECTIONS = [
   { id: 'context', label: 'Context and memory' },
   { id: 'speed', label: 'Speed' },
@@ -32,6 +48,7 @@ const SECTIONS = [
   { id: 'scratchpad', label: 'Scratchpad' },
   { id: 'mcp', label: 'MCP servers' },
   { id: 'memory', label: 'Agent memory' },
+  { id: 'images', label: 'Image editing' },
   { id: 'logins', label: 'Saved logins' },
   { id: 'hf', label: 'Hugging Face' },
   { id: 'folders', label: 'Folders' },
@@ -118,6 +135,10 @@ export default function Settings({
   }, [])
   const [mcp, setMcp] = useState<McpStatus[]>([])
   const [memory, setMemory] = useState<MemoryEntry[]>([])
+  const [imageSessions, setImageSessions] = useState<ImageSessionEntry[]>([])
+  const [imageRecipes, setImageRecipes] = useState<ImageRecipeEntry[]>([])
+  /** The image session or recipe being renamed, and the name typed so far. */
+  const [renaming, setRenaming] = useState<{ key: string; text: string } | null>(null)
   /** Saved logins, without their passwords. Null where they cannot be managed (a remote session). */
   const [logins, setLogins] = useState<{ name: string; username: string; url: string | null; notes: string | null }[] | null>(null)
   const [newLogin, setNewLogin] = useState({ name: '', username: '', password: '', url: '' })
@@ -162,7 +183,7 @@ export default function Settings({
    */
   const refresh = async (): Promise<void> => {
     setLoadError(null)
-    const [s, miss, p, m, mem, lg, v] = await Promise.allSettled([
+    const [s, miss, p, m, mem, lg, v, isn, irc] = await Promise.allSettled([
       invoke<AppSettings>('settings:get'),
       invoke<string[]>('runtime:missing-binaries'),
       invoke<{ exeDir: string; modelsDir: string }>('app:paths'),
@@ -170,7 +191,9 @@ export default function Settings({
       invoke<MemoryEntry[]>('agent:memory'),
       // Refused over the web interface, where this card is simply not shown.
       invoke<NonNullable<typeof logins>>('credentials:list'),
-      invoke<string>('app:version')
+      invoke<string>('app:version'),
+      invoke<ImageSessionEntry[]>('image:sessions'),
+      invoke<ImageRecipeEntry[]>('image:recipes')
     ])
     if (s.status === 'fulfilled') setSettings(s.value)
     else setLoadError(errorMessage(s.reason))
@@ -180,6 +203,8 @@ export default function Settings({
     if (mem.status === 'fulfilled') setMemory(mem.value)
     setLogins(lg.status === 'fulfilled' ? lg.value : null)
     if (v.status === 'fulfilled') setVersion(v.value)
+    if (isn.status === 'fulfilled') setImageSessions(isn.value)
+    if (irc.status === 'fulfilled') setImageRecipes(irc.value)
   }
 
   useEffect(() => {
@@ -1098,6 +1123,84 @@ export default function Settings({
               </div>
             ))}
             {!memory.length && <div className="empty" style={{ fontSize: 12 }}>Nothing remembered yet.</div>}
+          </div>
+
+          <div className="card settings-group" id="settings-images" data-testid="image-editing">
+            <h2 className="card-title">Image editing</h2>
+            <div className="dim" style={{ marginBottom: 10 }}>
+              The agent edits an image in a session: the file it opened and the steps it has taken, kept so the work
+              survives a restart. A recipe is a set of steps saved under a name, to run again on other images, a folder of
+              them, or a video. Deleting either never touches your image files. A protected conversation&apos;s sessions show
+              only their name.
+            </div>
+            <div className="setting-label" style={{ marginBottom: 6 }}>Recipes</div>
+            {imageRecipes.map((r) => (
+              <div className="row row-card" key={r.id}>
+                {renaming?.key === `recipe:${r.id}` ? (
+                  <input
+                    aria-label="New name for the recipe"
+                    autoFocus
+                    value={renaming.text}
+                    onChange={(e) => setRenaming({ key: renaming.key, text: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setRenaming(null)
+                      if (e.key === 'Enter') void attempt('rename that recipe', async () => { await invoke('image:recipe-rename', r.id, renaming.text) }).then(() => { setRenaming(null); return refresh() })
+                    }}
+                    style={{ flex: 1, minWidth: 0 }}
+                  />
+                ) : (
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <strong>{r.name}</strong>
+                    <span className="dim"> · {r.steps} {r.steps === 1 ? 'step' : 'steps'}{r.note ? ` · ${r.note}` : ''}</span>
+                  </div>
+                )}
+                <button onClick={() => setRenaming({ key: `recipe:${r.id}`, text: r.name })}>Rename</button>
+                <button onClick={() => void attempt('delete that recipe', async () => { await invoke('image:recipe-delete', r.id) }).then(refresh)}>Delete</button>
+              </div>
+            ))}
+            {!imageRecipes.length && <div className="empty" style={{ fontSize: 12 }}>No recipes saved yet. Ask the agent to save an edit as a recipe.</div>}
+            <div className="setting-label" style={{ margin: '14px 0 6px' }}>Sessions</div>
+            {imageSessions.map((x) => (
+              <div className="row row-card" key={`${x.chatId}:${x.name}`}>
+                {renaming?.key === `session:${x.chatId}:${x.name}` ? (
+                  <input
+                    aria-label="New name for the image session"
+                    autoFocus
+                    value={renaming.text}
+                    onChange={(e) => setRenaming({ key: renaming.key, text: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') setRenaming(null)
+                      if (e.key === 'Enter') void attempt('rename that image session', async () => { await invoke('image:session-rename', x.chatId, x.name, renaming.text) }).then(() => { setRenaming(null); return refresh() })
+                    }}
+                    style={{ flex: 1, minWidth: 0 }}
+                  />
+                ) : (
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <strong>{x.name}</strong>
+                    <span className="dim">
+                      {x.protected ? ' · in a protected conversation' : ` · ${x.steps} ${x.steps === 1 ? 'step' : 'steps'} · ${x.chat}`}
+                    </span>
+                    {!x.protected && x.path && <div className="faint truncate" title={x.path}>{x.path}</div>}
+                  </div>
+                )}
+                <button onClick={() => setRenaming({ key: `session:${x.chatId}:${x.name}`, text: x.name })}>Rename</button>
+                <button onClick={() => void attempt('delete that image session', async () => { await invoke('image:session-delete', x.chatId, x.name) }).then(refresh)}>Delete</button>
+              </div>
+            ))}
+            {!imageSessions.length && <div className="empty" style={{ fontSize: 12 }}>No image sessions yet.</div>}
+            {imageSessions.length > 0 && (
+              <div className="row" style={{ marginTop: 10 }}>
+                <button
+                  onClick={() =>
+                    void attempt('clear the image sessions', async () => {
+                      for (const x of imageSessions) await invoke('image:session-delete', x.chatId, x.name)
+                    }).then(refresh)
+                  }
+                >
+                  Clear all sessions
+                </button>
+              </div>
+            )}
           </div>
 
           {logins && (

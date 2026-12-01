@@ -110,7 +110,7 @@ plus one app test for the tool wiring. No long app runs.
 ## Status
 
 See `src/main/image/catalogue.ts` and `src/main/image/ops/` for the operation registry;
-`node scripts/image-check.mjs` checks the lot in a few seconds (225 checks, no app).
+`node scripts/image-check.mjs` checks the lot in a few seconds (256 checks, no app).
 
 **Built (2026-11-14): 121 operations across every group.** The engine is now document-based (a stack of
 layers on a canvas, named masks, and animation frames); almost every image is one layer and then the
@@ -148,6 +148,24 @@ translation-aligned (no rotation/parallax), superpixel is SLIC-lite, deblur is i
 deconvolution), content_aware_fill is diffusion (seamless_clone from a matching area looks better for
 texture), and ICC profiles are not embedded on export. The built-in font is a 5×7 bitmap (small caps).
 
-- **Not built:** recipes (apply a saved step list to a folder / video frame by frame; `image_recipes` table
-  exists, unused), the Settings list UI (rename/delete sessions and recipes), and the one app test for tool
-  wiring. These are the remaining spec items.
+**Built (2026-12-01): recipes, the Settings list, and the wiring test.** Nothing from the spec is left unbuilt.
+
+- *Recipes:* `save_recipe` (image tool) keeps a session's steps under a name in `image_recipes`; the same name replaces
+  it. `apply_recipe` runs one ahead of any steps on the open image. `image_recipe` (write tier) applies one to a folder or
+  a video and never replaces the originals: `path` must be somewhere new. Code: `recipe.ts` (listing, naming, video split
+  and join, the per-image loop with a stop signal), `recipe-file.ts` (one file through the engine, in the worker),
+  service functions beside the session ones.
+- *Folders:* images directly in the folder (no subfolders), up to 500, written as lossless PNG unless `format` says
+  otherwise. An image whose steps fail is skipped and named; no half-edited file is written.
+- *Video:* frames are cut at the video's own rate, edited, and joined as H.264 (CRF 14) with the audio copied. Up to 1500
+  frames (about a minute); the scratch frames are near-lossless JPEGs, removed afterwards. Output is .mp4, .mov or .mkv.
+  Odd sizes (a crop) are padded to even.
+- *Recipe steps are applied as written:* a crop in pixels is the same crop on every image. Said in the tool description.
+- *Protected conversations:* their steps stay sealed, and a recipe is kept app-wide in plain text, so saving a recipe
+  from a protected conversation is refused (decided here; the spec did not say). Applying a saved recipe there is fine.
+- *Settings list:* Settings, "Image editing": recipes (rename, delete) and every stored session (rename, delete, clear all).
+  A protected conversation's session shows only its name: no conversation title, path or step count. Renaming a session
+  changes its id (made from chat id and name), so the open copy is dropped and reopens from its steps.
+- *Tests:* `scripts/image-check.mjs` (256 checks, now part of `npm test`) covers folders, video (made with ffmpeg's test
+  source), stopping, and the database side through the real service; the e2e scenario `imageTool` runs the tool through the
+  mock model and checks the Settings list.

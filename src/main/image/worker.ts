@@ -15,6 +15,7 @@ import { render, type PreviewOpts } from './preview'
 import { allOps, find, help, listing, names } from './catalogue'
 import { summary } from './measure'
 import { OpError } from './args'
+import { applyToFile } from './recipe-file'
 
 /** Most sessions held at once; the least recently used is dropped past this. */
 const MAX_SESSIONS = 4
@@ -103,6 +104,11 @@ async function handle(r: Req): Promise<{ result: unknown; transfer?: ArrayBuffer
       const s = need(r.sid)
       s.commit({ ...s.source, ...(r.source as object) })
       return { result: { w: s.current.w, h: s.current.h } }
+    }
+    case 'recipe-file': {
+      // One file through saved steps, with no session kept: a folder or a video is many of these.
+      const out = await applyToFile(String(r.ffmpeg), (r.steps as Step[]) ?? [], String(r.input), String(r.output), r.options as ExportOpts)
+      return { result: out }
     }
     case 'close':
       sessions.delete(String(r.sid))
