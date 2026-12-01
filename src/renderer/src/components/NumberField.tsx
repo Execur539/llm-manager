@@ -22,6 +22,7 @@ export default function NumberField({
   max,
   onCommit,
   hint,
+  label,
   disabled,
   testId
 }: {
@@ -30,6 +31,8 @@ export default function NumberField({
   max: number
   onCommit: (n: number) => void
   hint?: string
+  /** The field's accessible name, for a screen reader; the visible label sits outside this component. */
+  label?: string
   disabled?: boolean
   testId?: string
 }): JSX.Element {
@@ -49,6 +52,7 @@ export default function NumberField({
     <>
       <input
         type="number"
+        aria-label={label}
         min={min}
         max={max}
         value={text}

@@ -157,6 +157,7 @@ export default function ServerView(): JSX.Element {
             </div>
             <div className="setting-control">
               <NumberField
+                label="Port"
                 value={port}
                 min={1}
                 max={65535}
