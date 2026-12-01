@@ -28,7 +28,13 @@ const check = (name, cond, extra = '') => {
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-quick-'))
 await build({
-  entryPoints: { qc: path.join(ROOT, 'src/main/chat/quick-compact.ts'), recall: path.join(ROOT, 'src/main/chat/recall.ts') },
+  entryPoints: {
+    qc: path.join(ROOT, 'src/main/chat/quick-compact.ts'),
+    recall: path.join(ROOT, 'src/main/chat/recall.ts'),
+    est: path.join(ROOT, 'src/main/chat/token-estimate.ts'),
+    count: path.join(ROOT, 'src/main/runtime/request-count.ts'),
+    state: path.join(ROOT, 'src/main/agent/prompt-state.ts')
+  },
   outdir: work,
   bundle: true,
   platform: 'node',
@@ -38,6 +44,9 @@ await build({
 })
 const qc = await import(pathToFileURL(path.join(work, 'qc.js')).href)
 const rc = await import(pathToFileURL(path.join(work, 'recall.js')).href)
+const est = await import(pathToFileURL(path.join(work, 'est.js')).href)
+const cnt = await import(pathToFileURL(path.join(work, 'count.js')).href)
+const ps = await import(pathToFileURL(path.join(work, 'state.js')).href)
 
 try {
   // Twelve turns: a question; reads, an edit, a question to the user, a failing command, a remark; an answer.
@@ -70,7 +79,7 @@ try {
       createdAt: t++
     })
   }
-  const total = (list) => list.reduce((n, m) => n + qc.costOf(m), 0)
+  const total = (list) => list.reduce((n, m) => n + qc.costOf(m, undefined, { preserveReasoning: true }), 0)
   const at = (level, upto = 'a10') => qc.quickView(messages, { v: 2, segments: [{ upto, level }] })
   const text = (list) => list.map((m) => m.content).join('\n')
 
@@ -120,24 +129,110 @@ try {
 
   console.log('planning')
   const before = total(messages)
-  const plan = qc.planQuick(messages, before * 4, 500)
+  const plan = qc.planQuick(messages, before * 4, 500, { preserveReasoning: true })
   check('every strength is offered with the size it would leave', plan.ok && plan.options.length === 5 && plan.options.every((o, i) => i === 0 || o.afterTokens <= plan.options[i - 1].afterTokens), JSON.stringify(plan.options?.map((o) => o.afterTokens)))
   check('the gentlest that reaches the target is suggested', plan.options.find((o) => o.level === plan.recommended).afterTokens <= plan.targetTokens && (plan.recommended === 1 || plan.options[plan.recommended - 2].afterTokens > plan.targetTokens), String(plan.recommended))
   const hard = plan.options[4].spec.segments
   check('at the hardest, the newer half is done one strength gentler', hard.length === 2 && hard[0].level === 5 && hard[1].level === 4 && /^a\d+$/.test(hard[0].upto), JSON.stringify(hard))
   check('the most recent messages are kept', qc.quickView(messages, plan.options[4].spec).messages.at(-1).id === 'a12')
   const oneTurn = [messages[0], ...Array.from({ length: 60 }, (_, i) => tool(`big${i}`, 'read_file', { path: `f${i}.ts` }, file(99, i)))]
-  const single = qc.planQuick(oneTurn, total(oneTurn) * 2, 500)
+  const single = qc.planQuick(oneTurn, total(oneTurn) * 2, 500, { preserveReasoning: true })
   check('one long turn can be compacted', single.ok && single.messages > 30 && single.options[2].afterTokens < single.beforeTokens / 2, single.message)
   const tiny = qc.planQuick(messages.slice(0, 2), 100000, 500)
   check('with only the most recent messages there is nothing to compact, and it says so', !tiny.ok && /most recent messages/.test(tiny.message), tiny.message)
   const chatter = Array.from({ length: 24 }, (_, i) => ({ id: `s${i}`, role: i % 2 ? 'assistant' : 'user', content: 'plain words with no full stop '.repeat(8), createdAt: i }))
   const cramped = qc.planQuick(chatter, 12000, 11000)
   check('when little can be freed it says why', !cramped.ok && cramped.message.length > 20, cramped.message)
-  const again = qc.planQuick(messages, before * 4, 500, { previous: { v: 2, segments: [{ upto: 'a4', level: 5 }] } })
+  const again = qc.planQuick(messages, before * 4, 500, { preserveReasoning: true, previous: { v: 2, segments: [{ upto: 'a4', level: 5 }] } })
   check('a second compact keeps the first as it was and offers every strength for the rest', again.ok && again.options[0].spec.segments[0].level === 5 && again.options[0].spec.segments[1].level === 1, JSON.stringify(again.options?.[0]?.spec))
-  const done = qc.planQuick(messages, before * 4, 500, { previous: plan.options[2].spec })
+  const done = qc.planQuick(messages, before * 4, 500, { preserveReasoning: true, previous: plan.options[2].spec })
   check('with nothing new since the last, it says so', !done.ok && /Nothing new/.test(done.message), done.message)
+
+  console.log('counting')
+  const withThinking = messages.find((m) => m.id === 'a3')
+  check('thinking is only charged for when it is resent', qc.costOf(withThinking) < qc.costOf(withThinking, undefined, { preserveReasoning: true }) && qc.costOf({ ...withThinking, reasoning: undefined }) === qc.costOf(withThinking))
+  const pic = { id: 'p1', role: 'user', content: 'look at this', attachments: [{ kind: 'image', name: 'a.png' }], createdAt: 1 }
+  check('a picture that is not sent is not charged for', qc.costOf(pic, undefined, { media: false }) + 1100 < qc.costOf(pic) && qc.costOf(pic) - qc.costOf({ ...pic, attachments: [] }) === 1200)
+  const withPicture = messages.map((m) => (m.id === 'u1' ? { ...m, attachments: [{ kind: 'image', name: 'a.png' }] } : m))
+  const planWith = qc.planQuick(withPicture, before * 4, 500, { preserveReasoning: true })
+  check('strength 3 does not charge for pictures it no longer sends, the gentler ones do', planWith.options[2].afterTokens - plan.options[2].afterTokens < 100 && planWith.options[0].afterTokens - plan.options[0].afterTokens >= 1200, `${planWith.options[2].afterTokens} vs ${plan.options[2].afterTokens}`)
+  check('a model that cannot see is charged for none', planWith.beforeTokens - qc.planQuick(withPicture, before * 4, 500, { preserveReasoning: true, vision: false }).beforeTokens >= 1200)
+  check('an estimate says that it is one', plan.basis === 'estimated')
+
+  // The server's numbers decide what is offered and suggested, not the guesses beside them.
+  const draft = qc.draftQuick(messages, before * 4, 500, { preserveReasoning: true })
+  const counts = (b, a, basis = 'counted') => ({ before: b, after: Object.fromEntries(a.map((n, i) => [i + 1, n])), basis })
+  const target = Math.floor(before * 4 * 0.1)
+  const counted = qc.finishQuick(draft, counts(target * 5, [target * 5 - 50, target * 4, target * 3, target * 2, target * 0.9]))
+  check('every size shown is the one counted', counted.beforeTokens === target * 5 && counted.options.map((o) => o.afterTokens).join() === [target * 4, target * 3, target * 2, target * 0.9].join(), JSON.stringify(counted.options.map((o) => [o.level, o.afterTokens])))
+  check('a strength that frees nothing by the count is not offered', counted.options.every((o) => o.level !== 1))
+  check('the suggestion is the gentlest whose counted size reaches the target', counted.recommended === 5, String(counted.recommended))
+  const guessedHigh = qc.finishQuick(draft, counts(target * 5, [target * 4, target * 3, target * 1.2, target * 1.1, target * 1.05]))
+  check('and when the count says none does, the hardest is suggested, not a level the guess liked', guessedHigh.recommended === 5 && guessedHigh.options.at(-1).afterTokens > target)
+  check('the counted basis is carried to the plan', counted.basis === 'counted' && qc.finishQuick(draft, counts(1000, [1, 1, 1, 1, 1], 'pictures')).basis === 'pictures')
+  const flat = qc.finishQuick(draft, counts(target * 5, [target * 5 - 20, target * 5 - 40, target * 5 - 60, target * 5 - 80, target * 5 - 100]))
+  check('when the counts show little is freed it says why, from the counts', !flat.ok && /free very little/.test(flat.message), flat.message)
+  check('the floor is what is left when every message that can be shortened is gone', counted.floorTokens === Math.round(counted.beforeTokens - draft.shortenable))
+  const scaled = qc.draftQuick(messages, before * 4, 500, { preserveReasoning: true, scale: 3 })
+  check('what a guess runs short by moves where the most recent messages begin', scaled.plan.messages > draft.plan.messages, `${scaled.plan.messages} vs ${draft.plan.messages}`)
+
+  // The count itself, against a server that only keeps what it is sent.
+  const http = await import('node:http')
+  const seen = []
+  const stub = http.createServer((req, res) => {
+    let raw = ''
+    req.on('data', (c) => (raw += c))
+    req.on('end', () => {
+      const body = JSON.parse(raw || '{}')
+      seen.push({ url: req.url, body })
+      res.setHeader('Content-Type', 'application/json')
+      if (req.url === '/apply-template') return res.end(JSON.stringify(body.messages.some((m) => m.content === 'boom') ? { error: { message: 'no' } } : { prompt: JSON.stringify(body.messages) }))
+      if (req.url === '/tokenize') return res.end(JSON.stringify({ tokens: Array.from({ length: Math.ceil(body.content.length / 4) }, (_, i) => i) }))
+      res.statusCode = 404
+      res.end('{}')
+    })
+  })
+  await new Promise((r) => stub.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${stub.address().port}`
+  try {
+    const request = {
+      messages: [
+        { role: 'system', content: 'sys' },
+        { role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAABBBBCCCC' } }, { type: 'text', text: 'what is this' }] }
+      ],
+      tools: [{ name: 't', description: 'd', tier: 'read', sensitive: true, parameters: { type: 'object' } }],
+      reasoningEffort: 'high',
+      chatTemplateKwargs: { enable_thinking: true }
+    }
+    const got = await cnt.countRequest(base, request)
+    const sent = seen.find((x) => x.url === '/apply-template').body
+    check('a request is rendered, then the rendering counted', got.tokens > 0 && seen.map((x) => x.url).join() === '/apply-template,/tokenize' && seen[1].body.add_special === true && seen[1].body.parse_special === true)
+    check('the tools go as the turn sends them, without the app\'s own fields', JSON.stringify(sent.tools) === JSON.stringify([{ type: 'function', function: { name: 't', description: 'd', parameters: { type: 'object' } } }]))
+    check('the effort and template settings go with it', sent.reasoning_effort === 'high' && sent.chat_template_kwargs.enable_thinking === true)
+    check('a picture is never sent to be counted, and is said to be there', !JSON.stringify(sent).includes('AAAABBBB') && got.media === 1 && cnt.totalOf(got) === got.tokens + 1200)
+    let failed = false
+    await cnt.countRequest(base, { messages: [{ role: 'user', content: 'boom' }] }).catch(() => (failed = true))
+    check('a server that refuses is an error to fall back from, not a number', failed)
+  } finally {
+    stub.close()
+  }
+
+  console.log('estimates')
+  const prose = 'The quick brown fox jumps over the lazy dog and keeps running. '.repeat(20)
+  check('English prose costs about a token in four and a bit characters', Math.abs(est.estimateText(prose) - prose.length / 4.3) / (prose.length / 4.3) < 0.2, `${est.estimateText(prose)} for ${prose.length}`)
+  const numbered = Array.from({ length: 60 }, (_, i) => `${String(100 + i).padStart(5)}\t  const value${i} = compute(${i * 7}, "key${i}");`).join('\n')
+  check('numbered source costs far more per character than prose', numbered.length / est.estimateText(numbered) < 3.4 && numbered.length / est.estimateText(numbered) > 2.2, `${(numbered.length / est.estimateText(numbered)).toFixed(2)} chars a token`)
+  check('Chinese costs more than a token in four characters', est.estimateText('这个函数计算对话的上下文大小。'.repeat(10)) > 140 * 0.4)
+  const framed = [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello', tool_calls: [{ id: 'c', type: 'function', function: { name: 'read', arguments: '{"path":"a"}' } }] }, { role: 'tool', content: 'ok' }]
+  check('a request is charged for the template around each message and call', est.estimateRequest(framed) > 6 + 12 + 12 + 19 + 5 && est.estimateRequest(framed, [{ name: 'a', description: 'b', parameters: {} }]) > est.estimateRequest(framed))
+  check('pictures in a request are charged at the flat figure', est.estimateRequest([{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'x' } }, { type: 'text', text: 'hi' }] }]) >= 1200)
+
+  console.log('the prompt state after a compact')
+  const state = { system: 's', tools: [{ name: 'read_file' }], announced: [{ messageId: 'u1', facts: {} }, { messageId: 'u11', facts: {} }] }
+  const after = ps.afterQuick(state, new Set(['u1']), [{ name: 'recall_search' }, { name: 'recall_read' }])
+  check('the recall tools are added once, after the others', after.tools.map((t) => t.name).join() === 'read_file,recall_search,recall_read' && ps.afterQuick(after, new Set(), [{ name: 'recall_search' }]).tools.length === 3)
+  check('what a message told the model is forgotten only when that message is no longer sent', after.announced.map((a) => a.messageId).join() === 'u11' && after.system === 's')
+  check('a gentle strength tells the model nothing again', ps.afterQuick(state, new Set(), []).announced.length === 2)
 
   console.log('recall: finding')
   const opts = { visibleFrom: messages.findIndex((m) => m.id === 'a10') + 1 }
