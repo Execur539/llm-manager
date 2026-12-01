@@ -429,8 +429,8 @@ async function startApp(): Promise<void> {
   }
 
   ensureDirs()
-  // Wait for a lock another connection holds rather than failing the write at once; the database is shared with nothing else, so this only covers a copy still shutting down.
-  getDb().exec('PRAGMA busy_timeout = 5000')
+  // Opens the database (and runs any migration) here, before anything needs it; the busy timeout is set where it is opened.
+  getDb()
 
   // Old staged uploads are cleared in the background; nothing waits on it. After ensureDirs so
   // the directory exists, and unawaited so a slow disk never delays the window.

@@ -427,6 +427,9 @@ export function getDb(): DatabaseSync {
   if (db) return db
   fs.mkdirSync(APPDATA_DIR, { recursive: true })
   db = new DatabaseSync(DB_FILE)
+  // Wait for a lock another connection holds rather than failing at once. Set before anything else
+  // so the journal-mode switch itself waits too; the only other holder is a copy still shutting down.
+  db.exec('PRAGMA busy_timeout = 5000;')
   db.exec('PRAGMA journal_mode = WAL;')
   db.exec('PRAGMA foreign_keys = ON;')
   db.exec('CREATE TABLE IF NOT EXISTS _migrations (id INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);')

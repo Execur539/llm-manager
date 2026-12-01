@@ -116,6 +116,8 @@ try {
   dbModule = db
   const idx = db.all("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='requests'").map((r) => r.name)
   check('requests are indexed by model after migrating', idx.includes('idx_requests_model'), idx.join(','))
+  const busy = db.getDb().prepare('PRAGMA busy_timeout').get()
+  check('the database waits for a lock instead of failing at once', Object.values(busy)[0] === 5000, JSON.stringify(busy))
 
   // The grouped count in the stats view must agree with a count per model.
   db.run("INSERT INTO requests (ts, endpoint, model_id) VALUES (1, '/v1/chat', 'a'), (2, '/v1/chat', 'a'), (3, '/v1/chat', 'b')")
