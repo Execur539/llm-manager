@@ -248,14 +248,34 @@ function mediaProblem(media: MediaItem[] | null, prefix: string): string | null 
   return null
 }
 
+/**
+ * The longest a request to the local model server may take before it is given up on.
+ *
+ * Filling the cache with a long conversation or writing a multi-gigabyte save can honestly take
+ * many minutes on a slow machine, so the bound is generous; it only exists so a server that has
+ * stopped answering ends the request with a message instead of hanging the caller for good.
+ */
+const POST_TIMEOUT_MS = 30 * 60_000
+
 async function post(base: string, url: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const res = await fetch(base + url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal
-  })
-  const text = await res.text()
+  const timeout = AbortSignal.timeout(POST_TIMEOUT_MS)
+  let text: string
+  let res: Response
+  try {
+    res = await fetch(base + url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    })
+    text = await res.text()
+  } catch (err) {
+    // A caller that cancelled keeps its own abort error; only the bound gets a message of its own.
+    if (timeout.aborted && !signal?.aborted) {
+      throw new Error(`The model server did not answer ${url.split('?')[0]} within ${POST_TIMEOUT_MS / 60_000} minutes`)
+    }
+    throw err
+  }
   let json: Record<string, unknown>
   try {
     json = JSON.parse(text) as Record<string, unknown>

@@ -1249,7 +1249,9 @@ export class LlamaRuntime extends EventEmitter {
           try {
             json = JSON.parse(payload)
           } catch {
-            continue // partial frame; the next chunk completes it
+            // Lines are split on newlines before they get here, so this is a malformed line, not a
+            // frame still arriving; it carries nothing to use and is skipped.
+            continue
           }
 
           if (json.error) {
