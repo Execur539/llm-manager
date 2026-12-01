@@ -474,6 +474,170 @@ console.log('worker (requests and answers)')
   }
 }
 
+console.log('recipes (folders, video, saved recipes)')
+{
+  const ffmpeg = path.join(ROOT, 'vendor', 'ffmpeg', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg')
+  const ffprobe = ffmpeg.replace(/ffmpeg(\.exe)?$/, 'ffprobe$1')
+  if (!fs.existsSync(ffmpeg)) console.log('  SKIP  no bundled ffmpeg')
+  else {
+    const { spawnSync } = await import('node:child_process')
+    process.env.LLMM_APPDATA_DIR = path.join(work, 'appdata')
+    process.env.LLMM_VENDOR_DIR = path.join(ROOT, 'vendor')
+    fs.mkdirSync(process.env.LLMM_APPDATA_DIR, { recursive: true })
+    // A stand-in that offers every name the main process imports and does nothing with any of them.
+    const stub = path.join(work, 'electron-stub.mjs')
+    fs.writeFileSync(
+      stub,
+      `const inert = new Proxy(function () {}, { get: () => inert, apply: () => inert })
+export const app = { isPackaged: false, getPath: () => ${JSON.stringify(work)}, getAppPath: () => ${JSON.stringify(ROOT)}, getVersion: () => '0.0.0', quit() {}, exit() {}, on() {} }
+export const safeStorage = { isEncryptionAvailable: () => false }
+export const nativeImage = inert
+export const dialog = inert
+export const shell = inert
+export const BrowserWindow = { getAllWindows: () => [] }
+export const clipboard = inert
+export const screen = inert
+export const Notification = class {}
+export default { app, safeStorage }
+`
+    )
+    const entry = path.join(work, 'recipe-entry.ts')
+    const posix = (f) => path.join(ROOT, f).replace(/\\/g, '/')
+    fs.writeFileSync(
+      entry,
+      `export * from ${JSON.stringify(posix('src/main/image/recipe.ts'))}\n` +
+        `export { applyToFile } from ${JSON.stringify(posix('src/main/image/recipe-file.ts'))}\n` +
+        `export * from ${JSON.stringify(posix('src/main/image/service.ts'))}\n` +
+        `export { run, get, all, closeDb } from ${JSON.stringify(posix('src/main/storage/db.ts'))}\n`
+    )
+    await build({
+      entryPoints: { recipe: entry },
+      outdir: path.join(work, 'recipe-built'),
+      bundle: true,
+      platform: 'node',
+      format: 'esm',
+      external: ['node:sqlite'],
+      logLevel: 'error',
+      banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+      alias: { '@shared': path.join(ROOT, 'src/shared'), electron: stub }
+    })
+    const R = await import(pathToFileURL(path.join(work, 'recipe-built', 'recipe.js')).href)
+
+    // ---- names and listing
+    const taken = new Set()
+    check('an output name takes the new extension', R.outputName('/x/a.jpg', 'png', taken) === 'a.png')
+    check('two inputs landing on one name are told apart', R.outputName('/y/a.tif', 'png', taken) === 'a-2.png' && R.outputName('/z/A.png', 'png', taken) === 'A-3.png')
+    const dir = path.join(work, 'folder')
+    fs.mkdirSync(dir)
+    const steps = [{ op: 'exposure', args: { stops: 1 } }]
+    for (const n of ['img10.png', 'img2.png', 'img1.png']) await IO.encode(ffmpeg, scene(32, 24), path.join(dir, n), { format: 'png', bits: 8 })
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'not an image')
+    fs.mkdirSync(path.join(dir, 'sub'))
+    check('listing keeps images only, in natural order', R.listImages(dir).map((f) => path.basename(f)).join() === 'img1.png,img2.png,img10.png')
+    check('paths are told apart', R.kindOfPath(dir) === 'folder' && R.kindOfPath(path.join(dir, 'img1.png')) === 'image' && R.kindOfPath(path.join(dir, 'notes.txt')) === 'other' && R.kindOfPath(path.join(dir, 'nope.png')) === 'missing' && R.kindOfPath(path.join(ROOT, 'package.json')) === 'other')
+
+    // ---- a folder through a recipe
+    const applyOne = (input, output, options = { format: 'png', bits: 16 }) => R.applyToFile(ffmpeg, steps, input, output, options)
+    fs.writeFileSync(path.join(dir, 'broken.png'), 'this is not a picture')
+    const outDir = path.join(work, 'folder-out')
+    const files = R.listImages(dir)
+    const res = await R.runFolder(files, outDir, 'png', (i, o) => applyOne(i, o))
+    check('a folder run writes every readable image', res.written.length === 3 && res.written.every((f) => fs.existsSync(f)), JSON.stringify(res).slice(0, 200))
+    check('an unreadable image is skipped and named, the rest carry on', res.failed.length === 1 && /broken\.png/.test(res.failed[0].file) && res.failed[0].error.length > 0)
+    const before = (await IO.decode(ffmpeg, path.join(dir, 'img1.png'))).img
+    const after = (await IO.decode(ffmpeg, path.join(outDir, 'img1.png'))).img
+    check('the recipe really edited the pixels (+1 stop is brighter)', mean(after, 0) > mean(before, 0) + 0.05, `${mean(before, 0)} -> ${mean(after, 0)}`)
+    check('originals are untouched', fs.readdirSync(dir).length === 6)
+    const ctl = new AbortController()
+    ctl.abort()
+    const stopped = await R.runFolder(files, path.join(work, 'folder-stop'), 'png', (i, o) => applyOne(i, o), ctl.signal)
+    check('stopping a folder run writes nothing more', stopped.stopped === true && stopped.written.length === 0)
+    let badStep = ''
+    try {
+      await R.applyToFile(ffmpeg, [{ op: 'no_such_op', args: {} }], path.join(dir, 'img1.png'), path.join(work, 'never.png'), { format: 'png' })
+    } catch (e) {
+      badStep = e.message
+    }
+    check('a recipe step that fails writes no half-edited file', /no_such_op/.test(badStep) && !fs.existsSync(path.join(work, 'never.png')), badStep)
+
+    // ---- a video, frame by frame, sound kept
+    const clip = path.join(work, 'clip.mp4')
+    const made = spawnSync(
+      ffmpeg,
+      ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=64x48:rate=5', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1', '-t', '1', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', clip],
+      { windowsHide: true }
+    )
+    check('a test clip was made', made.status === 0 && fs.existsSync(clip), String(made.stderr))
+    const streams = (f) => JSON.parse(spawnSync(ffprobe, ['-v', 'error', '-count_frames', '-show_entries', 'stream=codec_type,width,height,nb_read_frames', '-of', 'json', f], { windowsHide: true }).stdout.toString()).streams
+    const outClip = path.join(work, 'clip-out.mp4')
+    // Odd frames after the recipe's crop would break H.264; the join pads them.
+    const cropSteps = [{ op: 'crop', args: { region: [0, 0, 63, 47] } }, { op: 'invert', args: {} }]
+    const vr = await R.runVideo(ffmpeg, clip, outClip, (i, o) => R.applyToFile(ffmpeg, cropSteps, i, o, { format: 'jpeg', quality: 98 }))
+    const so = fs.existsSync(outClip) ? streams(outClip) : []
+    const v = so.find((s) => s.codec_type === 'video')
+    check('a video comes out with every frame', vr.frames === 5 && Number(v?.nb_read_frames) === 5, JSON.stringify({ vr, v }))
+    check('the video keeps its sound', so.some((s) => s.codec_type === 'audio'))
+    check('an odd size is padded to an even one', v && v.width % 2 === 0 && v.height % 2 === 0, JSON.stringify(v))
+    let notVideoOut = ''
+    try {
+      await R.runVideo(ffmpeg, clip, path.join(work, 'x.avi'), async () => ({ w: 1, h: 1 }))
+    } catch (e) {
+      notVideoOut = e.message
+    }
+    check('an unsupported video output is refused up front', /\.mp4, \.mov or \.mkv/.test(notVideoOut))
+    const long = path.join(work, 'long.mp4')
+    spawnSync(ffmpeg, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=black:size=16x16:rate=30', '-t', '120', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', long], { windowsHide: true })
+    let tooLong = ''
+    let applied = 0
+    try {
+      await R.runVideo(ffmpeg, long, path.join(work, 'long-out.mp4'), async () => { applied++; return { w: 1, h: 1 } })
+    } catch (e) {
+      tooLong = e.message
+    }
+    check('a video that is too long is refused before any frame is cut', /frames long/.test(tooLong) && applied === 0, tooLong)
+    const scratch = () => fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('llmm-recipe-')).length
+    const left = scratch()
+    await R.runVideo(ffmpeg, clip, path.join(work, 'fail-out.mp4'), async () => { throw new Error('boom') }).catch(() => undefined)
+    check('the scratch frames are removed even when a frame fails', scratch() === left)
+
+    // ---- saved recipes and the Settings list (the database side)
+    const now = Date.now()
+    const chat = (id, protection) => R.run('INSERT INTO chats (id, title, kind, created_at, updated_at, protection) VALUES (?, ?, ?, ?, ?, ?)', id, `Chat ${id}`, 'agent', now, now, protection)
+    chat('open-chat', null)
+    chat('sealed-chat', JSON.stringify({ v: 1, os: 'x' }))
+    const addSession = (chatId, name, p, st) => R.run('INSERT INTO image_sessions (id, chat_id, name, path, source, steps, created_at, updated_at) VALUES (?, ?, ?, ?, NULL, ?, ?, ?)', `${chatId}:${name}`, chatId, name, p, JSON.stringify(st), now, now)
+    addSession('open-chat', 'holiday', 'C:/pics/holiday.png', [{ op: 'exposure', args: { stops: 0.5 } }, { op: 'saturation', args: { amount: 0.2 } }])
+    addSession('open-chat', 'blank', 'C:/pics/blank.png', [])
+    addSession('sealed-chat', 'private', 'C:/secret/place.png', [{ op: 'invert', args: {} }])
+
+    const saved = R.saveRecipe('open-chat', 'holiday', '  Warm look ', 'for holiday shots')
+    check('a recipe saves a session\'s steps under a name', saved.name === 'Warm look' && saved.steps === 2 && saved.replaced === false)
+    check('the same name replaces it, whatever the case', R.saveRecipe('open-chat', 'holiday', 'warm LOOK').replaced === true && R.listRecipes().length === 1)
+    check('a recipe is found by name, case aside, with its steps', R.recipeByName('WARM look')?.steps.length === 2 && R.recipeByName('nothing') === null)
+    const throwsWith = (fn) => { try { fn(); return '' } catch (e) { return e.message } }
+    check('a session with no steps saves nothing', /no steps/.test(throwsWith(() => R.saveRecipe('open-chat', 'blank', 'empty'))))
+    check('an unnamed recipe is refused', /needs a name/.test(throwsWith(() => R.saveRecipe('open-chat', 'holiday', '  '))))
+    check('a protected conversation\'s steps are not copied into a recipe', /protected/.test(throwsWith(() => R.saveRecipe('sealed-chat', 'private', 'leak'))) && R.listRecipes().length === 1)
+    const rid = R.listRecipes()[0].id
+    R.saveRecipe('open-chat', 'holiday', 'Other')
+    check('renaming to a taken name is refused', /already a recipe/.test(throwsWith(() => R.renameRecipe(rid, 'other'))))
+    check('a recipe can be renamed', R.renameRecipe(rid, 'Cool look') === 'Cool look' && R.recipeByName('cool look') !== null)
+    R.deleteRecipe(rid)
+    check('a recipe can be deleted', R.recipeByName('cool look') === null && R.listRecipes().length === 1)
+
+    const list = R.allSessions()
+    const open = list.find((s) => s.name === 'holiday')
+    const sealed = list.find((s) => s.name === 'private')
+    check('the Settings list shows every session', list.length === 3 && open.steps === 2 && open.chat === 'Chat open-chat' && open.path === 'C:/pics/holiday.png')
+    check('a protected conversation\'s session shows only its name', sealed.protected && sealed.steps === null && sealed.chat === null && sealed.path === '')
+    check('a session can be renamed', (await R.renameSession('open-chat', 'holiday', 'beach')) === 'beach' && R.sessionsOf('open-chat').some((s) => s.name === 'beach' && s.steps === 2) && R.resolveName('open-chat', 'holiday') === null)
+    check('renaming onto an existing name is refused', /already an image session/.test(await R.renameSession('open-chat', 'beach', 'blank').catch((e) => e.message)))
+    await R.closeImage('open-chat', 'blank')
+    check('a session can be deleted', !R.allSessions().some((s) => s.name === 'blank'))
+    R.closeDb()
+  }
+}
+
 fs.rmSync(work, { recursive: true, force: true })
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

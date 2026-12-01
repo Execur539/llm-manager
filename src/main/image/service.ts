@@ -12,11 +12,13 @@ import path from 'node:path'
 import { Worker } from 'node:worker_threads'
 import { nativeImage } from 'electron'
 import { all, get, run } from '../storage/db'
-import { chatBox } from '../protect/keys'
+import { randomUUID } from 'node:crypto'
+import { chatBox, statusOf } from '../protect/keys'
 import { runtimeBinary } from '../runtime/binaries'
 import { log } from '../log'
 import type { Step, Source } from './engine'
 import type { ExportOpts } from './io'
+import { runFolder, runVideo, type ApplyOne, type BatchResult } from './recipe'
 import type { Preview, PreviewOpts } from './preview'
 
 let worker: Worker | null = null
@@ -242,6 +244,147 @@ export async function closeImage(chatId: string, name: string): Promise<void> {
   await call('close', { sid: sid(chatId, name) }).catch(() => undefined)
   run('DELETE FROM image_sessions WHERE id = ?', rowId(chatId, name))
   if (lastUsed.get(chatId) === name) lastUsed.delete(chatId)
+}
+
+// ------------------------------------------------------------------ renaming and listing (Settings)
+
+export interface StoredSession {
+  chatId: string
+  name: string
+  /** Empty for a protected conversation: what it opened is not shown outside it. */
+  path: string
+  /** Steps taken; null for a protected conversation, whose steps stay sealed. */
+  steps: number | null
+  /** The conversation's title, or null when it is protected. */
+  chat: string | null
+  protected: boolean
+  updatedAt: number
+}
+
+/** Every stored editing session in the app, newest first, for the Settings list. */
+export function allSessions(): StoredSession[] {
+  return all<Row & { title: string; updated_at: number }>(
+    'SELECT s.*, c.title AS title FROM image_sessions s JOIN chats c ON c.id = s.chat_id ORDER BY s.updated_at DESC'
+  ).map((r) => {
+    const sealed = statusOf({ kind: 'chat', id: r.chat_id }).protected
+    return {
+      chatId: r.chat_id,
+      name: r.name,
+      path: sealed ? '' : r.path,
+      steps: sealed ? null : loadSteps(r).length,
+      chat: sealed ? null : r.title,
+      protected: sealed,
+      updatedAt: r.updated_at
+    }
+  })
+}
+
+/** Rename a session. Its id is made from the name, so the open copy is dropped and reopens under the new one. */
+export async function renameSession(chatId: string, name: string, to: string): Promise<string> {
+  const next = to.trim()
+  if (!next) throw new Error('A session needs a name.')
+  if (next === name) return next
+  if (get('SELECT 1 AS x FROM image_sessions WHERE id = ?', rowId(chatId, next))) throw new Error(`There is already an image session called "${next}" in that conversation.`)
+  if (!get('SELECT 1 AS x FROM image_sessions WHERE id = ?', rowId(chatId, name))) throw new Error(`No image session called "${name}".`)
+  await call('close', { sid: sid(chatId, name) }).catch(() => undefined)
+  run('UPDATE image_sessions SET id = ?, name = ? WHERE id = ?', rowId(chatId, next), next, rowId(chatId, name))
+  if (lastUsed.get(chatId) === name) lastUsed.set(chatId, next)
+  return next
+}
+
+// ------------------------------------------------------------------ recipes
+
+export interface Recipe {
+  id: string
+  name: string
+  note: string | null
+  steps: number
+  createdAt: number
+}
+
+interface RecipeRow {
+  id: string
+  name: string
+  steps: string
+  note: string | null
+  created_at: number
+}
+
+const asRecipe = (r: RecipeRow): Recipe => ({ id: r.id, name: r.name, note: r.note, steps: recipeStepsOf(r).length, createdAt: r.created_at })
+
+function recipeStepsOf(r: RecipeRow): Step[] {
+  try {
+    const v = JSON.parse(r.steps)
+    return Array.isArray(v) ? (v as Step[]) : []
+  } catch {
+    return []
+  }
+}
+
+export function listRecipes(): Recipe[] {
+  return all<RecipeRow>('SELECT * FROM image_recipes ORDER BY created_at DESC').map(asRecipe)
+}
+
+/** A recipe's steps by name (case does not matter), or null when there is none. */
+export function recipeByName(wanted: string): { name: string; steps: Step[] } | null {
+  const w = wanted.trim().toLowerCase()
+  const row = all<RecipeRow>('SELECT * FROM image_recipes').find((r) => r.name.toLowerCase() === w)
+  return row ? { name: row.name, steps: recipeStepsOf(row) } : null
+}
+
+/**
+ * Save a session's steps under a name; the same name again replaces that recipe. Recipes are kept
+ * for the whole app and read by anyone who opens Settings, so a protected conversation's steps,
+ * which are sealed, are not copied into one.
+ */
+export function saveRecipe(chatId: string, session: string, name: string, note?: string): { name: string; steps: number; replaced: boolean } {
+  const label = name.trim().slice(0, 60)
+  if (!label) throw new Error('A recipe needs a name.')
+  if (statusOf({ kind: 'chat', id: chatId }).protected) {
+    throw new Error('This conversation is protected, and a recipe is kept outside it where its steps would no longer be sealed. Nothing was saved.')
+  }
+  const row = get<Row>('SELECT * FROM image_sessions WHERE id = ?', rowId(chatId, session))
+  if (!row) throw new Error(`no image session named "${session}"`)
+  const steps = loadSteps(row)
+  if (!steps.length) throw new Error('That session has no steps yet, so there is nothing to save.')
+  const existing = all<RecipeRow>('SELECT * FROM image_recipes').find((r) => r.name.toLowerCase() === label.toLowerCase())
+  if (existing) {
+    run('UPDATE image_recipes SET name = ?, steps = ?, note = ? WHERE id = ?', label, JSON.stringify(steps), note?.trim() || null, existing.id)
+  } else {
+    run('INSERT INTO image_recipes (id, name, steps, note, created_at) VALUES (?, ?, ?, ?, ?)', randomUUID(), label, JSON.stringify(steps), note?.trim() || null, Date.now())
+  }
+  return { name: label, steps: steps.length, replaced: !!existing }
+}
+
+export function renameRecipe(id: string, to: string): string {
+  const next = to.trim().slice(0, 60)
+  if (!next) throw new Error('A recipe needs a name.')
+  const clash = all<RecipeRow>('SELECT * FROM image_recipes').find((r) => r.id !== id && r.name.toLowerCase() === next.toLowerCase())
+  if (clash) throw new Error(`There is already a recipe called "${clash.name}".`)
+  run('UPDATE image_recipes SET name = ? WHERE id = ?', next, id)
+  return next
+}
+
+export function deleteRecipe(id: string): void {
+  run('DELETE FROM image_recipes WHERE id = ?', id)
+}
+
+// ------------------------------------------------------------------ recipes on files
+
+/** The per-image step, done in the worker so a long folder or video never blocks the app. */
+const recipeFile =
+  (steps: Step[], options: ExportOpts): ApplyOne =>
+  (input, output) =>
+    call<{ w: number; h: number }>('recipe-file', { ffmpeg: ffmpeg(), steps, input, output, options })
+
+export function applyRecipeToFolder(steps: Step[], files: string[], outDir: string, options: ExportOpts, signal?: AbortSignal): Promise<BatchResult> {
+  const ext = options.format === 'jpeg' ? 'jpg' : (options.format ?? 'png')
+  return runFolder(files, outDir, ext, recipeFile(steps, options), signal)
+}
+
+export function applyRecipeToVideo(steps: Step[], input: string, output: string, signal?: AbortSignal) {
+  // Frames are held as near-lossless JPEGs; see runVideo.
+  return runVideo(ffmpeg(), input, output, recipeFile(steps, { format: 'jpeg', quality: 98 }), signal)
 }
 
 // ------------------------------------------------------------------ pictures
