@@ -22,6 +22,13 @@ const KEEP_FILES = 5
 
 let stream: fs.WriteStream | null = null
 let currentFile: string | null = null
+/**
+ * Bytes in the open file, kept in memory so a log line never costs a stat.
+ *
+ * Seeded once from the file's size when the stream opens (the file may already hold earlier
+ * lines from this day's previous run) and advanced by every line written after that.
+ */
+let bytesInFile = 0
 
 function logFile(): string {
   return path.join(LOGS_DIR, `llmmanager-${new Date().toISOString().slice(0, 10)}.log`)
@@ -41,41 +48,57 @@ let rotationBlockedUntil = 0
  * pointing at a stream that had already been ended. Every later write then threw into the
  * catch-all in `log()`, and the app stopped logging entirely, silently, for the rest of the
  * session. The close is awaited through its callback instead, and nothing writes in between.
+ *
+ * A stream that fails — a full disk, a file removed or locked underneath it — is dropped the
+ * same way: an errored write stream is destroyed and takes every later write with it, so it must
+ * not be handed out again. The next line opens a fresh one.
  */
 function ensureStream(): fs.WriteStream | null {
   if (rotating) return null
   const target = logFile()
 
-  if (stream && currentFile === target && Date.now() >= rotationBlockedUntil) {
-    let size = 0
-    try {
-      size = fs.statSync(target).size
-    } catch {
-      size = 0
-    }
-    if (size > MAX_LOG_BYTES) {
-      const finished = stream
-      stream = null
-      currentFile = null
-      rotating = true
-      finished.end(() => {
-        try {
-          fs.renameSync(target, `${target}.${Date.now()}`)
-        } catch {
-          // Something else is holding the file. Keep appending to it and try again in a while,
-          // rather than attempting a rename per log line.
-          rotationBlockedUntil = Date.now() + 60_000
-        }
-        rotating = false
-        void pruneOldLogs()
-      })
-      return null
-    }
+  if (stream?.destroyed) {
+    stream = null
+    currentFile = null
+  }
+
+  if (stream && currentFile === target && bytesInFile > MAX_LOG_BYTES && Date.now() >= rotationBlockedUntil) {
+    const finished = stream
+    stream = null
+    currentFile = null
+    rotating = true
+    finished.end(() => {
+      try {
+        fs.renameSync(target, `${target}.${Date.now()}`)
+      } catch {
+        // Something else is holding the file. Keep appending to it and try again in a while,
+        // rather than attempting a rename per log line.
+        rotationBlockedUntil = Date.now() + 60_000
+      }
+      rotating = false
+      void pruneOldLogs()
+    })
+    return null
   }
 
   if (!stream || currentFile !== target) {
     fs.mkdirSync(LOGS_DIR, { recursive: true })
-    stream = fs.createWriteStream(target, { flags: 'a' })
+    try {
+      bytesInFile = fs.statSync(target).size
+    } catch {
+      bytesInFile = 0
+    }
+    const opened = fs.createWriteStream(target, { flags: 'a' })
+    opened.on('error', (err) => {
+      // Only the stream in use is dropped; a late error from one already replaced changes nothing.
+      if (stream === opened) {
+        stream = null
+        currentFile = null
+      }
+      process.stderr.write(`${new Date().toISOString()} ERROR [log] log file write failed: ${err.message}
+`)
+    })
+    stream = opened
     currentFile = target
     void pruneOldLogs()
   }
@@ -105,7 +128,11 @@ export function log(level: LogLevel, scope: string, message: string, extra?: unk
   try {
     // Null while a rotation is in flight — a handful of lines during the swap is the price of
     // never writing into a file that is about to be renamed out from under the handle.
-    ensureStream()?.write(line)
+    const out = ensureStream()
+    if (out) {
+      out.write(line)
+      bytesInFile += Buffer.byteLength(line)
+    }
   } catch {
     /* logging must never throw */
   }
@@ -137,6 +164,48 @@ function redact(text: string): string {
   let out = text
   for (const [re, replacement] of REDACTIONS) out = out.replace(re, replacement)
   return out
+}
+
+/**
+ * The last `maxChars` of the log, oldest line first, reaching back through earlier files.
+ *
+ * A day's file is renamed away when it grows past the limit, which leaves the file named for
+ * today holding only what came after — often a few lines, right after the failure someone is
+ * trying to report. The newest files by modification time are read until there is enough.
+ */
+export async function readLogTail(maxChars: number): Promise<string> {
+  let names: string[]
+  try {
+    names = (await fsp.readdir(LOGS_DIR)).filter((f) => f.startsWith('llmmanager-'))
+  } catch {
+    return ''
+  }
+  const files: { full: string; mtime: number }[] = []
+  for (const f of names) {
+    const full = path.join(LOGS_DIR, f)
+    try {
+      files.push({ full, mtime: (await fsp.stat(full)).mtimeMs })
+    } catch {
+      /* removed between the listing and the stat */
+    }
+  }
+  files.sort((a, b) => b.mtime - a.mtime)
+
+  let tail = ''
+  for (const f of files) {
+    if (tail.length >= maxChars) break
+    try {
+      tail = (await fsp.readFile(f.full, 'utf8')) + tail
+    } catch {
+      /* unreadable: skip it */
+    }
+  }
+  return tail.slice(-maxChars)
+}
+
+/** The stream lines are currently written to, for the test that breaks it on purpose. */
+export function currentLogStreamForTests(): fs.WriteStream | null {
+  return stream
 }
 
 /**
@@ -214,13 +283,8 @@ export async function buildDiagnostics(): Promise<{ path: string; text: string }
   sections.push('')
 
   sections.push('--- Log tail ---')
-  try {
-    const file = logFile()
-    const content = await fsp.readFile(file, 'utf8')
-    sections.push(redact(content.slice(-40000)))
-  } catch {
-    sections.push('(no log file yet)')
-  }
+  const tail = await readLogTail(40000)
+  sections.push(tail ? redact(tail) : '(no log file yet)')
 
   const text = sections.join('\n')
   const outPath = path.join(APPDATA_DIR, `diagnostics-${Date.now()}.txt`)
