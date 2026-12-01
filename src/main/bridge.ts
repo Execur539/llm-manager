@@ -2440,6 +2440,13 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     scratchpadChanged()
     return removed
   },
+  // ---- image editing: the sessions and recipes Settings lists
+  'image:sessions': () => images.allSessions(),
+  'image:session-rename': (chatId: string, name: string, to: string) => images.renameSession(chatId, name, to),
+  'image:session-delete': (chatId: string, name: string) => images.closeImage(chatId, name),
+  'image:recipes': () => images.listRecipes(),
+  'image:recipe-rename': (id: string, to: string) => images.renameRecipe(id, to),
+  'image:recipe-delete': (id: string) => images.deleteRecipe(id),
   'scratchpad:choose-folder': async () => {
     const result = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'] })
     return result.canceled ? null : (result.filePaths[0] ?? null)
