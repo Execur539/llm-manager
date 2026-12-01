@@ -66,7 +66,12 @@ class TunnelManager extends EventEmitter {
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
-        this.update({ error: 'Tunnel did not produce a URL within 60 seconds' })
+        // A tunnel that never produced an address is not left running (cloudflared goes on retrying
+        // quietly) and is not reported as running. Released first, so its exit, which this caused,
+        // does not overwrite the reason below with an exit code.
+        if (this.child === child) this.child = null
+        child.kill()
+        this.update({ running: false, url: null, error: 'Tunnel did not produce a URL within 60 seconds' })
         reject(new Error(this.state.error as string))
       }, 60000)
 
@@ -88,7 +93,7 @@ class TunnelManager extends EventEmitter {
           this.update({ running: false, error: found.error })
           reject(new Error(found.error))
           // cloudflared goes on retrying quietly; a tunnel that was never made is not left running.
-          this.child?.kill()
+          child.kill()
         }
       }
 
@@ -107,12 +112,17 @@ class TunnelManager extends EventEmitter {
       })
 
       child.on('exit', (code) => {
-        this.child = null
-        this.update({ running: false, url: null, error: code ? `cloudflared exited (${code})` : null })
+        // Only the tunnel this start made: a newer start() may own a different child by now, and
+        // this one's exit must not clear that one's state.
+        const message = code ? `cloudflared exited (${code})` : null
+        if (this.child === child) {
+          this.child = null
+          this.update({ running: false, url: null, error: message })
+        }
         if (!settled) {
           settled = true
           clearTimeout(timer)
-          reject(new Error(this.state.error ?? 'cloudflared exited before producing a URL'))
+          reject(new Error(message ?? 'cloudflared exited before producing a URL'))
         }
       })
     })

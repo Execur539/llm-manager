@@ -173,7 +173,10 @@ class CertificateManager extends EventEmitter {
     await fsp.mkdir(CERT_DIR, { recursive: true })
     try {
       return await fsp.readFile(ACCOUNT_KEY_FILE)
-    } catch {
+    } catch (err) {
+      // Only a key that is not there is made. One that exists but cannot be read (locked, no
+      // permission) must not be replaced: the account it belongs to would be orphaned for good.
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err
       const key = await acme.crypto.createPrivateKey()
       await writeFileAtomic(ACCOUNT_KEY_FILE, key)
       return key
