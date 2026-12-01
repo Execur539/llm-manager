@@ -14,6 +14,7 @@ import type { Tool, ToolContext } from './base'
 import { schema, str, int, bool, asBool } from './base'
 import { runtimeBinary } from '../../runtime/binaries'
 import { redactSecrets } from '../credential-refs'
+import { psLiteral } from './psquote'
 
 interface BackgroundJob {
   id: string
@@ -469,7 +470,8 @@ export const ELEVATED_MAX_CHARS = 9000
  * which the elevated side writes and this side reads, still lives in the scratch folder.
  */
 export function buildElevatedLauncher(command: string, outputPath: string): { launcher: string; encoded: string } {
-  const quote = (p: string): string => `'${p.replace(/'/g, "''")}'`
+  // Every character PowerShell reads as a single quote is doubled, not only the ASCII one.
+  const quote = psLiteral
   const body =
     `$ProgressPreference = 'SilentlyContinue'\r\n& {\r\n${command}\r\n} *>&1 | ` +
     `Out-File -FilePath ${quote(outputPath)} -Encoding utf8 -Width 4096\r\n`

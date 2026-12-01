@@ -218,6 +218,8 @@ try {
     const body = Buffer.from(encoded, 'base64').toString('utf16le')
     check('the encoded command carries the script text', body.includes(script))
     check('the output path is quoted for PowerShell', body.includes("'C:\\Temp\\it''s.log'"))
+    const typo = buildElevatedLauncher('x', 'C:\Temp\it’s.log')
+    check('a typographic quote in the output path is doubled too', Buffer.from(typo.encoded, 'base64').toString('utf16le').includes("'C:\Temp\it’’s.log'"))
     check('the launcher runs it with -EncodedCommand and never -File', launcher.includes('-EncodedCommand') && !/-File\b/.test(launcher))
     check('a script past the limit is refused before anything runs',
       /run_elevated takes at most/.test((await rejects(tool(execTools, 'run_elevated').run({ command: 'x'.repeat(ELEVATED_MAX_CHARS + 1) }, ctxFor()))) ?? ''))
