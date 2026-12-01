@@ -14,6 +14,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import { all, get, prepare, run, transaction } from '../storage/db'
+import { logger } from '../log'
 import {
   LockedError,
   chatBox,
@@ -271,11 +272,35 @@ export function titleState(id: string): { title: string; byUser: boolean; userTu
   return row ? { title: boxOfRow(row).open(row.title), byUser: !!row.title_by_user, userTurns: row.turns } : null
 }
 
+/*
+ * Who is told when messages are deleted, so what is held in memory for them can go too.
+ *
+ * A listener rather than a call into the sent-content cache: that cache reads from this module.
+ */
+const removalListeners: Array<(messageIds: string[]) => void> = []
+
+export function onMessagesRemoved(listener: (messageIds: string[]) => void): void {
+  removalListeners.push(listener)
+}
+
+function messagesRemoved(ids: string[]): void {
+  if (!ids.length) return
+  for (const listener of removalListeners) {
+    try {
+      listener(ids)
+    } catch (err) {
+      logger.warn('chat', 'a listener for removed messages failed', err)
+    }
+  }
+}
+
 export function deleteChat(id: string): void {
+  const messageIds = all<{ id: string }>('SELECT id FROM messages WHERE chat_id = ?', id).map((m) => m.id)
   // documents.chat_id has no foreign key, so the conversation's own documents (and, by cascade, their chunks and vectors) go by hand.
   run('DELETE FROM documents WHERE chat_id = ?', id)
   run('DELETE FROM chats WHERE id = ?', id)
   forgetOwner({ kind: 'chat', id })
+  messagesRemoved(messageIds)
 }
 
 export function searchChats(query: string): { chatId: string; title: string; snippet: string }[] {
@@ -450,6 +475,7 @@ export function truncateFrom(chatId: string, messageId: string): number {
   const args = [chatId, target.created_at, target.created_at, target.rowid] as const
   const doomed = all<{ id: string }>(`SELECT id FROM messages WHERE ${where}`, ...args)
   run(`DELETE FROM messages WHERE ${where}`, ...args)
+  messagesRemoved(doomed.map((m) => m.id))
   return doomed.length
 }
 
@@ -491,14 +517,7 @@ export function chatLocked(chatId: string): boolean {
   return isLocked({ kind: 'chat', id: chatId })
 }
 
-/**
- * Remember how much context this conversation was last measured to occupy.
- *
- * Written per turn rather than per update: the live figure changes several times a second while
- * a response streams, and persisting that would be a database write per frame to record a number
- * that is superseded immediately. What matters across a restart is where the conversation ended
- * up, not every step it took getting there.
- */
+/** Store the summary that stands in for the messages up to and including `uptoMessageId`. */
 export function setSummary(chatId: string, summary: string, uptoMessageId: string): void {
   run('UPDATE chats SET summary = ?, summary_upto = ? WHERE id = ?', chatBox(chatId).seal(summary), uptoMessageId, chatId)
 }
@@ -527,14 +546,16 @@ export function getContextUsed(chatId: string): number | null {
   return get<{ context_used: number | null }>('SELECT context_used FROM chats WHERE id = ?', chatId)?.context_used ?? null
 }
 
+/**
+ * Remember how much context this conversation was last measured to occupy.
+ *
+ * Written per turn rather than per update: the live figure changes several times a second while
+ * a response streams, and persisting that would be a database write per frame to record a number
+ * that is superseded immediately. What matters across a restart is where the conversation ended
+ * up, not every step it took getting there.
+ */
 export function setContextUsed(chatId: string, tokens: number): void {
   run('UPDATE chats SET context_used = ? WHERE id = ?', Math.max(0, Math.round(tokens)), chatId)
-}
-
-/** The most recent unfinished agent session, offered for resume on launch. */
-export function mostRecentAgentSession(): ChatSummary | null {
-  const rows = listChats('agent')
-  return rows.length ? rows[0] : null
 }
 
 /**
@@ -556,15 +577,15 @@ export function setChatCwd(chatId: string, cwd: string): void {
   run('UPDATE chats SET cwd = ?, updated_at = ? WHERE id = ?', cwd, Date.now(), chatId)
 }
 
-/**
- * Give a chat a title from its first user message, so the sidebar is readable without the
- * user having to name anything.
- */
 /** Record which model a conversation last ran on. */
 export function setChatModel(chatId: string, modelId: string | null): void {
   run('UPDATE chats SET model_id = ? WHERE id = ?', modelId, chatId)
 }
 
+/**
+ * Give a chat a title from its first user message, so the sidebar is readable without the
+ * user having to name anything.
+ */
 export function autoTitle(chatId: string): void {
   const row = get<ChatRow>('SELECT * FROM chats WHERE id = ?', chatId)
   if (!row) return
@@ -620,14 +641,6 @@ export function setAttachmentMeta(id: string, meta: AttachmentMeta): void {
   const defined = Object.fromEntries(Object.entries(meta ?? {}).filter(([, v]) => v !== undefined))
   const merged = { ...parseMeta(box.openOrNull(row?.meta ?? null)), ...defined }
   run('UPDATE attachments SET meta = ? WHERE id = ?', Object.keys(merged).length ? box.seal(JSON.stringify(merged)) : null, id)
-}
-
-export function attachmentsFor(messageId: string): { id: string; kind: string; path: string }[] {
-  const box = boxOfMessage(messageId)
-  return all<{ id: string; kind: string; path: string }>(
-    'SELECT id, kind, path FROM attachments WHERE message_id = ?',
-    messageId
-  ).map((r) => ({ ...r, path: box.open(r.path) }))
 }
 
 /** What was stored alongside an attachment when the message was sent. */
@@ -822,7 +835,6 @@ function fileBytes(file: string): number | undefined {
   }
 }
 
-/** Classify a dropped file so the UI and the model handler agree on what it is. */
 /** Extensions without the dot, so they can be handed straight to a dialog filter. */
 export const IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp']
 export const AUDIO_EXT = ['mp3', 'wav', 'flac', 'ogg', 'm4a']
@@ -842,6 +854,7 @@ export const TEXT_EXT = [
   'scss', 'xml', 'svg', 'gradle', 'dockerfile', 'makefile', 'pdf'
 ]
 
+/** Classify a dropped file so the UI and the model handler agree on what it is. */
 export function classifyAttachment(file: string): AttachmentInput['kind'] {
   const ext = path.extname(file).toLowerCase().replace(/^\./, '')
   if (IMAGE_EXT.includes(ext)) return 'image'

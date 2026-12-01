@@ -21,6 +21,7 @@ import { spawn } from 'node:child_process'
 import type { ContentPart } from '../runtime/llama'
 import type { ModelCapabilities } from '@shared/types'
 import { planVideo, chooseTimestamps, concatList, type VideoDetail } from './video-plan'
+import { fenced } from './fence'
 import { safeSlice } from './quick-compact'
 import { runtimeBinary } from '../runtime/binaries'
 import { TOOL_OUTPUT_DIR } from '../storage/paths'
@@ -946,7 +947,7 @@ export async function sampleVideo(
      * The stills branch writes one for every scene change it finds, which is usually more than
      * the budget can carry. Spread across the clip rather than taking the first few, because the
      * last minute of a video matters as much as the first — and the rest are deleted rather than
-     * left behind, since nothing prunes the scratch directory.
+     * left behind, since the folder is only swept for what is a week old.
      */
     keyframes = pickSpread(sampled.stills, maxStills)
     const keep = new Set(keyframes)
@@ -997,10 +998,6 @@ export async function sampleVideo(
 }
 
 /**
- * Turn a user message plus attachments into multimodal content parts, refusing clearly
- * (rather than silently dropping) anything the loaded model cannot accept.
- */
-/**
  * What a video may spend, and whether the server can take one.
  *
  * Passed in rather than read here: the context length belongs to the loaded plan and the server's
@@ -1034,6 +1031,10 @@ const DEFAULT_VIDEO: VideoContext = {
   serverTakesVideo: false
 }
 
+/**
+ * Turn a user message plus attachments into multimodal content parts, refusing clearly
+ * (rather than silently dropping) anything the loaded model cannot accept.
+ */
 export async function buildContent(
   text: string,
   attachments: string[],
@@ -1199,7 +1200,7 @@ export async function buildContent(
 
       parts.push({
         type: 'text',
-        text: `Attached file \`${name}\`:\n\n\`\`\`${lang}\n${body}\n\`\`\``
+        text: `Attached file \`${name}\`:\n\n${fenced(body, lang)}`
       })
 
       if (truncated) {

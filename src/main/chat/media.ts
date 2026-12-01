@@ -80,6 +80,8 @@ export function resolveMedia(id: string, variant: MediaVariant, rangeHeader?: st
     if (!stat.isFile()) return null
     size = stat.size
     if (isSealedSync(file)) {
+      // Decrypted whole on every request, ranges included. A cache of the plain bytes would have
+      // to be emptied on every lock to be safe, so the cost is taken here rather than that risk.
       bytes = readOpenSync(file)
       size = bytes.length
     }
@@ -151,8 +153,13 @@ export function mediaHeaders(hit: MediaHit): Record<string, string> {
     'Content-Type': hit.mime,
     'Content-Length': String(length),
     'Accept-Ranges': 'bytes',
-    // Local files that never change identity, addressed by an id that is minted per attachment.
-    'Cache-Control': 'private, max-age=3600'
+    /*
+     * Local files that never change identity, addressed by an id that is minted per attachment.
+     *
+     * Not when they were decrypted to be served: the renderer's HTTP cache would keep the plain
+     * bytes of a protected conversation for an hour, through a lock.
+     */
+    'Cache-Control': hit.bytes ? 'no-store' : 'private, max-age=3600'
   }
   if (hit.range) headers['Content-Range'] = `bytes ${hit.range.start}-${hit.range.end}/${hit.size}`
   return headers
@@ -183,7 +190,14 @@ export function handleMediaProtocol(request: Request): Response {
 
   const id = url.pathname.replace(/^\/+/, '')
   if (url.host === 'sent') {
-    const sent = resolveSentImage(decodeURIComponent(id), Number(url.searchParams.get('i') ?? '0'))
+    let messageId: string
+    try {
+      messageId = decodeURIComponent(id)
+    } catch {
+      // A stray "%" that is not an escape: a bad request, not a crash of the protocol handler.
+      return new Response(null, { status: 400 })
+    }
+    const sent = resolveSentImage(messageId, Number(url.searchParams.get('i') ?? '0'))
     if (!sent) return new Response(null, { status: 404 })
     return new Response(Readable.toWeb(mediaStream(sent)) as ReadableStream, { status: 200, headers: mediaHeaders(sent) })
   }

@@ -10,6 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { exportFilename, uniquePath } from '../storage/filenames'
 import { chatHeader, loadMessages } from './repo'
+import { fenced } from './fence'
 
 export function exportChat(chatId: string, format: 'md' | 'json'): string {
   const chat = chatHeader(chatId)
@@ -33,7 +34,7 @@ export function exportChat(chatId: string, format: 'md' | 'json'): string {
   for (const m of messages) {
     if (m.role === 'tool' && m.tool_calls) {
       const call = JSON.parse(m.tool_calls)[0] as { name: string; args: Record<string, unknown> }
-      lines.push(`### tool: ${call.name}`, '', '```json', JSON.stringify(call.args, null, 2), '```', '', '```', m.content, '```', '')
+      lines.push(`### tool: ${call.name}`, '', fenced(JSON.stringify(call.args, null, 2), 'json'), '', fenced(m.content), '')
     } else {
       lines.push(`### ${m.role}`, '')
       // Reasoning is stored alongside the answer; an export that drops it loses the part of a
@@ -45,16 +46,30 @@ export function exportChat(chatId: string, format: 'md' | 'json'): string {
   return lines.join('\n')
 }
 
+function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory()
+  } catch {
+    return false
+  }
+}
+
 export function writeExport(chatId: string, format: 'md' | 'json', dirOrFile: string): string {
   const content = exportChat(chatId, format)
 
-  // A save dialog hands back a full path; a directory picker hands back a folder.
+  /*
+   * A folder is something that exists as one; anything else is the file the user named.
+   *
+   * The extension used to decide, so a save dialog answer of "notes" or "chat.markdown" made a
+   * folder of that name and put a generated file inside it. Now a name with no extension gains
+   * `.md` or `.json`, and one with its own extension is kept as typed.
+   */
   let file: string
-  if (path.extname(dirOrFile).toLowerCase() === `.${format}`) {
-    file = dirOrFile
-  } else {
+  if (isDirectory(dirOrFile)) {
     const base = exportFilename(chatHeader(chatId)?.title ?? '', `chat-${chatId.slice(0, 8)}`)
     file = uniquePath(dirOrFile, base, format, (p) => fs.existsSync(p))
+  } else {
+    file = path.extname(dirOrFile) ? dirOrFile : `${dirOrFile}.${format}`
   }
 
   fs.mkdirSync(path.dirname(file), { recursive: true })
