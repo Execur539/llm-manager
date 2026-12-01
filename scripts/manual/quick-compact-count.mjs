@@ -4,9 +4,12 @@
  *
  *   node scripts/manual/quick-compact-count.mjs [--json out.json]
  *
- * Starts one llama-server, hidden, on the GPU named by LLMM_GPU (default 1, a PCI-bus index), with
- * a small model, and kills only the process it started. The whole run is held under 30 seconds:
- * it kills the server and exits if that passes. Overrides: LLAMA_SERVER, LLAMA_MODEL, LLMM_GPU.
+ *   LLAMA_MODEL=<a small .gguf> node scripts/manual/quick-compact-count.mjs
+ *
+ * Starts one llama-server, hidden, on the GPU named by LLMM_GPU (default 0, a PCI-bus index), with
+ * the model in LLAMA_MODEL, and kills only the process it started. The whole run is held under 30
+ * seconds: it kills the server and exits if that passes. LLAMA_SERVER overrides the server, which
+ * defaults to the CUDA build in vendor/.
  *
  * A long agent session is made from this repository's own files (read_file output with line
  * numbers, test output with colour codes, JSON, Japanese, Chinese and Russian text, thinking), and
@@ -32,9 +35,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
-const EXE = process.env.LLAMA_SERVER ?? 'C:\\Users\\aidan\\AppData\\Local\\LLMManager\\runtime-1.8.8\\resources\\vendor\\llama.cpp\\cuda\\llama-server.exe'
-const MODEL = process.env.LLAMA_MODEL ?? 'D:\\Apps\\LLM-Manager\\LLMManagerModels\\unsloth__Qwen3.5-2B-GGUF\\Qwen3.5-2B-Q4_K_M.gguf'
-const GPU = process.env.LLMM_GPU ?? '1'
+// The CUDA build `npm run fetch-vendor` puts in vendor/. The model has no default: any small GGUF
+// with a chat template will do (a 2B model at Q4 loads in a second or two).
+const EXE = process.env.LLAMA_SERVER ?? path.join(ROOT, 'vendor', 'llama.cpp', 'cuda', 'llama-server.exe')
+const MODEL = process.env.LLAMA_MODEL ?? ''
+const GPU = process.env.LLMM_GPU ?? '0'
 const WINDOW = 40960
 const DEADLINE_MS = 29_000
 const jsonOut = process.argv.includes('--json') ? process.argv[process.argv.indexOf('--json') + 1] : null
