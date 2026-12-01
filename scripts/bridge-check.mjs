@@ -78,7 +78,8 @@ await build({
     contents: `
       export * from './src/main/bridge'
       export { apiServer } from './src/main/api/server'
-      export { scratchpad } from './src/main/scratchpad'`,
+      export { scratchpad } from './src/main/scratchpad'
+      export * as chatRepo from './src/main/chat/repo'`,
     resolveDir: ROOT,
     loader: 'ts'
   },
@@ -251,6 +252,45 @@ try {
   check('protecting the chat removes the plain file from disk', !fs.existsSync(diskPath) && !left.some((i) => i.name === 'clip.txt'), JSON.stringify(left))
   check('and keeps what the model holds in memory', left.length === 1 && left[0].name === 'notes.txt' && left[0].where === 'memory', JSON.stringify(left))
   await invokeBridge('settings:patch', [{ scratchpad: padSettings.scratchpad }])
+
+  // ---- a compaction is claimed from its first line to its last, and a message from its first line
+  const claimChat = (await invokeBridge('chat:create', [{ kind: 'chat' }])).id
+  const claimKey = `chat:${claimChat}`
+  // Every call is made in the same tick: with no model the compaction ends at its first await, so nothing may be awaited in between.
+  const applying = invokeBridge('compact:quick', [claimKey, 3])
+  const sentTry = rejects(invokeBridge('chat:send', [claimChat, 'hello']))
+  const turnTry = rejects(invokeBridge('agent:run', [sessionId, 'hello']))
+  const secondTry = invokeBridge('compact:quick', [claimKey, 3])
+  const previewTry = invokeBridge('compact:preview', [claimKey])
+  const sentDuring = await sentTry
+  check('a message is refused while a compaction is being applied', /compacted/i.test(sentDuring ?? ''), String(sentDuring))
+  const turnDuring = await turnTry
+  check('so is an agent turn', /compacted/i.test(turnDuring ?? ''), String(turnDuring))
+  const secondCompact = await secondTry
+  check('and a second compaction', secondCompact.ok === false && /compacted/i.test(secondCompact.message), JSON.stringify(secondCompact))
+  const previewDuring = await previewTry
+  check('and a preview, so that what it measures is not changed under it', previewDuring.ok === false && /compacted/i.test(previewDuring.message), JSON.stringify(previewDuring))
+  const applied = await applying
+  check('with no model loaded it says so, and the claim is released', /Load a model/.test(applied.message ?? '') && !/compacted/i.test((await rejects(invokeBridge('agent:run', [sessionId, 'hello']))) ?? ''), JSON.stringify(applied))
+
+  const sending = invokeBridge('chat:send', [claimChat, 'hello'])
+  const quickTry = invokeBridge('compact:quick', [claimKey, 3])
+  const previewBusyTry = invokeBridge('compact:preview', [claimKey])
+  const summaryTry = invokeBridge('chat:compact', [claimChat])
+  const compactDuringSend = await quickTry
+  check('a compaction is refused while a message is being sent, before it is in flight', compactDuringSend.ok === false && /still being written/.test(compactDuringSend.message), JSON.stringify(compactDuringSend))
+  check('so is a preview', /still being written/.test((await previewBusyTry).message ?? ''))
+  check('and the summary compaction', /still being written/.test((await summaryTry).message ?? ''))
+  await rejects(sending)
+  check('the claim ends with the message', /Load a model/.test((await invokeBridge('compact:preview', [claimKey])).message ?? ''))
+
+  // ---- a quick compact can be taken off
+  const rmChat = (await invokeBridge('chat:create', [{ kind: 'chat' }])).id
+  bridge.chatRepo.setQuick(rmChat, { v: 2, segments: [{ upto: 'm1', level: 2 }] })
+  const removed = await invokeBridge('compact:remove-quick', [`chat:${rmChat}`])
+  check('a quick compact is removed, and the conversation is sent whole again', removed.ok === true && bridge.chatRepo.getQuick(rmChat) === null, JSON.stringify(removed))
+  const removedTwice = await invokeBridge('compact:remove-quick', [`chat:${rmChat}`])
+  check('with none standing it says so', removedTwice.ok === false && /no quick compact/.test(removedTwice.message), JSON.stringify(removedTwice))
 
   // ---- relocation moves only what its own check found
   const victim = path.join(work, 'victim')

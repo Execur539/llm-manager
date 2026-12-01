@@ -402,10 +402,22 @@ export class Agent extends EventEmitter {
    */
   private promptStateFor(session: AgentSessionState): PromptState {
     if (this.prompt?.sessionId === session.id) return this.prompt.state
-    const stored = this.depth === 0 ? parsePromptState(chats.getPromptState(session.id)) : null
-    const state: PromptState = stored ?? { system: SYSTEM_PROMPT, tools: this.currentTools(), announced: [] }
+    const state = this.peekPromptState(session)
     this.prompt = { sessionId: session.id, state }
     return state
+  }
+
+  /**
+   * The same, read without making it the session in use.
+   *
+   * There is one Agent for every session, and what a request offers is read from the state it holds
+   * for the session it is running (availableTools). Sizing another session's request for a preview
+   * must not swap that, or a turn in progress would send the other one's tools on its next round.
+   */
+  private peekPromptState(session: AgentSessionState): PromptState {
+    if (this.prompt?.sessionId === session.id) return this.prompt.state
+    const stored = this.depth === 0 ? parsePromptState(chats.getPromptState(session.id)) : null
+    return stored ?? { system: SYSTEM_PROMPT, tools: this.currentTools(), announced: [] }
   }
 
   private savePromptState(session: AgentSessionState, state: PromptState): void {
@@ -1006,7 +1018,7 @@ export class Agent extends EventEmitter {
     const all = session.messages.filter((m) => m.role !== 'system')
     const skip = all.length - this.liveMessages(session).length
     const { dropSent } = quickView(all, quick, { skip, recall: true })
-    return afterQuick(this.promptStateFor(session), dropSent, RECALL_TOOLS)
+    return afterQuick(this.peekPromptState(session), dropSent, RECALL_TOOLS)
   }
 
   /**
@@ -1022,7 +1034,7 @@ export class Agent extends EventEmitter {
     preserveReasoning: boolean,
     quick?: QuickSpec
   ): { messages: ChatMessage[]; tools: ToolDefinition[]; note: string | null } {
-    const state = quick ? this.stateAfterQuick(session, quick) : this.promptStateFor(session)
+    const state = quick ? this.stateAfterQuick(session, quick) : this.peekPromptState(session)
     const shown = quick ? { ...session, quick } : session
     const note = noteFor(state, this.sessionFacts(), new Set(this.liveMessages(shown).map((m) => m.id)), this.hasSummary(shown), 'next').note
     return { messages: this.buildHistory(shown, { state, preserveReasoning }), tools: this.availableTools(state.tools), note }

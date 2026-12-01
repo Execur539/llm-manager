@@ -83,9 +83,9 @@ import { summarizer, type SummarizerHandle } from './runtime/summarizer'
 import { chooseHelperPlacement, helperContext, helperVramNeed, keepBudget, keepRecent, type TranscriptItem } from './agent/compaction'
 import { summariseTranscript, COMPACTION_FAILED } from './agent/summarise'
 import { summariseInPlace } from './agent/summarise-in-place'
-import { costOf, draftQuick, finishQuick, priorSpec, quickView, standing, withPreface, type QuickCounts, type QuickPlan, type QuickSpec } from './chat/quick-compact'
+import { costOf, draftQuick, finishQuick, priorSpec, quickStamp, quickView, standing, strengthFor, withPreface, type QuickCounts, type QuickPlan, type QuickSpec } from './chat/quick-compact'
 import { IMAGE_TOKENS, estimateRequest } from './chat/token-estimate'
-import { RECALL_TOOLS, isRecallTool, recallRead, recallSearch } from './chat/recall'
+import { RECALL_TOOLS, isRecallTool, recallRead, recallSearch, type RecallVectors } from './chat/recall'
 import { setRecallSource, type RecallSource } from './agent/tools/recall'
 import { samplingOptions } from '../shared/sampling'
 import { persistSent, restoreSent, sentContentFor, sentTextFor, sentWithText } from './chat/media-cache'
@@ -203,6 +203,36 @@ function answeringNow(): boolean {
   return agentTurnAbort !== null || inFlightChats.size > 0
 }
 
+/**
+ * The conversations a compaction is being applied to, by key.
+ *
+ * A compaction counts, restores pictures and only then writes, and a turn that began in that
+ * stretch ran side by side with the write: an agent session's history was emptied under it, and a
+ * chat sent a request whose notes pointed at tools it had not been offered. Turns refuse to start
+ * while this is not empty, and the compactions check it before they begin.
+ */
+const compacting = new Set<string>()
+
+/**
+ * The chats a message is being prepared for, by id, from the first line of chat:send.
+ *
+ * The turn is only in `inFlightChats` once its attachments are stored and its video is looked at,
+ * which can take minutes; until then a compaction saw an idle app.
+ */
+const sending = new Map<string, number>()
+
+/** True while a reply is being written or is about to be: what a compaction must not change under it. */
+function replyUnderway(): boolean {
+  return agentTurnAbort !== null || inFlightChats.size > 0 || sending.size > 0
+}
+
+/** Why a compaction cannot begin now, or null when it can. */
+function compactionRefusal(): string | null {
+  if (replyUnderway()) return 'A reply is still being written — stop it or let it finish first.'
+  if (compacting.size > 0) return 'Another conversation is being compacted. Try again in a moment.'
+  return null
+}
+
 /** True when the handler running now was reached through the remote web server. */
 function isRemoteCall(): boolean {
   return callOrigin.getStore()?.remote === true
@@ -239,6 +269,7 @@ function withAgentTurn<A extends unknown[], R>(
 ): (...args: A) => Promise<R> {
   return async (...args: A): Promise<R> => {
     assertAgentIdle()
+    if (compacting.size > 0) throw new Error('A conversation is being compacted right now — try again in a moment.')
     const turnAbort = new AbortController()
     agentTurnAbort = turnAbort
     getAgent().updateOptions({ remote: isRemoteCall() })
@@ -1368,7 +1399,7 @@ function chatToolsFor(
 }
 
 /** Vectors worked out for search by meaning, by conversation: in memory only, gone with the app. */
-const recallVectors = new Map<string, Map<string, Float32Array[]>>()
+const recallVectors = new Map<string, RecallVectors>()
 
 /** What the recall tools search for a conversation: its transcript, and where the part still sent in full begins. */
 function recallSourceFor(key: string): RecallSource {
@@ -1461,7 +1492,33 @@ async function countRender(r: QuickRender, effort: ReturnType<typeof effortField
  * of number the context meter shows (see runtime/request-count); the six requests are counted at
  * once. Only when the server cannot count them are they guessed, all of them, and the plan says so.
  */
-async function quickPlanFor(key: string): Promise<QuickPlan | { ok: false; message: string }> {
+/** What a plan carries beyond its sizes, for the dialog that shows it and the call that applies it. */
+interface QuickPlanned extends QuickPlan {
+  /** How many stretches of an earlier quick compact stand. */
+  previous: number
+  /** Whether it replaces them (the whole older part planned again) rather than adding to them. */
+  fresh: boolean
+  /** What the conversation was when this was measured (see quickStamp). */
+  stamp: string
+}
+
+type QuickPlanResult = QuickPlanned | { ok: false; message: string }
+
+/**
+ * The plan for a conversation. With an earlier quick compact standing, a plan that finds nothing
+ * more to do (or too little) is made again from scratch, replacing it, so that a strength chosen
+ * too gently can be raised later; `fresh` asks for that outright.
+ */
+async function quickPlanFor(key: string, fresh = false): Promise<QuickPlanResult> {
+  const plan = await planQuickOnce(key, fresh)
+  if (!fresh && !plan.ok && 'previous' in plan && plan.previous > 0) {
+    const again = await planQuickOnce(key, true)
+    if (again.ok) return again
+  }
+  return plan
+}
+
+async function planQuickOnce(key: string, fresh: boolean): Promise<QuickPlanResult> {
   const loaded = llama.loaded
   if (!loaded) return { ok: false, message: 'Load a model first: how much to keep depends on its context window.' }
   if (!/^(chat|agent):[\w-]+$/.test(key)) return { ok: false, message: 'Open a conversation first.' }
@@ -1470,6 +1527,8 @@ async function quickPlanFor(key: string): Promise<QuickPlan | { ok: false; messa
   const all = conversationMessages(key).filter((m) => m.role !== 'system')
   const summary = chats.getSummary(id)
   const upto = summary ? all.findIndex((m) => m.id === summary.uptoMessageId) : -1
+  const stored = chats.getQuick(id)
+  const previous = standing(all, stored, upto + 1).length
   await restoreConversationMedia(id, all)
   const render = quickRenderer(key)
   if (!render) return { ok: false, message: 'Open a conversation first.' }
@@ -1492,7 +1551,8 @@ async function quickPlanFor(key: string): Promise<QuickPlan | { ok: false; messa
     skip: upto + 1,
     recall: !!loaded.model.caps.tools,
     sentText: (mid) => sentTextFor(mid),
-    previous: chats.getQuick(id),
+    previous: fresh ? null : stored,
+    fresh,
     preserveReasoning: loadSettings().reasoning.preserve,
     vision: !!loaded.model.caps.vision,
     scale
@@ -1520,7 +1580,7 @@ async function quickPlanFor(key: string): Promise<QuickPlan | { ok: false; messa
     }
     logger.warn('compaction', 'the server could not count the requests, so quick compact is shown by estimate', { key })
   }
-  return finishQuick(draft, counts)
+  return { ...finishQuick(draft, counts), previous, fresh, stamp: quickStamp(all, upto + 1, stored, fresh) }
 }
 
 /**
@@ -1533,6 +1593,31 @@ async function measureConversation(key: string): Promise<{ tokens: number; pictu
   const render = quickRenderer(key)
   if (!render) return null
   return countRender(render(), effortFields(lastEffort.get(key)), AbortSignal.timeout(QUICK_COUNT_BUDGET_MS))
+}
+
+/**
+ * Put the meter right after a conversation's compaction changed: the server's count of what the
+ * next turn will read, not the preview's figure. Setting it to a guess made the bar drop by the
+ * promised amount and jump back at the next message. `fallback` stands only if counting fails, and
+ * null leaves the meter alone then. Pictures are counted at a flat figure, so a count with any in
+ * it is still "about".
+ */
+async function settleMeter(key: string, fallback: number | null): Promise<{ afterTokens: number; exact: boolean } | null> {
+  const measured = await measureConversation(key)
+  const afterTokens = measured?.tokens ?? fallback
+  if (afterTokens === null) return null
+  const id = key.slice(key.indexOf(':') + 1)
+  const max = llama.loaded?.plan.contextLength ?? 0
+  if (key.startsWith('agent:')) {
+    if (max > 0) emit('agent:context', { sessionId: id, used: afterTokens, max })
+    setContextUsed(afterTokens)
+  } else if (max > 0) {
+    emit('chat:context', { chatId: id, used: afterTokens, max })
+  }
+  chats.setContextUsed(id, afterTokens)
+  // What was saved of it held the conversation as it was sent before; the edges say so.
+  emit('state:removed', { key })
+  return { afterTokens, exact: !!measured && measured.pictures === 0 }
 }
 
 /** How many rounds of tool calls one chat turn may make before it is made to answer. */
@@ -2904,6 +2989,8 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     const effort = sendableChoice(loaded.model.caps.reasoning, reasoning ?? null)
 
     const history = chats.loadMessages(chatId)
+    // Read once for the whole turn: the tools offered and the messages sent must come from the same compaction.
+    const quick = chats.getQuick(chatId)
     /*
      * Nothing is summarised unasked. A window that is already full is said so, with what to do,
      * before the message is stored, and before the server refuses it with an error that says less.
@@ -3009,7 +3096,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
      */
     const videoFiles = sendFiles.filter((f) => classifyAttachment(f) === 'video')
     const otherFiles = sendFiles.filter((f) => classifyAttachment(f) !== 'video')
-    const tools = chatToolsFor(chatId, history, videoFiles.length > 0)
+    const tools = chatToolsFor(chatId, history, videoFiles.length > 0, quick)
     const scratchNotes: string[] = []
     const overview: ContentPart[] = []
     for (const file of videoFiles) {
@@ -3136,7 +3223,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 
     // What earlier messages sent is loaded first, so the prompt is built with their attachments.
     await restoreConversationMedia(chatId, history)
-    const messages = chatMessagesFor(chatId, history, preserveReasoning)
+    const messages = chatMessagesFor(chatId, history, preserveReasoning, quick)
     const generation = loadSettings().generation
     lastEffort.set(`chat:${chatId}`, effort)
     await resumeSaved({ messages, cacheKey: `chat:${chatId}`, ...(tools ? { tools } : {}), ...effortFields(effort) })
@@ -3635,53 +3722,84 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       reasoning: lastEffort.get(`chat:${chatId}`) ?? null
     })
   },
-  /** What a quick compact would do to a conversation: sizes before and after, and how. Changes nothing. */
-  'compact:preview': (key: string) => quickPlanFor(String(key ?? '')),
+  /**
+   * What a quick compact would do to a conversation: sizes before and after, and how. Changes nothing.
+   *
+   * Refused while a reply is being written, as applying is, so the refusal comes before the choice
+   * and not after it. `fresh` plans the whole older part again in place of an earlier compaction.
+   */
+  'compact:preview': async (key: string, fresh?: boolean) => {
+    const busy = compactionRefusal()
+    if (busy) return { ok: false, message: busy }
+    return quickPlanFor(String(key ?? ''), fresh === true)
+  },
   /**
    * Quick compact: the older part of the conversation is sent in a much shorter form from now on,
    * worked out by rules with no model involved (see chat/quick-compact). Nothing is removed from the
    * transcript, and the recall tools reach everything it leaves out.
+   *
+   * `stamp` and `fresh` come from the preview that was shown. When the conversation is no longer
+   * what that preview measured, or the strength chosen is no longer offered, nothing is applied and
+   * the new plan is handed back: a choice is never applied at a cut, or a strength, that the user did
+   * not see.
    */
-  'compact:quick': async (key: string, level?: number) => {
+  'compact:quick': async (key: string, level?: number, stamp?: string, fresh?: boolean) => {
     const k = String(key ?? '')
-    if (agentTurnAbort || inFlightChats.size > 0) {
-      return { ok: false, message: 'A reply is still being written — stop it or let it finish first.' }
+    const busy = compactionRefusal()
+    if (busy) return { ok: false, message: busy }
+    // Held from here to the end, across every await: no turn starts under the write.
+    compacting.add(k)
+    try {
+      await llama.preemptIdle()
+      const plan = await quickPlanFor(k, fresh === true)
+      if (!plan.ok || !('options' in plan)) return plan
+      const changed = 'The conversation changed since it was measured. Here are the sizes now.'
+      if (typeof stamp === 'string' && stamp !== plan.stamp) return { ok: false, stale: true, message: changed, plan }
+      const chosen = strengthFor(plan, level)
+      if (!chosen) return { ok: false, stale: true, message: changed, plan }
+      // Turns refuse to start under the claim, so only one begun by a path that does not look at it can be here.
+      if (replyUnderway()) return { ok: false, message: 'A reply is still being written — stop it or let it finish first.' }
+      const id = k.slice(k.indexOf(':') + 1)
+      chats.setQuick(id, chosen.spec)
+      // The prompt's fixed start as the preview counted it: the recall tools added, and the model told again
+      // only what it can no longer read. Written now rather than decided by the next turn at send time.
+      if (k.startsWith('agent:')) {
+        const session = chats.loadSession(id)
+        if (session) getAgent().applyQuick(session, chosen.spec)
+      }
+      const settled = (await settleMeter(k, chosen.afterTokens)) ?? { afterTokens: chosen.afterTokens, exact: false }
+      const done = { ok: true, message: chosen.name, beforeTokens: plan.beforeTokens, afterTokens: settled.afterTokens, exact: settled.exact }
+      logger.info('compaction', `quick compact of ${k}`, { level: chosen.level, before: plan.beforeTokens, previewed: chosen.afterTokens, after: done.afterTokens, basis: plan.basis, fresh: plan.fresh })
+      return done
+    } finally {
+      compacting.delete(k)
     }
-    await llama.preemptIdle()
-    const plan = await quickPlanFor(k)
-    if (!plan.ok || !('options' in plan)) return plan
-    const chosen = plan.options.find((o) => o.level === Number(level)) ?? plan.options.find((o) => o.level === plan.recommended)
-    if (!chosen) return { ok: false, message: 'There is no such strength.' }
+  },
+  /**
+   * Take a quick compact off a conversation: it is sent whole again, as it was before. The only way
+   * back from a strength chosen too hard, since nothing of the transcript was ever removed.
+   */
+  'compact:remove-quick': async (key: string) => {
+    const k = String(key ?? '')
+    if (!/^(chat|agent):[\w-]+$/.test(k)) return { ok: false, message: 'Open a conversation first.' }
+    const busy = compactionRefusal()
+    if (busy) return { ok: false, message: busy }
     const id = k.slice(k.indexOf(':') + 1)
-    chats.setQuick(id, chosen.spec)
-    // The prompt's fixed start as the preview counted it: the recall tools added, and the model told again
-    // only what it can no longer read. Written now rather than decided by the next turn at send time.
-    if (k.startsWith('agent:')) {
-      const session = chats.loadSession(id)
-      if (session) getAgent().applyQuick(session, chosen.spec)
+    if (chats.chatLocked(id)) return { ok: false, message: 'It is locked.' }
+    if (!chats.getQuick(id)) return { ok: false, message: 'This conversation has no quick compact to remove.' }
+    compacting.add(k)
+    try {
+      await llama.preemptIdle()
+      const before = (await measureConversation(k))?.tokens ?? null
+      chats.setQuick(id, null)
+      // Rebuilt at the next turn from what is now stored, as a resume would give; the prompt's fixed start stays as it is.
+      if (k.startsWith('agent:')) getAgent().resetHistory()
+      const settled = await settleMeter(k, null)
+      logger.info('compaction', `quick compact removed from ${k}`, { before, after: settled?.afterTokens ?? null })
+      return { ok: true, message: 'Quick compact removed', beforeTokens: before ?? undefined, afterTokens: settled?.afterTokens, exact: settled?.exact }
+    } finally {
+      compacting.delete(k)
     }
-    /*
-     * The meter shows the server's count, not the preview's: counted again from what is now stored,
-     * which is what the next turn will send. Setting it to a guess made the bar drop by the promised
-     * amount and jump back at the next message. The preview's own figure stands only if this fails.
-     */
-    const measured = await measureConversation(k)
-    const afterTokens = measured?.tokens ?? chosen.afterTokens
-    // Pictures are counted at a flat figure, not by the server, so a figure with any in it is still "about".
-    const exact = !!measured && measured.pictures === 0
-    const done = { ok: true, message: chosen.name, beforeTokens: plan.beforeTokens, afterTokens, exact }
-    const max = llama.loaded?.plan.contextLength ?? 0
-    if (k.startsWith('agent:')) {
-      if (max > 0) emit('agent:context', { sessionId: id, used: done.afterTokens, max })
-      setContextUsed(done.afterTokens)
-    } else if (max > 0) {
-      emit('chat:context', { chatId: id, used: done.afterTokens, max })
-    }
-    chats.setContextUsed(id, done.afterTokens)
-    // What was saved of it held the conversation as it was sent before; the edges say so.
-    emit('state:removed', { key: k })
-    logger.info('compaction', `quick compact of ${k}`, { level: chosen.level, before: plan.beforeTokens, previewed: chosen.afterTokens, after: done.afterTokens, basis: plan.basis })
-    return done
   },
   'agent:stop': () => {
     agentTurnAbort?.abort()
@@ -4458,6 +4576,44 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     BrowserWindow.getAllWindows().forEach((w) => w.hide())
     return true
   }
+}
+
+/*
+ * Claims held from a handler's first line to its last, which the handlers' own bodies are too long
+ * to carry: a chat message being sent is a reply underway from the moment it arrives (not from the
+ * moment its request is made, after its attachments are prepared), and a compaction is claimed
+ * so that no turn starts while it counts and writes.
+ */
+{
+  const send = handlers['chat:send'] as unknown as (chatId: string, ...rest: unknown[]) => Promise<unknown>
+  handlers['chat:send'] = (async (chatId: string, ...rest: unknown[]) => {
+    if (compacting.size > 0) throw new Error('A conversation is being compacted right now — try again in a moment.')
+    sending.set(chatId, (sending.get(chatId) ?? 0) + 1)
+    try {
+      return await send(chatId, ...rest)
+    } finally {
+      const left = (sending.get(chatId) ?? 1) - 1
+      if (left > 0) sending.set(chatId, left)
+      else sending.delete(chatId)
+    }
+  }) as never
+
+  const claimCompaction = (channel: string, keyOf: (args: unknown[]) => string): void => {
+    const inner = handlers[channel] as unknown as (...args: unknown[]) => Promise<unknown>
+    handlers[channel] = (async (...args: unknown[]) => {
+      const busy = compactionRefusal()
+      if (busy) return { ok: false, message: busy }
+      const key = keyOf(args)
+      compacting.add(key)
+      try {
+        return await inner(...args)
+      } finally {
+        compacting.delete(key)
+      }
+    }) as never
+  }
+  claimCompaction('chat:compact', (a) => `chat:${String(a[0])}`)
+  claimCompaction('agent:compact', (a) => `agent:${String(a[0] ?? activeAgentSessionId ?? '')}`)
 }
 
 let relocationCancel: (() => void) | null = null
