@@ -123,20 +123,6 @@ const UNMEASURED_FREE_FRACTION = 0.85
  * had 1.4 GB to spare. Erring high here costs a little context; erring low costs a failed load.
  */
 const SSM_STATE_SAFETY = 2.5
-/**
- * The projector's runtime footprint exceeds its file size: it allocates image-tile buffers
- * on top of its weights. Measured against Qwen3.8-27B's 0.59 GB Q8_0 projector.
- */
-/*
- * What to reserve for a vision projector, as a multiple of its file size.
- *
- * The weights are only part of it: the encoder also needs a compute buffer, and that is what
- * actually ran out. Raised from 1.8 after a load where 1.8x left device 0 unable to find the
- * 248 MiB the projector asked for — llama.cpp logged the failure, reported the model loaded
- * anyway, and then segfaulted on the first video. An over-reservation costs some context; an
- * under-reservation costs the model.
- */
-const MMPROJ_OVERHEAD = 2.4
 
 /** Floor for the projector's compute buffer, independent of how small the projector itself is. */
 const MMPROJ_MIN_COMPUTE = 512 * 1024 * 1024
@@ -1102,8 +1088,12 @@ function planFitInner(
   }
 
   if (totalBudget <= 0) {
+    // A card that is there but has nothing left after the reserve is not the same as no card.
+    const cpuOnlyWhy = usableGpus.length
+      ? `GPU memory is fully used or reserved (${fmtBytes(usableGpus.reduce((a, g) => a + Math.max(0, g.freeVram), 0))} free before the reserve) — running entirely on CPU.`
+      : 'No usable GPU memory detected — running entirely on CPU.'
     const plan = buildPlan('CPU only', arch, hw, budgets, Math.min(8192, ceiling), { k: constraints.preferredKvType, v: constraints.preferredKvType }, 0, batchSize, flashAttention, [
-      'No usable GPU memory detected — running entirely on CPU.'
+      cpuOnlyWhy
     ], 0, overrideTensors)
     return { chosen: plan, alternatives: [], needsUserChoice: false, hardware: hw, notes }
   }
@@ -1114,8 +1104,8 @@ function planFitInner(
    * The two settings are independent dropdowns, and their lists are ordered opposite ways, so
    * "prefer q4_0, floor q8_0" is an easy thing to end up with — a contradiction, since q4_0 is
    * below the floor it is supposedly preferred over. A plain `slice(preferred, floor + 1)`
-   * returns an *empty* list for that, and an empty list means both passes that can return a
-   * chosen plan iterate zero times: auto-fit quietly stops auto-fitting, every model in the
+   * returns an *empty* list for that, and an empty list means both full-GPU
+   * loops that can return a chosen plan iterate zero times: auto-fit quietly stops auto-fitting, every model in the
    * library reports that it needs a manual decision, and nothing says why.
    *
    * An unrecognised value — a hand-edited settings.json — has the same shape of problem, with
@@ -1144,7 +1134,7 @@ function planFitInner(
    * Four-bit keys are the one cache setting measured to break a model rather than blunt it, and
    * the ladder only reaches them when nothing else fits. An MoE model always has something else:
    * its experts can move to system RAM instead, which costs speed, not answers. So for those the
-   * full-GPU passes stop at the preferred key precision and leave the rest to pass 3.
+   * full-GPU passes stop at the preferred key precision and leave the rest to pass 2.
    */
   const fullGpuCandidates =
     experts.blocks > 0 && cpuMoeFixed === undefined && !o.kvType
@@ -1178,7 +1168,8 @@ function planFitInner(
    * enough" first, and then spending whatever it leaves on context, gives up some length and
    * keeps the answers.
    *
-   * Quality is only traded away when the target cannot be met at all, which is pass 2.
+   * Quality is only traded away when a finer cache cannot reach the target: the loop then moves on
+   * to the next rung down.
    */
   for (const kvType of fullGpuCandidates) {
     const maxCtx = maxContextFor(arch, hw, budgets, kvType, fullGpuLayers, batchSize, flashAttention, ceiling, cpuMoeBase)
@@ -1261,29 +1252,8 @@ function planFitInner(
     }
   }
 
-  // Pass 2: everything on GPU, accept the best context we can reach at or above target.
-  for (const kvType of fullGpuCandidates) {
-    const maxCtx = maxContextFor(arch, hw, budgets, kvType, fullGpuLayers, batchSize, flashAttention, ceiling, cpuMoeBase)
-    if (maxCtx >= Math.min(constraints.targetContext, ceiling)) {
-      const rationale = [
-        `All ${totalLayers} layers on GPU.`,
-        `KV at ${kvLabel(kvType)} reaches ${maxCtx.toLocaleString()} tokens, above the ${constraints.targetContext.toLocaleString()} target.`,
-        kvType.k !== constraints.preferredKvType || kvType.v !== constraints.preferredKvType
-          ? `Stepped down from ${constraints.preferredKvType} to ${kvLabel(kvType)} to buy context, keeping the keys at or above the ${constraints.minKvType} floor.`
-          : 'KV kept at the preferred quality.'
-      ]
-      return {
-        chosen: buildPlan('Balanced', arch, hw, budgets, maxCtx, kvType, fullGpuLayers, batchSize, flashAttention, rationale, cpuMoeBase, overrideTensors),
-        alternatives: [],
-        needsUserChoice: false,
-        hardware: hw,
-        notes
-      }
-    }
-  }
-
   /*
-   * Pass 3: an MoE model that fits once some of its experts are in system RAM.
+   * Pass 2: an MoE model that fits once some of its experts are in system RAM.
    *
    * Every block stays on the GPU — attention, shared expert, norms — and routed experts move to
    * the host a block at a time from the front, only as many as it takes to reach the target
