@@ -53,7 +53,7 @@ const KNOWN_FILTER_COMMANDS = new Set([
  * git_diff. An empty value turns a driver off. LFS keeps working because without its clean filter
  * every pointer file would be reported as modified.
  */
-async function filterOverrides(ctx: ToolContext): Promise<string[]> {
+export async function filterOverrides(ctx: ToolContext): Promise<string[]> {
   let raw = ''
   try {
     const { stdout } = await exec('git', [...SAFE_CONFIG, 'config', '-z', '--get-regexp', '^filter\\..+\\.(clean|smudge|process)$'], {
