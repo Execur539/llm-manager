@@ -36,30 +36,35 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-remote-'))
 process.env.LLMM_APPDATA_DIR = path.join(work, 'appdata')
 const out = path.join(work, 'web.mjs')
 
+// One bundle for every remote module, so the server, the auth state and the certificate manager
+// are the same instances here as they are in the app.
+const entry = path.join(work, 'entry.ts')
+const fwd = (f) => path.join(ROOT, f).split(path.sep).join('/')
+fs.writeFileSync(
+  entry,
+  [
+    `export * from '${fwd('src/main/remote/web.ts')}'`,
+    `export * as auth from '${fwd('src/main/remote/auth.ts')}'`,
+    `export { certificates } from '${fwd('src/main/remote/selfhost.ts')}'`,
+    `export * from '${fwd('src/main/remote/tunnel.ts')}'`,
+    `export * from '${fwd('src/main/remote/lock.ts')}'`
+  ].join(String.fromCharCode(10))
+)
+
 await build({
-  entryPoints: [path.join(ROOT, 'src/main/remote/web.ts')],
+  entryPoints: [entry],
   outfile: out,
   bundle: true,
   platform: 'node',
   format: 'esm',
   external: ['node:sqlite'],
+  // acme-client is CommonJS and calls require() on Node built-ins, which an ES bundle must be given.
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
   logLevel: 'error',
   alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(ROOT, 'scripts/electron-stub.mjs') }
 })
-const { RemoteWebServer, DESKTOP_ONLY } = await import(pathToFileURL(out).href)
-const auth = await (async () => {
-  const authOut = path.join(work, 'auth.mjs')
-  await build({
-    entryPoints: [path.join(ROOT, 'src/main/remote/auth.ts')],
-    outfile: authOut,
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    logLevel: 'error',
-    alias: { electron: path.join(ROOT, 'scripts/electron-stub.mjs') }
-  })
-  return import(pathToFileURL(authOut).href)
-})()
+const { RemoteWebServer, DESKTOP_ONLY, auth, certificates, parseTunnelUrl, parseCookies, crossSiteRefusal, createLock, writeFileAtomic } =
+  await import(pathToFileURL(out).href)
 const { setPassword } = auth
 
 // ---- every handler that opens a dialog or reveals a file is desktop-only
@@ -79,7 +84,7 @@ const { setPassword } = auth
   }
   check('found the handler table', heads.length > 100, `only ${heads.length} handlers read`)
   check('every dialog, shell or window handler is desktop-only', offenders.length === 0, offenders.join(', '))
-  for (const channel of ['protect:on', 'protect:off', 'protect:set-password', 'protect:remove-password', 'protect:unlock', 'server:generate-key', 'server:clear-key', 'relocation:move', 'relocation:keep', 'relocation:cancel']) {
+  for (const channel of ['protect:on', 'protect:off', 'protect:set-password', 'protect:remove-password', 'protect:unlock', 'server:generate-key', 'server:clear-key', 'relocation:move', 'relocation:keep', 'relocation:cancel', 'settings:set-hf-token', 'settings:set-freedns-token']) {
     check(`${channel} is desktop-only`, DESKTOP_ONLY.has(channel))
   }
 }
@@ -178,6 +183,129 @@ const request = (port, opts, body) =>
   })
 
 setPassword('correct horse battery')
+
+// ---- pure helpers
+{
+  const banner = [
+    '2025-01-01T00:00:00Z INF Requesting new quick Tunnel on trycloudflare.com...',
+    '2025-01-01T00:00:01Z INF +--------------------------------------------------------------------------------------------+',
+    '2025-01-01T00:00:01Z INF |  Your quick Tunnel has been created! Visit it at (it may take some time to be reachable):  |',
+    '2025-01-01T00:00:01Z INF |  https://quiet-river-mist-abc.trycloudflare.com                                            |'
+  ].join('\n')
+  check('a real banner yields its tunnel address', parseTunnelUrl(banner)?.url === 'https://quiet-river-mist-abc.trycloudflare.com')
+  const failure =
+    '2025-01-01T00:00:01Z ERR failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp: lookup api.trycloudflare.com: no such host'
+  const f = parseTunnelUrl(failure)
+  check('a failed request is an error, not an address', !!f && 'error' in f && /failed to request quick Tunnel/.test(f.error), JSON.stringify(f))
+  check('the API address is never taken for a tunnel', parseTunnelUrl('see https://api.trycloudflare.com/tunnel') === null)
+  check('a mixed chunk takes the real address', parseTunnelUrl('https://api.trycloudflare.com/x ' + banner)?.url === 'https://quiet-river-mist-abc.trycloudflare.com')
+  check('nothing yet is null', parseTunnelUrl('INF Starting tunnel') === null)
+
+  check('a cookie with a stray percent sign does not throw', parseCookies('llmm_session=%; a=b%20c').llmm_session === '%')
+  check('and well-formed ones still decode', parseCookies('a=b%20c').a === 'b c')
+
+  const json = { 'content-type': 'application/json' }
+  check('a JSON call with no origin headers is fine (curl, other clients)', crossSiteRefusal(json, 'tunnel', true) === null)
+  check('JSON with a charset is fine', crossSiteRefusal({ 'content-type': 'application/json; charset=utf-8' }, 'tunnel', true) === null)
+  check('text/plain is refused', crossSiteRefusal({ 'content-type': 'text/plain' }, 'tunnel', true) !== null)
+  check('no content type is refused', crossSiteRefusal({}, 'tunnel', true) !== null)
+  check('a cross-site fetch is refused', crossSiteRefusal({ ...json, 'sec-fetch-site': 'cross-site' }, 'tunnel', true) !== null)
+  check('a same-origin fetch is fine', crossSiteRefusal({ ...json, 'sec-fetch-site': 'same-origin' }, 'tunnel', true) === null)
+  check('an own-domain call from another origin is refused', crossSiteRefusal({ ...json, origin: 'https://evil.example', host: 'me.example.com' }, 'own-domain', true) !== null)
+  check('an own-domain call from its own origin is fine', crossSiteRefusal({ ...json, origin: 'https://me.example.com', host: 'me.example.com' }, 'own-domain', true) === null)
+  check('behind a tunnel the Host header proves nothing, so only the browser-set headers decide', crossSiteRefusal({ ...json, origin: 'https://x.trycloudflare.com', host: '127.0.0.1:9' }, 'tunnel', true) === null)
+
+  const lock = createLock()
+  const order = []
+  const task = (name, ms, fail) => lock(async () => {
+    order.push(`${name}:start`)
+    await new Promise((r) => setTimeout(r, ms))
+    order.push(`${name}:end`)
+    if (fail) throw new Error(name)
+    return name
+  })
+  const results = await Promise.allSettled([task('a', 40, true), task('b', 10), task('c', 0)])
+  check('concurrent calls run one at a time, in order', order.join(',') === 'a:start,a:end,b:start,b:end,c:start,c:end', order.join(','))
+  check('a failure goes to its own caller and does not stop the ones behind', results[0].status === 'rejected' && results[1].value === 'b' && results[2].value === 'c')
+
+  const target = path.join(work, 'atomic.txt')
+  await writeFileAtomic(target, 'one')
+  await writeFileAtomic(target, 'two')
+  check('an atomic write replaces the file whole and leaves no temp file', fs.readFileSync(target, 'utf8') === 'two' && !fs.existsSync(`${target}.tmp`))
+  let failed = false
+  try {
+    await writeFileAtomic(path.join(work, 'no', 'such', 'dir', 'x'), 'x')
+  } catch {
+    failed = true
+  }
+  check('a write that cannot happen reports it', failed)
+
+  let threw = false
+  try {
+    certificates.emit('renewal-error', 'boom')
+  } catch {
+    threw = true
+  }
+  check('a failed renewal with nobody listening does not throw', !threw)
+}
+
+// ---- a renewed certificate is served without a restart
+{
+  const forge = (await import('node-forge')).default
+  const crypto = await import('node:crypto')
+  const https = await import('node:https')
+  const tlsDir = path.join(work, 'tls')
+  fs.mkdirSync(tlsDir, { recursive: true })
+  const certPath = path.join(tlsDir, 'site.crt')
+  const keyPath = path.join(tlsDir, 'site.key')
+  const issue = (cn) => {
+    const { privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
+    const pem = privateKey.export({ type: 'pkcs1', format: 'pem' })
+    const key = forge.pki.privateKeyFromPem(pem)
+    const cert = forge.pki.createCertificate()
+    cert.publicKey = forge.pki.setRsaPublicKey(key.n, key.e)
+    cert.serialNumber = '01'
+    cert.validity.notBefore = new Date(Date.now() - 3600_000)
+    cert.validity.notAfter = new Date(Date.now() + 86400_000)
+    const attrs = [{ name: 'commonName', value: cn }]
+    cert.setSubject(attrs)
+    cert.setIssuer(attrs)
+    cert.sign(key, forge.md.sha256.create())
+    fs.writeFileSync(certPath, forge.pki.certificateToPem(cert))
+    fs.writeFileSync(keyPath, pem)
+  }
+  const served = (p) =>
+    new Promise((resolve, reject) => {
+      const req = https.request({ host: '127.0.0.1', port: p, path: '/', rejectUnauthorized: false, agent: false }, (res) => {
+        const cn = res.socket.getPeerCertificate().subject?.CN
+        res.resume()
+        res.on('end', () => resolve(cn))
+      })
+      req.on('error', reject)
+      req.end()
+    })
+  issue('before.example')
+  const tlsPort = await freePort()
+  const tlsServer = new RemoteWebServer()
+  await tlsServer.start({ port: tlsPort, mode: 'tunnel', invoke: async () => 'ok', tls: { certPath, keyPath } })
+  try {
+    check('the server starts presenting the certificate on disk', (await served(tlsPort)) === 'before.example')
+    issue('after.example')
+    check('a renewed file alone changes nothing until it is announced', (await served(tlsPort)) === 'before.example')
+    certificates.emit('issued', { certPath, keyPath })
+    check('an issued certificate is served by the next connection', (await served(tlsPort)) === 'after.example')
+    issue('other.example')
+    certificates.emit('issued', { certPath: path.join(tlsDir, 'other.crt'), keyPath })
+    check('a different domain\'s certificate does not reload this one', (await served(tlsPort)) === 'after.example')
+    await tlsServer.stop()
+    issue('stopped.example')
+    certificates.emit('issued', { certPath, keyPath })
+    check('a stopped server stops listening for renewals', certificates.listenerCount('issued') === 0)
+  } finally {
+    await tlsServer.stop()
+  }
+}
+
 const port = await freePort()
 const seen = []
 const server = new RemoteWebServer()
@@ -202,7 +330,18 @@ try {
   check('signs in with the password', login.status === 302 && cookie.startsWith('llmm_session='))
 
   const call = (channel, args = []) =>
-    request(port, { method: 'POST', path: '/bridge', headers: { Cookie: cookie } }, JSON.stringify({ channel, args }))
+    request(
+      port,
+      { method: 'POST', path: '/bridge', headers: { Cookie: cookie, 'Content-Type': 'application/json' } },
+      JSON.stringify({ channel, args })
+    )
+  check('the session cookie is Secure behind the tunnel too', /;\s*Secure/i.test(String(login.headers['set-cookie'])), String(login.headers['set-cookie']))
+  check('and HttpOnly with SameSite=Strict', /HttpOnly/i.test(String(login.headers['set-cookie'])) && /SameSite=Strict/i.test(String(login.headers['set-cookie'])))
+  check('a sign-in reply is not cacheable', login.headers['cache-control'] === 'no-store')
+  const loginPage = await request(port, { method: 'GET', path: '/' })
+  check('the login page carries a content security policy', /default-src 'self'/.test(String(loginPage.headers['content-security-policy'])) && /frame-ancestors 'none'/.test(String(loginPage.headers['content-security-policy'])))
+  const badCookie = await request(port, { method: 'GET', path: '/', headers: { Cookie: 'llmm_session=%' } })
+  check('a cookie that is not valid percent-encoding gets the login page, not a 500', badCookie.status === 200 && /Sign in/.test(badCookie.body), String(badCookie.status))
 
   const ordinary = await call('settings:get')
   check('an ordinary call goes through', ordinary.status === 200 && JSON.parse(ordinary.body).result === 'ok')
@@ -212,6 +351,25 @@ try {
   const refused = await call('library:add-folder')
   check('a folder picker is refused', refused.status === 403)
   check('and never reaches the handler', seen.length === before)
+
+  // ---- the bridge is for this app's own page, not for another site's
+  {
+    const n = seen.length
+    const post = (headers, body = JSON.stringify({ channel: 'settings:get', args: [] })) =>
+      request(port, { method: 'POST', path: '/bridge', headers: { Cookie: cookie, ...headers } }, body)
+    const plain = await post({ 'Content-Type': 'text/plain' })
+    check('a bridge call that is not declared JSON is refused', plain.status === 403)
+    const none = await post({})
+    check('and so is one with no content type', none.status === 403)
+    const cross = await post({ 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'cross-site' })
+    check('a cross-site browser request is refused', cross.status === 403)
+    check('none of them reached the handler', seen.length === n)
+    const same = await post({ 'Content-Type': 'application/json', 'Sec-Fetch-Site': 'same-origin', Origin: 'https://abc.trycloudflare.com' })
+    check('the page\'s own request goes through', same.status === 200)
+    check('bridge replies are not cacheable', same.headers['cache-control'] === 'no-store')
+    const hf = await call('settings:set-hf-token', ['hf_x'])
+    check('saved tokens cannot be replaced from a remote session', hf.status === 403)
+  }
 
   // ---- stop() with an event stream still open
   let streamEnded = false
@@ -225,6 +383,23 @@ try {
     req.on('error', reject)
   })
   check('an event stream is open', !!sse)
+
+  // ---- signing out ends every session
+  {
+    const get = await request(port, { method: 'GET', path: '/logout', headers: { Cookie: cookie } })
+    check('a link or image cannot sign anyone out', get.status === 405)
+    check('and the session still works afterwards', (await call('settings:get')).status === 200)
+    const foreign = await request(port, { method: 'POST', path: '/logout', headers: { Cookie: cookie, 'Sec-Fetch-Site': 'cross-site' } })
+    check('a cross-site sign-out is refused', foreign.status === 403 && (await call('settings:get')).status === 200)
+    const nobody = await request(port, { method: 'POST', path: '/logout' })
+    check('signing out without a session changes nobody else\'s', nobody.status === 302 && (await call('settings:get')).status === 200)
+    const out1 = await request(port, { method: 'POST', path: '/logout', headers: { Cookie: cookie } })
+    check('a sign-out clears the cookie', out1.status === 302 && /Max-Age=0/.test(String(out1.headers['set-cookie'])))
+    const after = await call('settings:get')
+    check('and the token that was issued no longer works', after.status === 401, String(after.status))
+    const again = await request(port, { method: 'POST', path: '/login', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 'password=correct%20horse%20battery')
+    check('signing in again works', again.status === 302)
+  }
 
   const done = await Promise.race([
     server.stop().then(() => 'stopped'),

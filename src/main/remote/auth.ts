@@ -152,6 +152,16 @@ function sessionKey(): string {
   return secrets.sessionKey
 }
 
+/**
+ * Signs every browser out. Sessions are stateless HMAC tokens, so the only way to end one early
+ * is to change the key they are signed with.
+ */
+export function revokeSessions(): void {
+  const secrets = readSecrets()
+  secrets.sessionKey = crypto.randomBytes(32).toString('hex')
+  writeSecrets(secrets)
+}
+
 export function issueSession(): string {
   const expires = Date.now() + SESSION_TTL_MS
   const nonce = crypto.randomBytes(12).toString('hex')
