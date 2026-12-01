@@ -213,7 +213,11 @@ try {
         arch.split(path.join(fs.realpathSync.native(real), '')).length - 1 === 3, arch)
     }
     const longDir = path.join(WORK, 'x'.repeat(120))
-    check('a long path is not cut short', describeCall('sqlite_execute', { database: path.join(longDir, 'a.db'), sql: 'select 1' }, WORK).includes(path.join(longDir, 'a.db')))
+    // The prompt shows the resolved path. Expected against the resolved work folder: on a CI runner the
+    // temp folder is an 8.3 short name (RUNNER~1) that resolving spells out in full.
+    const longShown = path.join(fs.realpathSync.native(WORK), 'x'.repeat(120), 'a.db')
+    const longPrompt = describeCall('sqlite_execute', { database: path.join(longDir, 'a.db'), sql: 'select 1' }, WORK)
+    check('a long path is not cut short', longPrompt.includes(longShown), longPrompt)
   }
 
   // ------------------------------------------------------------ allow exactly this
