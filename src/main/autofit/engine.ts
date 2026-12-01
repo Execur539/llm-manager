@@ -366,7 +366,9 @@ function isIntegrated(gpu: GpuDevice): boolean {
  * also holds devices the backend cannot use, such as an integrated GPU under CUDA.
  */
 export function usableDevices(hw: HardwareSnapshot): GpuDevice[] {
-  const hasDiscrete = hw.gpus.some((g) => g.totalVram > 0 && !/\bgraphics\b/i.test(g.name))
+  // One definition of "integrated" for both questions. A second, looser name test here once called
+  // an Arc A770 ("Graphics" in its name) integrated, so a UHD iGPU beside it still counted as usable.
+  const hasDiscrete = hw.gpus.some((g) => g.totalVram > 0 && !isIntegrated(g))
   return hw.gpus.filter((g) => usableForBackend(g, hw.backend, hasDiscrete))
 }
 
@@ -1612,9 +1614,7 @@ export function planFit(
    * the snapshot — an integrated GPU beside discrete cards is left out — so they cannot be paired
    * with `hardware.gpus` by position.
    */
-  const hasDiscrete = hw.gpus.some((g) => g.totalVram > 0 && !/\bgraphics\b/i.test(g.name))
-  const devices: PlanDevice[] = hw.gpus
-    .filter((g) => usableForBackend(g, hw.backend, hasDiscrete))
+  const devices: PlanDevice[] = usableDevices(hw)
     .map((g) => ({ index: g.index, name: g.name, totalVram: g.totalVram, freeVram: g.freeVram, measured: g.freeIsMeasured }))
   return {
     ...result,

@@ -115,18 +115,31 @@ class SummarizerService {
     }
     child.stdout?.on('data', capture)
     child.stderr?.on('data', capture)
-    child.on('exit', () => {
+    const forget = (): void => {
       if (this.child === child) {
         this.child = null
         this.handle = null
         this.key = null
       }
+    }
+    // A binary that cannot be started emits 'error' and never 'exit'. With no listener that is an
+    // uncaught exception in the main process; with one but no check, the wait below ran its full
+    // two minutes for a process that never existed.
+    let spawnFailure: Error | null = null
+    child.on('error', (err) => {
+      spawnFailure = err
+      forget()
     })
+    child.on('exit', forget)
 
     let healthy = false
     const deadline = Date.now() + 120_000
     while (Date.now() < deadline) {
-      if (child.exitCode !== null) throw new Error(`Summariser exited (${child.exitCode})\n${log.slice(-1000)}`)
+      if (spawnFailure) throw new Error(`Summariser could not be started: ${(spawnFailure as Error).message}`)
+      // A killed process has a null exit code and only `signalCode` set.
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`Summariser exited (${child.exitCode ?? child.signalCode})\n${log.slice(-1000)}`)
+      }
       if (generation !== this.generation) break
       healthy = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) })
         .then((r) => r.ok)
@@ -185,9 +198,18 @@ class SummarizerService {
     this.child = null
     this.handle = null
     this.key = null
-    if (!child || child.exitCode !== null) return
+    if (!child || child.exitCode !== null || child.signalCode !== null) return
     await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, 3000)
+      // A server that ignores the polite kill is ended outright rather than left holding its
+      // model's memory once this has returned.
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL')
+        } catch {
+          /* already gone */
+        }
+        resolve()
+      }, 3000)
       child.once('exit', () => {
         clearTimeout(timer)
         resolve()
