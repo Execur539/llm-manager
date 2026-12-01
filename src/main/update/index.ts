@@ -45,6 +45,7 @@ import {
   validateRelease,
   type PendingUpdate
 } from './install'
+import { errorMessage } from '@shared/format'
 
 /** Where the portable launcher unpacks the app. */
 function unpackCacheRoot(): string {
@@ -203,7 +204,7 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
       previousFailure
     }
   } catch (err) {
-    return { ...none, error: err instanceof Error ? err.message : String(err) }
+    return { ...none, error: errorMessage(err) }
   }
 }
 
@@ -253,7 +254,7 @@ export async function applyUpdate(
     if (!result.ok) onFailed?.(result.message)
     return result
   } catch (err) {
-    onFailed?.(err instanceof Error ? err.message : String(err))
+    onFailed?.(errorMessage(err))
     throw err
   } finally {
     if (!handedOver) installing = false
@@ -368,7 +369,7 @@ async function installUpdate(
     }
   } catch (err) {
     await discard()
-    const reason = err instanceof Error ? err.message : String(err)
+    const reason = errorMessage(err)
     logger.warn('update', 'download rejected', { version, reason })
     return { ok: false, message: `${reason.replace(/\.?$/, '.')} Nothing was changed.` }
   }
@@ -389,7 +390,7 @@ async function installUpdate(
     // is removed and this version carries on, rather than the call throwing with the file left behind.
     await discard()
     await clearPending()
-    const reason = err instanceof Error ? err.message : String(err)
+    const reason = errorMessage(err)
     logger.warn('update', 'could not record the pending update', { version, reason })
     return { ok: false, message: `The update could not be prepared (${reason.replace(/\.?$/, '')}). Nothing was changed.` }
   }
@@ -605,7 +606,7 @@ export async function repairShortcuts(): Promise<void> {
         if (shell.writeShortcutLink(link, 'update', { target: stub, args, cwd: path.dirname(stub), icon: stub, iconIndex: 0 })) retargeted++
       }
     } catch (err) {
-      logger.warn('update', 'could not repair a shortcut', { link, error: err instanceof Error ? err.message : String(err) })
+      logger.warn('update', 'could not repair a shortcut', { link, error: errorMessage(err) })
     }
   }
   if (forwarders || retargeted) logger.info('update', 'repaired shortcuts to an old copy of the app', { forwarders, retargeted })
@@ -684,7 +685,7 @@ export async function repairMisplacedUpdate(): Promise<void> {
     logger.warn('update', 'could not finish an update an older version installed in the wrong place', {
       from,
       to,
-      error: err instanceof Error ? err.message : String(err)
+      error: errorMessage(err)
     })
   }
 }

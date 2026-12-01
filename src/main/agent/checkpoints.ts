@@ -17,6 +17,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import { CHECKPOINTS_DIR } from '../storage/paths'
+import { errorMessage } from '@shared/format'
 
 /** A file larger than this is recorded, not copied. */
 const MAX_FILE_BYTES = 256 * 1024 * 1024
@@ -71,7 +72,7 @@ function errorCode(err: unknown): string | undefined {
 }
 
 function messageOf(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
+  return errorMessage(err)
 }
 
 /**

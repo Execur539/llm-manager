@@ -30,6 +30,7 @@ import { run } from '../storage/db'
 import { logger } from '../log'
 import { readBodyLimited, closeServer } from './http-util'
 import { PriorityQueue, corsVerdict, dialectOf, errorBody, mapFinish, streamErrorFrame, type Dialect } from './protocol'
+import { errorMessage } from '@shared/format'
 
 export interface ApiServerOptions {
   port: number
@@ -125,7 +126,7 @@ async function parseJson<T>(req: http.IncomingMessage): Promise<T> {
   try {
     return JSON.parse(raw) as T
   } catch (err) {
-    throw new BadRequest(`Request body is not valid JSON: ${err instanceof Error ? err.message : String(err)}`)
+    throw new BadRequest(`Request body is not valid JSON: ${errorMessage(err)}`)
   }
 }
 
@@ -258,7 +259,7 @@ export class ApiServer {
         const type = err instanceof BadRequest ? err.type : 'api_error'
         // Failures that never reached the queue (a malformed body, an oversized one) are still requests somebody made.
         logRequest(req.url?.split('?')[0] ?? '', null, 0, 0, 0, this.clientKind(req), req.socket.remoteAddress ?? 'unknown', status)
-        json(res, status, errorBody(dialectOf(req.url?.split('?')[0] ?? ''), err instanceof Error ? err.message : String(err), type))
+        json(res, status, errorBody(dialectOf(req.url?.split('?')[0] ?? ''), errorMessage(err), type))
       })
     })
 
@@ -404,7 +405,7 @@ export class ApiServer {
         vectors = await requestQueue.enqueue(client === 'local' ? 0 : 1, () => (embed ? embed(texts) : llama.embed(texts)))
       } catch (err) {
         if (!embed) throw err
-        const reason = err instanceof Error ? err.message : String(err)
+        const reason = errorMessage(err)
         const status = (err as { status?: unknown } | null)?.status
         // No status: the embedding model is missing or would not start, so the service is unavailable
         // (a 503, which clients rightly retry).
@@ -678,7 +679,7 @@ export class ApiServer {
   private failStream(res: http.ServerResponse, err: unknown, dialect: Dialect, signal: AbortSignal): number {
     const status = err instanceof BadRequest ? err.status : 500
     const type = err instanceof BadRequest ? err.type : 'api_error'
-    const message = err instanceof Error ? err.message : String(err)
+    const message = errorMessage(err)
     if (signal.aborted || res.destroyed || res.writableEnded) {
       if (!res.writableEnded) res.end()
       return 499

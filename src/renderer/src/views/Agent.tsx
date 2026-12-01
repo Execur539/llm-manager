@@ -51,6 +51,7 @@ import JumpToLatest from '../components/JumpToLatest'
 import { useStickToBottom } from '../lib/useStickToBottom'
 import EmptyState from '../components/EmptyState'
 import ParametersPanel, { ParamsToggle, useParamsPanel } from '../components/ParametersPanel'
+import { errorMessage as messageOf } from '@shared/format'
 
 /** A finished reply, with the point a save stopped in it marked, when it stopped part way. */
 function SavedReply({
@@ -505,7 +506,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
         // unless the user has gone to another session while the turn ran.
         if (openRef.current === startedOn) setMessages(session.messages)
       } catch (err) {
-        toast(err instanceof Error ? err.message : String(err), 'error')
+        toast(messageOf(err), 'error')
         /*
          * The cut above already happened on screen before the server ever saw the request, so a
          * rejection — no model loaded, another turn using the agent, the session having vanished
@@ -525,7 +526,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
       const edited = await invoke<AgentMessage>('agent:edit-message', activeId, id, content, reasoning)
       setMessages((prev) => prev.map((m) => (m.id === id ? edited : m)))
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), 'error')
+      toast(messageOf(err), 'error')
     }
   }
 
@@ -546,7 +547,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
     try {
       await invoke('agent:delete-message', activeId, id)
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), 'error')
+      toast(messageOf(err), 'error')
       // The optimistic cut was wrong if the server refused it — put the transcript back.
       const session = await invoke<{ messages: AgentMessage[] } | null>('chat:load', startedOn).catch(() => null)
       if (session && openRef.current === startedOn) setMessages(session.messages)
@@ -571,7 +572,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
       // The turn can outlast the user's stay on this session; its transcript is not for another's pane.
       if (openRef.current === startedOn) setMessages(session.messages)
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), 'error')
+      toast(messageOf(err), 'error')
     } finally {
       setRunning(activeId, false)
       await refreshSessions()
@@ -675,7 +676,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
                     : ''
                 toast(`${r.message}${saved}`, r.ok ? 'success' : 'info')
               } catch (err) {
-                toast(`Compaction failed: ${err instanceof Error ? err.message : String(err)}`, 'error')
+                toast(`Compaction failed: ${messageOf(err)}`, 'error')
               }
             }}
             title="Summarise older turns to free context"

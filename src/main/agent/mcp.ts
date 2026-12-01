@@ -22,6 +22,7 @@ import type { Tool, ToolContext } from './tools/base'
 import { app } from 'electron'
 import { all, run } from '../storage/db'
 import { killTree } from './tools/exec'
+import { errorMessage } from '@shared/format'
 
 const PROTOCOL_VERSION = '2025-06-18'
 /** Most pages of tools/list followed, so a server that never stops paging cannot hold a connect forever. */
@@ -171,7 +172,7 @@ export class McpConnection {
       this.lastError = null
     } catch (err) {
       this.connected = false
-      const message = err instanceof Error ? err.message : String(err)
+      const message = errorMessage(err)
       // A server that fails to start usually says why on stderr and nowhere else.
       const tail = this.stderr.trim().slice(-500)
       this.lastError = tail ? `${message}\n${tail}` : message
@@ -592,7 +593,7 @@ class McpManager {
       try {
         await conn.connect()
       } catch (err) {
-        return { id: config.id, name: config.name, ok: false, tools: 0, error: err instanceof Error ? err.message : String(err) }
+        return { id: config.id, name: config.name, ok: false, tools: 0, error: errorMessage(err) }
       } finally {
         this.starting.delete(conn)
       }

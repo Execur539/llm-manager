@@ -8,6 +8,7 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import NumberField from '../components/NumberField'
 import Meter from '../components/Meter'
 import { Toolbar } from '../lib/shell'
+import { errorMessage as messageOf } from '@shared/format'
 
 interface McpStatus {
   id: string
@@ -1158,7 +1159,7 @@ export default function Settings({
                       setNewLogin({ name: '', username: '', password: '', url: '' })
                       await refresh()
                     } catch (err) {
-                      setInfo(`Could not save the login: ${err instanceof Error ? err.message : String(err)}`)
+                      setInfo(`Could not save the login: ${messageOf(err)}`)
                     }
                   }}
                   data-testid="login-save"

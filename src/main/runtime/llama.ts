@@ -34,6 +34,7 @@ import { DEFAULT_TEMPERATURE, DEFAULT_TOP_P, SAMPLING_FIELDS, type SamplingOptio
 import { draftModuleArgs, SIDECAR_MAX_DRAFT } from '../models/draft-module'
 import { MEDIA_MARKER } from './state-cache'
 import { missingComponentMessage } from '../../shared/vendor'
+import { errorMessage } from '@shared/format'
 
 /**
  * Environment for llama-server from the runtime settings.
@@ -1219,7 +1220,7 @@ export class LlamaRuntime extends EventEmitter {
           // Grammar-constrained output should not land here, but a template-native handler can
           // still emit something unparsable. Running the tool with no arguments told the model
           // only that a path or a command was missing; saying what was wrong lets it fix the call.
-          invalid = `${err instanceof Error ? err.message : String(err)} — received: ${c.args.slice(0, 400)}`
+          invalid = `${errorMessage(err)} — received: ${c.args.slice(0, 400)}`
         }
         yield { type: 'tool_call', call: { id: c.id, name: c.name, args: parsed, ...(invalid ? { invalid } : {}) } }
       }

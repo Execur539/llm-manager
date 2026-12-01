@@ -27,6 +27,7 @@ import { installCrashHandlers, logger } from './log'
 import { TRAY_ICON } from './tray-icon'
 import { isAppUrl, isSafeExternalUrl } from './storage/inputs'
 import { pathToFileURL } from 'node:url'
+import { errorMessage } from '@shared/format'
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -579,7 +580,7 @@ app.whenReady().then(startApp).catch((err: unknown) => {
   if (mainWindow && !mainWindow.isDestroyed()) return
   dialog.showErrorBox(
     'LLM Manager could not start',
-    `${err instanceof Error ? err.message : String(err)}
+    `${errorMessage(err)}
 
 Details are in the log folder:
 ${LOGS_DIR}`

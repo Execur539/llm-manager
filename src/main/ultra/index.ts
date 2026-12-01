@@ -25,6 +25,7 @@
 
 import { llama, estimateTokens, type ChatMessage, type CompletionOptions } from '../runtime/llama'
 import { logger } from '../log'
+import { errorMessage } from '@shared/format'
 
 export interface UltraConfig {
   samples: number
@@ -195,7 +196,7 @@ export async function forcedSample(
       // failing (the prompt now holds the whole first thought and can outgrow the context), and a
       // complete answer is already in hand.
       if (base.signal?.aborted) throw err
-      logger.warn('ultra', `sample ${index + 1}: continuing the thinking failed (${err instanceof Error ? err.message : String(err)}), keeping what it had`)
+      logger.warn('ultra', `sample ${index + 1}: continuing the thinking failed (${errorMessage(err)}), keeping what it had`)
       break
     }
 

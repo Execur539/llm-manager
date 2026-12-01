@@ -15,6 +15,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool, ToolContext } from './base'
 import { schema, str, int, bool, asBool, clampInt } from './base'
+import { errorMessage } from '@shared/format'
 
 const exec = promisify(execFile)
 
@@ -105,7 +106,7 @@ async function git(args: string[], ctx: ToolContext, readOnly = false): Promise<
     // git uses exit codes to mean things — 1 from `diff --quiet` is "there are changes" — so its
     // own output is far more useful to the model than the exit status.
     const detail = `${e.stdout ?? ''}${e.stderr ?? ''}`.trim()
-    throw new Error(detail || (err instanceof Error ? err.message : String(err)))
+    throw new Error(detail || (errorMessage(err)))
   }
 }
 

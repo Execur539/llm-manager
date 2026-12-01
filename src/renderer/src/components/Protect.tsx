@@ -13,6 +13,7 @@ import { invoke } from '../lib/api'
 import { toast } from '../lib/store'
 import { useModal } from '../lib/useModal'
 import Icon from './Icon'
+import { errorMessage } from '@shared/format'
 
 export type ProtectKind = 'chat' | 'collection'
 
@@ -26,7 +27,7 @@ const nounOf = (kind: ProtectKind, agent?: boolean): string =>
   kind === 'collection' ? 'collection' : agent ? 'session' : 'conversation'
 
 function errorText(err: unknown): string {
-  const raw = err instanceof Error ? err.message : String(err)
+  const raw = errorMessage(err)
   // Electron prefixes what a handler threw with where it came from; only the reason is for people.
   return raw.replace(/^Error invoking remote method '[^']+': (Error: )?/, '')
 }

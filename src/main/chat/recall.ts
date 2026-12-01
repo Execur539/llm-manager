@@ -25,6 +25,7 @@ import vm from 'node:vm'
 import type { AgentMessage, ToolDefinition } from '@shared/types'
 import type { ContentPart } from '../runtime/llama'
 import { callDetail, safeSlice } from './quick-compact'
+import { errorMessage } from '@shared/format'
 
 // The same shapes agent/tools/base builds; written out here so this file imports nothing of the app.
 const schema = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required })
@@ -249,7 +250,7 @@ function byRegex(units: Unit[], pattern: string, context: number): Hit[] | strin
   try {
     re = new RegExp(pattern, 'i')
   } catch (err) {
-    return `That is not a valid regular expression: ${err instanceof Error ? err.message : String(err)}`
+    return `That is not a valid regular expression: ${errorMessage(err)}`
   }
   const box = vm.createContext({ re, lines: [] as string[], out: [] as number[] })
   const script = new vm.Script('out = lines.map((l) => { const m = re.exec(l.length > 4000 ? l.slice(0, 4000) : l); return m ? m.index : -1 })')

@@ -29,6 +29,7 @@ import { getFreednsToken } from './auth'
 import { logger } from '../log'
 import { createLock, writeFileAtomic } from './lock'
 import { remoteWeb } from './web'
+import { errorMessage } from '@shared/format'
 
 const CERT_DIR = path.join(APPDATA_DIR, 'certs')
 const ACCOUNT_KEY_FILE = path.join(CERT_DIR, 'account.key')
@@ -91,7 +92,7 @@ export async function updateFreedns(token?: string | null): Promise<DdnsResult> 
       message: ok ? `${text}${ip ? ` (public IP ${ip})` : ''}` : `FreeDNS said: ${text}`
     }
   } catch (err) {
-    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+    return { ok: false, message: errorMessage(err) }
   }
 }
 
@@ -294,7 +295,7 @@ class CertificateManager extends EventEmitter {
           await this.obtain(domain, email, { force: true })
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = errorMessage(err)
         logger.warn('remote', 'certificate renewal failed', { domain, message })
         // Not 'error': an EventEmitter throws on that name when nothing listens for it, and this
         // runs from a timer, so the throw would have surfaced as an unhandled rejection.
@@ -325,7 +326,7 @@ certificates.on('issued', (info: CertificateInfo) => {
     remoteWeb.reloadTls(info.certPath)
     logger.info('remote', 'serving the renewed certificate', { domain: info.domain })
   } catch (err) {
-    logger.warn('remote', 'could not load the renewed certificate', { message: err instanceof Error ? err.message : String(err) })
+    logger.warn('remote', 'could not load the renewed certificate', { message: errorMessage(err) })
   }
 })
 

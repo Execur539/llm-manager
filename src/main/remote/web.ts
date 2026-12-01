@@ -28,6 +28,7 @@ import {
   revokeSessions
 } from './auth'
 import { readBodyLimited, closeServer } from '../api/http-util'
+import { errorMessage } from '@shared/format'
 
 /**
  * Where a bridge call came from.
@@ -336,7 +337,7 @@ export class RemoteWebServer {
           return
         }
         res.writeHead(500, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
+        res.end(JSON.stringify({ error: errorMessage(err) }))
       })
     }
 
@@ -524,7 +525,7 @@ export class RemoteWebServer {
         res.end(JSON.stringify({ result }))
       } catch (err) {
         res.writeHead(200, { 'Content-Type': 'application/json', ...noStore })
-        res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
+        res.end(JSON.stringify({ error: errorMessage(err) }))
       }
       return
     }

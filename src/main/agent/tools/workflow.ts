@@ -11,6 +11,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { Tool, ToolContext } from './base'
 import { schema, str, int, asBool, readTextStrict, matchLineEndings, clampInt } from './base'
+import { errorMessage } from '@shared/format'
 
 function resolve(cwd: string, p: string): string {
   return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd, p)
@@ -150,7 +151,7 @@ const readManyFiles: Tool = {
         sections.push(section)
       } catch (err) {
         // One unreadable file must not lose the other thirty-nine.
-        sections.push(`===== ${file} =====\n(could not read: ${err instanceof Error ? err.message : String(err)})`)
+        sections.push(`===== ${file} =====\n(could not read: ${errorMessage(err)})`)
       }
     }
 
