@@ -77,7 +77,7 @@ export default function Dashboard({
       <Toolbar title="Dashboard" />
 
       {vendor && vendor.missing.length > 0 && (
-        <div className="card" style={{ borderColor: '#5a4515' }}>
+        <div className="card warn-card">
           <div className="card-title">
             Setup incomplete <span className="badge warn">{vendor.missing.length} missing</span>
           </div>

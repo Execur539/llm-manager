@@ -117,7 +117,7 @@ export default function Documents(): JSX.Element {
       </p>
 
       {error && (
-        <div className="card" style={{ borderColor: '#5c2626' }}>
+        <div className="card bad-card">
           <span className="badge bad">error</span> {error}
         </div>
       )}

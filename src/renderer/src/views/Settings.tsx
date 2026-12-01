@@ -243,7 +243,7 @@ export default function Settings({
           {info && <div className="card note">{info}</div>}
 
           {missing.length > 0 && (
-            <div className="card" style={{ borderColor: '#5a4515' }}>
+            <div className="card warn-card">
               <div className="card-title">
                 Bundled components missing <span className="badge warn">{missing.length}</span>
               </div>
@@ -1242,7 +1242,7 @@ export default function Settings({
               * app would simply be repeating a claim it did not honour.
               */}
             {update?.previousFailure && (
-              <div className="card" style={{ marginTop: 12, borderColor: '#5c2626' }}>
+              <div className="card bad-card" style={{ marginTop: 12 }}>
                 <div className="card-title">
                   The last update did not finish
                   <span className="badge bad">not applied</span>
