@@ -128,7 +128,7 @@ import * as protection from './protect/convert'
 import { keyOf, osKeyStoreAvailable, readOpen, recordOf, statusOf, type Owner, type OwnerKind } from './protect/keys'
 import { exportFilename, uniquePath } from './storage/filenames'
 import { copyAtomic } from './storage/copy-atomic'
-import { safeExtension, validHfRepo, repoFolderName, clampLimit, cleanTag } from './storage/inputs'
+import { safeExtension, validHfRepo, repoFolderName, clampLimit, cleanTag, hfSubfolders, repeatedBaseNames } from './storage/inputs'
 import { reasoningRequestFields, isUltra, sendableChoice, type ReasoningChoice } from './models/reasoning'
 import { ultraSamples, sampleTemperatures, planSynthesisMessages, planPreamble } from './ultra'
 import { checkForUpdate, applyUpdate } from './update'
@@ -2464,36 +2464,59 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       )
     }
 
-    const dir = path.join(modelsDir(), repoFolderName(repo))
+    const repoDir = path.join(modelsDir(), repoFolderName(repo))
     downloadQueue.setToken(getHfToken())
-    // Every part of the variant, not just the one a caller happened to click — this is the fix
-    // for "part 1 of 8" being its own downloadable-looking row with no indication that seven more
-    // were needed before the model would actually load.
-    const queued = variant.parts.map((file) =>
-      downloadQueue.enqueue({
-        repo,
-        filename: path.basename(file.filename),
-        url: file.url,
-        dest: path.join(dir, path.basename(file.filename)),
-        bytesTotal: file.bytes,
-        sha256: file.sha256
-      })
-    )
+    /*
+     * Files go in one folder per repo, as they always have, so a projector sits beside its model.
+     * The exception is a repo that holds two files of the same name in different folders (a
+     * `BF16/model.gguf` and a `Q8_0/model.gguf`): saved flat they would be written over each other,
+     * so that variant keeps its folder from the repo.
+     */
+    const repeated = repeatedBaseNames(files.map((f) => f.filename))
+    const first = variant.parts[0]
+    const dir = repeated.has(path.basename(first.filename).toLowerCase())
+      ? path.join(repoDir, ...hfSubfolders(first.filename))
+      : repoDir
 
-    // Multimodal models are useless without their projector, so fetch it automatically.
-    // Unless the caller has no use for one: a compaction helper only ever reads text.
-    const mmproj = options?.skipProjector ? null : findMmprojFor(files)
-    if (mmproj) {
-      queued.push(
-        downloadQueue.enqueue({
-          repo,
-          filename: path.basename(mmproj.filename),
-          url: mmproj.url,
-          dest: path.join(dir, path.basename(mmproj.filename)),
-          bytesTotal: mmproj.bytes,
-          sha256: mmproj.sha256
-        })
-      )
+    const already = new Set(downloadQueue.list().map((d) => d.id))
+    const queued: ReturnType<typeof downloadQueue.enqueue>[] = []
+    try {
+      // Every part of the variant, not just the one a caller happened to click — this is the fix
+      // for "part 1 of 8" being its own downloadable-looking row with no indication that seven more
+      // were needed before the model would actually load.
+      for (const file of variant.parts) {
+        queued.push(
+          downloadQueue.enqueue({
+            repo,
+            filename: path.basename(file.filename),
+            url: file.url,
+            dest: path.join(dir, path.basename(file.filename)),
+            bytesTotal: file.bytes,
+            sha256: file.sha256
+          })
+        )
+      }
+
+      // Multimodal models are useless without their projector, so fetch it automatically.
+      // Unless the caller has no use for one: a compaction helper only ever reads text.
+      const mmproj = options?.skipProjector ? null : findMmprojFor(files)
+      if (mmproj) {
+        queued.push(
+          downloadQueue.enqueue({
+            repo,
+            filename: path.basename(mmproj.filename),
+            url: mmproj.url,
+            dest: path.join(dir, path.basename(mmproj.filename)),
+            bytesTotal: mmproj.bytes,
+            sha256: mmproj.sha256
+          })
+        )
+      }
+    } catch (err) {
+      // A part that cannot be queued (its destination is already taken by a different file) leaves
+      // no half of the variant behind: what this call started is removed again.
+      for (const item of queued) if (!already.has(item.id)) downloadQueue.remove(item.id)
+      throw err
     }
     return queued
   },

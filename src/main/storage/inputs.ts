@@ -33,6 +33,36 @@ export function repoFolderName(repo: string): string {
   return repo.replace(/\//g, '__')
 }
 
+/**
+ * The folders of a repo file's path (`Q4_K_M/model.gguf` gives `['Q4_K_M']`), or none when they are
+ * not safe to create under the models folder.
+ *
+ * The repo's listing is data from a server: a dot segment, a drive letter or a character Windows
+ * does not allow in a name means the file is saved without its folders, as it always was.
+ */
+export function hfSubfolders(filename: string): string[] {
+  const parts = String(filename).split('/')
+  parts.pop()
+  if (parts.length === 0 || parts.length > 4) return []
+  // Segments are checked against what Windows allows in a name: no dot-only name, no separator,
+  // drive colon, wildcard or control character, and no trailing dot or space.
+  const bad = /[\\:*?"<>|\u0000-\u001f]/
+  const ok = (p: string): boolean => p.length > 0 && p.length <= 100 && !/^\.+$/.test(p) && !bad.test(p) && !/[. ]$/.test(p)
+  return parts.every(ok) ? parts : []
+}
+
+/** The file names (lower-cased, as Windows compares them) that more than one path in a repo ends in. */
+export function repeatedBaseNames(filenames: string[]): Set<string> {
+  const seen = new Set<string>()
+  const repeated = new Set<string>()
+  for (const f of filenames) {
+    const base = String(f).split('/').pop()!.toLowerCase()
+    if (seen.has(base)) repeated.add(base)
+    seen.add(base)
+  }
+  return repeated
+}
+
 /** A row count for a LIMIT clause: a whole number from 1 to `max`, `fallback` when unusable. */
 export function clampLimit(value: unknown, fallback = 100, max = 1000): number {
   const n = typeof value === 'number' ? value : Number(value)

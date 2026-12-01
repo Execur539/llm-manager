@@ -66,6 +66,15 @@ try {
   check('a non-string is refused', inputs.validHfRepo({ x: 1 }) === null)
   check('the folder name flattens the slash', inputs.repoFolderName('a/b') === 'a__b')
 
+  check('a repo folder in a file path is kept', JSON.stringify(inputs.hfSubfolders('Q8_0/model.gguf')) === '["Q8_0"]')
+  check('a file at the top has no folder', inputs.hfSubfolders('model.gguf').length === 0)
+  check('a parent-folder segment is not kept', inputs.hfSubfolders('../x/model.gguf').length === 0 && inputs.hfSubfolders('a/../model.gguf').length === 0)
+  check('a drive or stream colon is not kept', inputs.hfSubfolders('C:/model.gguf').length === 0 && inputs.hfSubfolders('a:b/model.gguf').length === 0)
+  check('a backslash or a trailing dot is not kept', inputs.hfSubfolders('a\\b/model.gguf').length === 0 && inputs.hfSubfolders('a./model.gguf').length === 0)
+  const rep = inputs.repeatedBaseNames(['BF16/model.gguf', 'Q8_0/Model.GGUF', 'Q4/other.gguf', 'readme.md'])
+  check('the same file name in two folders is spotted, in any case', rep.size === 1 && rep.has('model.gguf'))
+  check('names that are all different repeat nothing', inputs.repeatedBaseNames(['a/x-1.gguf', 'b/x-2.gguf']).size === 0)
+
   check('a normal limit passes', inputs.clampLimit(50) === 50)
   check('minus one does not mean every row', inputs.clampLimit(-1) === 1)
   check('a huge limit is capped', inputs.clampLimit(1e9) === 1000)
