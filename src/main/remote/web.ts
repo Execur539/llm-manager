@@ -430,7 +430,11 @@ export class RemoteWebServer {
       }
       const body = await readBody(req, 4096)
       const password = new URLSearchParams(body).get('password') ?? ''
-      if (verifyPassword(password)) {
+      // Counted before the check and cleared on success: the hash runs off the main thread, so a
+      // burst of simultaneous attempts would otherwise all pass the lockout test above before the
+      // first failure was recorded.
+      recordFailure(ip)
+      if (await verifyPassword(password)) {
         recordSuccess(ip)
         const token = issueSession()
         res.writeHead(302, {
@@ -441,7 +445,6 @@ export class RemoteWebServer {
         res.end()
         return
       }
-      recordFailure(ip)
       res.writeHead(401, { 'Content-Type': 'text/html', 'Content-Security-Policy': PAGE_CSP, ...noStore })
       res.end(loginPage('Incorrect password.'))
       return

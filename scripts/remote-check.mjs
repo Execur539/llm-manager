@@ -120,7 +120,7 @@ const { setPassword } = auth
   check('every setter does the same', threwKey && fs.readFileSync(secretsFile).equals(damaged))
   check('the getters degrade to not set instead of throwing', auth.getHfToken() === null && auth.getApiKey() === null && auth.hasPassword() === false)
   check('a session cannot verify while the key is unreadable', auth.verifySession('9999999999999.abc.def') === false)
-  check('and a login attempt simply fails', auth.verifyPassword('anything at all') === false)
+  check('and a login attempt simply fails', (await auth.verifyPassword('anything at all')) === false)
   fs.writeFileSync(secretsFile, '')
   auth.setHfToken('hf_third')
   check('an empty file holds nothing to lose and is written normally', auth.getHfToken() === 'hf_third')
@@ -406,6 +406,14 @@ try {
     check('and the token that was issued no longer works', after.status === 401, String(after.status))
     const again = await request(port, { method: 'POST', path: '/login', headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }, 'password=correct%20horse%20battery')
     check('signing in again works', again.status === 302)
+
+    // Wrong passwords from one address (behind a tunnel the address is Cloudflare's header), all at once.
+    const guess = () =>
+      request(port, { method: 'POST', path: '/login', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': '9.9.9.9' } }, 'password=wrong%20wrong%20wrong')
+    const burst = await Promise.all(Array.from({ length: 12 }, guess))
+    check('a burst of simultaneous wrong guesses is cut off by the lockout', burst.filter((r) => r.status === 429).length > 0 || (await guess()).status === 429, burst.map((r) => r.status).join(','))
+    const other = await request(port, { method: 'POST', path: '/login', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'CF-Connecting-IP': '8.8.8.8' } }, 'password=correct%20horse%20battery')
+    check('and another address can still sign in', other.status === 302)
   }
 
   const done = await Promise.race([

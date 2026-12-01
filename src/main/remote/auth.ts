@@ -126,10 +126,17 @@ export function setPassword(password: string): void {
   writeSecrets(secrets)
 }
 
-export function verifyPassword(password: string): boolean {
+/**
+ * Whether the password is the saved one. The hash runs on the thread pool: a sign-in attempt used
+ * to block the main process (every window, every stream) for the length of an scrypt.
+ */
+export async function verifyPassword(password: string): Promise<boolean> {
   const s = readOnly<Secrets>({}, (x) => x)
   if (!s.passwordHash || !s.passwordSalt) return false
-  const candidate = Buffer.from(scrypt(password, s.passwordSalt))
+  const derived = await new Promise<Buffer>((resolve, reject) =>
+    crypto.scrypt(password, s.passwordSalt as string, SCRYPT_PARAMS.keylen, { N: SCRYPT_PARAMS.N, r: SCRYPT_PARAMS.r, p: SCRYPT_PARAMS.p }, (err, key) => (err ? reject(err) : resolve(key)))
+  )
+  const candidate = Buffer.from(derived.toString('hex'))
   const stored = Buffer.from(s.passwordHash)
   return candidate.length === stored.length && crypto.timingSafeEqual(candidate, stored)
 }
