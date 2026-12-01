@@ -159,7 +159,8 @@ const RENAME_BUSY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
  * that lasts. Parked at once as "could not write to disk", the row waited for the user to press
  * Resume on a download that was complete and verified. This retries those codes with a short
  * back-off (about fifteen seconds in all) and only then gives the error up; any other error, and
- * a pause or cancel, stop it at once.
+ * a pause or cancel, stop it at once (a pause during the wait ends it with the last error, which the
+ * caller reads as the stop it is, and the file is not moved).
  */
 export async function renameWithRetry(
   from: string,
@@ -174,11 +175,16 @@ export async function renameWithRetry(
   const tries = opts.tries ?? 20
   const delay = opts.delayMs ?? 750
   const rename = opts.rename ?? ((a, b) => fsp.rename(a, b))
+  let lastError: unknown
   for (let attempt = 1; ; attempt++) {
+    // After a wait that a pause or cancel cut short, nothing may move the file: a rename that went
+    // through now would finish a download the user has just stopped.
+    if (attempt > 1 && opts.signal?.aborted) throw lastError
     try {
       await rename(from, to)
       return
     } catch (err) {
+      lastError = err
       const code = (err as { code?: unknown } | null)?.code
       const busy = typeof code === 'string' && RENAME_BUSY_CODES.has(code)
       if (!busy || attempt >= tries || opts.signal?.aborted) throw err

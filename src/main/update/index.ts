@@ -232,7 +232,9 @@ function gb(n: number): string {
  */
 export async function applyUpdate(
   url: string,
-  onProgress: (p: { done: number; total: number }) => void
+  onProgress: (p: { done: number; total: number }) => void,
+  /** Told once when the install that was run (not one refused for another being under way) did not hand over. */
+  onFailed?: (message: string) => void
 ): Promise<{ ok: boolean; message: string }> {
   /*
    * One install at a time.
@@ -248,7 +250,11 @@ export async function applyUpdate(
   try {
     const result = await installUpdate(url, onProgress)
     handedOver = result.ok
+    if (!result.ok) onFailed?.(result.message)
     return result
+  } catch (err) {
+    onFailed?.(err instanceof Error ? err.message : String(err))
+    throw err
   } finally {
     if (!handedOver) installing = false
   }

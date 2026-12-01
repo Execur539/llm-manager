@@ -604,9 +604,9 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
 
   // Tool calls already saved as messages, plus any still streaming this turn.
   const persistedCallIds = new Set(messages.flatMap((m) => (m.toolCalls ?? []).map((c) => c.id)))
-  // Only while the turn runs: a finished call is a stored tool message by then, and a call whose
-  // message was deleted would otherwise come back below the transcript as a live card.
-  const unsavedCalls = running ? liveToolCalls.filter((entry) => !persistedCallIds.has(entry.call.id)) : []
+  // The store drops a turn's live calls when the turn ends (see endToolCalls), so a call whose message
+  // was deleted does not come back here as a card.
+  const unsavedCalls = liveToolCalls.filter((entry) => !persistedCallIds.has(entry.call.id))
 
   /*
    * There is an answer to continue when the transcript ends on something the model produced.

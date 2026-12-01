@@ -347,6 +347,12 @@ section('Saved states: orphans left by a crash are swept, live ones are not')
   check('a save that is being written now stays', fs.existsSync(savingNow))
   check('a state file whose record is about to be written stays', fs.existsSync(justRenamed))
   check('files that are not states are not touched', fs.existsSync(unrelated))
+  check('a launch sweep (age limit 0) removes a fresh plain-text save left by a cut-short quit', (() => {
+    const left = touch(`${stem('chat:g')}.next.bin`, false)
+    const opened = touch(`${stem('chat:g')}.open.bin`, false)
+    sc.sweepOrphans(dir, Date.now(), 0)
+    return !fs.existsSync(left) && !fs.existsSync(opened) && sc.readMeta(dir, 'chat:live') !== null
+  })())
   check('pruning sweeps too', (() => {
     touch(`${stem('chat:f')}.next.bin`, true)
     sc.prune(dir, 1 << 30, new Set())

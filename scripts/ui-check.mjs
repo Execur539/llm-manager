@@ -274,6 +274,26 @@ try {
     await store.installUpdate(null, 0)
     check('a rejected call is reported without the IPC wrapper', store.streamSnapshot().updateProgress === null && store.streamSnapshot().updateError === 'offline')
     globalThis.window.api.invoke = real
+
+    // A surface that did not start the install only sees the broadcast frames.
+    emitted['update:progress']({ done: 100, total: 900 })
+    check('a broadcast progress frame shows with no install started here', store.streamSnapshot().updateProgress?.done === 100)
+    emitted['update:failed']({ message: 'Disk full' })
+    check('a broadcast failure ends it and keeps the reason', store.streamSnapshot().updateProgress === null && store.streamSnapshot().updateError === 'Disk full')
+    store.clearUpdateError()
+    check('a new check forgets the failure', store.streamSnapshot().updateError === null)
+  }
+
+  // ---- store: a live tool call is for the turn that streams it
+  console.log('tool calls')
+  {
+    emitted['agent:tool-call']({ sessionId: 'tc1', call: { id: 'call-1', name: 'read_file', args: {} } })
+    check('a call shows while the turn streams, whichever surface started it', store.streamSnapshot().toolCalls.tc1?.length === 1)
+    emitted['agent:done']({ sessionId: 'tc1' })
+    check('and is gone when the turn ends, so a deleted message cannot bring it back', (store.streamSnapshot().toolCalls.tc1 ?? []).length === 0)
+    emitted['agent:tool-call']({ sessionId: 'tc2', call: { id: 'call-2', name: 'read_file', args: {} } })
+    emitted['agent:error']({ sessionId: 'tc2', message: 'boom' })
+    check('an error ends them too', (store.streamSnapshot().toolCalls.tc2 ?? []).length === 0)
   }
 } finally {
   fs.rmSync(work, { recursive: true, force: true })

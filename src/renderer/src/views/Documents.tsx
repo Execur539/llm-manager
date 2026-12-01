@@ -74,6 +74,9 @@ export default function Documents(): JSX.Element {
 
   // Reads a collection's documents; applies them only if it is still the open one and the latest read.
   const loadDocs = async (collectionId: string): Promise<void> => {
+    // A read for a collection that is no longer shown must not take a token: that would make the
+    // answer of the read for the one that is shown count as out of date, and drop it.
+    if (openRef.current !== collectionId) return
     const token = docRequests.current.next()
     try {
       const docs = await invoke<DocumentRecord[]>('rag:documents', { collectionId })

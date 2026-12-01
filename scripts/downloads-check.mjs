@@ -182,7 +182,7 @@ try {
     await sleep(20)
     ac.abort()
     const stopped = await Promise.race([paused, sleep(2000).then(() => 'still waiting')])
-    check('a pause stops the waiting at once', stopped?.code === 'EPERM' && calls === 2, `${stopped?.code ?? stopped} after ${calls} calls`)
+    check('a pause stops the waiting at once and does not try the rename again', stopped?.code === 'EPERM' && calls === 1, `${stopped?.code ?? stopped} after ${calls} calls`)
 
     const src = path.join(models, 'rename-src.txt')
     const dst = path.join(models, 'rename-dst.txt')

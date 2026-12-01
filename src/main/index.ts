@@ -21,7 +21,7 @@ import { apiServer } from './api/server'
 import { remoteWeb } from './remote/web'
 import { llama } from './runtime/llama'
 import { vendorDiagnostics } from './runtime/binaries'
-import { handlers, invokeBridge, setEmitter, setLibrary, shutdown, modelsDir, libraryFolders, startHardwareRefresh, stopHardwareRefresh } from './bridge'
+import { handlers, invokeBridge, setEmitter, setLibrary, shutdown, modelsDir, libraryFolders, startHardwareRefresh, stopHardwareRefresh, sweepSavedStatesAtLaunch, SHUTDOWN_LIMIT_MS } from './bridge'
 import { handleMediaProtocol } from './chat/media'
 import { installCrashHandlers, logger } from './log'
 import { TRAY_ICON } from './tray-icon'
@@ -511,7 +511,9 @@ async function startApp(): Promise<void> {
    */
   downloadQueue.on('update', (list) => emitToSurfaces('downloads:update', list))
   downloadQueue.on('completed', () => {
-    void scanLibrary(libraryFolders()).then((models) => {
+    sweepSavedStatesAtLaunch()
+
+  void scanLibrary(libraryFolders()).then((models) => {
       setLibrary(models)
       emitToSurfaces('library:update', models)
     })
@@ -590,9 +592,6 @@ app.on('window-all-closed', () => {
   if (process.platform === 'darwin') return
   if (loadSettings().ui.closeAction === 'quit') app.quit()
 })
-
-/** Longest the app waits for its children to stop before leaving anyway. */
-const SHUTDOWN_LIMIT_MS = 10_000
 
 app.on('before-quit', (event) => {
   if (shuttingDown) {

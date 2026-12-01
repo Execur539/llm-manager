@@ -502,12 +502,18 @@ export const ELEVATED_MAX_CHARS = 9000
  * would have used, so a relative path means the same thing in both. Without it
  * `Remove-Item .\build -Recurse` or `Get-ChildItem *.log | Remove-Item` acted on System32, as
  * administrator. If the folder is gone the script stops there and the error is in the log.
+ *
+ * Set-Location moves PowerShell's own location, which cmdlets use. .NET calls resolve a relative
+ * path against the process's current directory instead, so that is set to the same folder too
+ * (`[IO.File]::ReadAllText('x.txt')` would otherwise look in System32). Neither covers a mapped
+ * drive letter: the elevated token does not see drives mapped without elevation, so `cwd` should
+ * be passed through elevatedWorkingFolder first.
  */
 export function buildElevatedLauncher(command: string, outputPath: string, cwd: string): { launcher: string; encoded: string } {
   // Every character PowerShell reads as a single quote is doubled, not only the ASCII one.
   const quote = psLiteral
   const body =
-    `$ProgressPreference = 'SilentlyContinue'\r\n& {\r\nSet-Location -LiteralPath ${quote(cwd)} -ErrorAction Stop\r\n${command}\r\n} *>&1 | ` +
+    `$ProgressPreference = 'SilentlyContinue'\r\n& {\r\nSet-Location -LiteralPath ${quote(cwd)} -ErrorAction Stop\r\n[Environment]::CurrentDirectory = (Get-Location).ProviderPath\r\n${command}\r\n} *>&1 | ` +
     `Out-File -FilePath ${quote(outputPath)} -Encoding utf8 -Width 4096\r\n`
   const encoded = Buffer.from(body, 'utf16le').toString('base64')
   const launcher =
@@ -515,6 +521,29 @@ export function buildElevatedLauncher(command: string, outputPath: string, cwd: 
     `'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}'; ` +
     `Write-Output "[elevated exit code $($p.ExitCode)]" } catch { Write-Output "[not run] $($_.Exception.Message)"; exit 1 }`
   return { launcher, encoded }
+}
+
+/**
+ * The folder to give an elevated script as its working folder.
+ *
+ * A drive letter mapped to a network share (or made with `subst`) belongs to the logon session of
+ * the ordinary token, and the elevated one does not see it unless EnableLinkedConnections is set,
+ * so `Set-Location Z:\proj` there failed before the command ran, whatever the command was. The
+ * folder is resolved to what the letter stands for, which is a UNC path for a share. A folder that
+ * cannot be resolved, or one on a local drive, is returned as it was.
+ */
+export function elevatedWorkingFolder(cwd: string, realpath: (p: string) => string = (p) => fs.realpathSync.native(p)): string {
+  try {
+    const real = realpath(cwd)
+    const share = /^\\\\\?\\UNC\\(.+)$/i.exec(real)
+    if (share) return `\\\\${share[1]}`
+    const local = /^\\\\\?\\([a-z]:\\.*)$/i.exec(real)
+    // Another letter than the one it was given: a subst drive, which the elevated token does not see either.
+    if (local && local[1][0].toLowerCase() !== cwd[0]?.toLowerCase()) return local[1]
+  } catch {
+    // Not there, or not readable: the script's own Set-Location reports it.
+  }
+  return cwd
 }
 
 /**
@@ -550,7 +579,7 @@ const runElevated: Tool = {
     const dir = agentScratchDir()
     const id = crypto.randomBytes(6).toString('hex')
     const output = path.join(dir, `elevated-${id}.log`)
-    const { launcher } = buildElevatedLauncher(command, output, ctx.cwd)
+    const { launcher } = buildElevatedLauncher(command, output, elevatedWorkingFolder(ctx.cwd))
     const { file, args: shellArgs, cleanup } = shellFor(launcher)
     const timeout = clampInt(args.timeout_ms, ctx.timeoutMs, 1000, MAX_TIMER_MS)
     try {

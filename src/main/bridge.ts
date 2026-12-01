@@ -57,6 +57,7 @@ import {
   restoreState,
   saveAsIs,
   saveState,
+  sweepOrphans,
   type PartialMark,
   type SaveProgress,
   type StateMark
@@ -204,6 +205,17 @@ function answeringNow(): boolean {
 /** True when the handler running now was reached through the remote web server. */
 function isRemoteCall(): boolean {
   return callOrigin.getStore()?.remote === true
+}
+
+/**
+ * Refuse a remote caller's request to stop or replace the model while the desktop is answering.
+ *
+ * Loading another model, unloading this one and deleting it from disk all end the reply being
+ * written; the person at the desktop chose theirs knowing what is running. Every remote-reachable
+ * handler that does one of those calls this first, so none is left out.
+ */
+function refuseRemoteModelChange(action: string): void {
+  if (isRemoteCall() && answeringNow()) throw new Error(`The desktop is answering a message. ${action} once it has finished.`)
 }
 
 /**
@@ -475,6 +487,26 @@ function pruneStates(dir: string): string[] {
   const budget = Math.max(1, loadSettings().runtime.stateCache.budgetGb) * 1024 ** 3
   const keep = new Set(listStates(dir).filter((s) => s.key.startsWith(INSTRUCTIONS_PREFIX)).map((s) => s.key))
   return prune(dir, budget, keep)
+}
+
+/**
+ * At launch, remove every leftover of a save or an opened copy, however fresh.
+ *
+ * A quit that was cut short while a protected conversation was being sealed leaves the server's
+ * plain-text copy (`.next.bin`) behind, and the age limit the sweep inside `prune` keeps for saves
+ * that may still be running protects it for a day. No save can be running before the first window
+ * opens (the app holds the single-instance lock, and the model server is not started), so nothing
+ * here is in use.
+ */
+export function sweepSavedStatesAtLaunch(): void {
+  try {
+    const dir = stateCacheFolder()
+    if (!dir) return
+    const removed = sweepOrphans(dir, Date.now(), 0)
+    if (removed.length) logger.info('prompt', 'removed what an earlier session left in the saved-state folder', removed)
+  } catch (err) {
+    logger.warn('prompt', 'could not sweep the saved-state folder', String(err))
+  }
 }
 
 /** A conversation's messages as they are now, for a key such as chat:<id> or agent:<id>. */
@@ -2266,7 +2298,10 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
   'library:delete-model': async (modelId: string) => {
     const m = library.find((x) => x.id === modelId)
     if (!m) throw new Error('Model not found')
-    if (llama.loaded?.model.id === modelId) await llama.unload()
+    if (llama.loaded?.model.id === modelId) {
+      refuseRemoteModelChange('Delete this model')
+      await llama.unload()
+    }
     // Every part of a split model, not only the one llama.cpp is pointed at.
     for (const part of m.parts ?? [m.path]) await fsp.rm(part, { force: true })
     // Several quants of one repo share a projector; it goes only with the last model that uses it.
@@ -2414,13 +2449,12 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 
   // ---- model runtime
   'model:load': (modelId: string, plan?: FitPlan) => {
-    // A remote browser's swap would end the reply the desktop is writing; the person at the desktop
-    // chose theirs knowing what is running.
-    if (isRemoteCall() && answeringNow()) throw new Error('The desktop is answering a message. Load a model once it has finished.')
+    refuseRemoteModelChange('Load a model')
     return loadModelById(modelId, plan)
   },
   'model:sampling-defaults': () => llama.samplingDefaults(),
   'model:unload': async () => {
+    refuseRemoteModelChange('Unload the model')
     await llama.preemptIdle()
     await llama.unload()
     // The helper was placed in what this model left free; it is placed again against the next one.
@@ -4273,7 +4307,14 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 
   // ---- updates
   'update:check': () => checkForUpdate(),
-  'update:apply': (url: string) => applyUpdate(url, (p) => emit('update:progress', p)),
+  // The failure is broadcast as well as returned: a surface that did not start the install (a remote
+  // browser, or the desktop when one started it) sees the progress frames and must be told they ended.
+  'update:apply': (url: string) =>
+    applyUpdate(
+      url,
+      (p) => emit('update:progress', p),
+      (message) => emit('update:failed', { message })
+    ),
 
   // ---- app
   'app:version': () => app.getVersion(),
@@ -4303,6 +4344,9 @@ export async function invokeBridge(channel: string, args: unknown[], origin?: Ca
 /** Longest shutdown waits for background work to unwind before it stops the model server anyway. */
 const IDLE_WORK_LIMIT_MS = 2000
 
+/** Longest the whole shutdown may take before the app exits whatever is left. */
+export const SHUTDOWN_LIMIT_MS = 10_000
+
 /**
  * Stop everything this process started, whatever state it is in.
  *
@@ -4326,15 +4370,22 @@ export async function shutdown(): Promise<void> {
     for (const c of inFlightChats.values()) c.abort()
     await new Promise<void>((resolve) => setImmediate(resolve))
   })
-  // Bounded: a protected conversation being sealed cannot be interrupted, and the model server must not
-  // wait out its encryption before it is told to stop (the watchdog would exit with VRAM still held).
+  // The model server must not wait out the encryption of a protected conversation being sealed (the
+  // watchdog would exit with VRAM still held), so it is told to stop after a short wait. The sealing
+  // itself cannot be interrupted and leaves the conversation's tokens in plain text until it ends, so
+  // shutdown waits for it again, below, until the watchdog's limit.
+  let idleWork: Promise<void> = Promise.resolve()
   await step('idle work', async () => {
+    idleWork = llama.preemptIdle().then(
+      () => undefined,
+      (err) => logger.warn('shutdown', 'idle work failed', String(err))
+    )
     let timer: NodeJS.Timeout | undefined
     const patience = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, IDLE_WORK_LIMIT_MS)
     })
     try {
-      await Promise.race([llama.preemptIdle(), patience])
+      await Promise.race([idleWork, patience])
     } finally {
       clearTimeout(timer)
     }
@@ -4354,6 +4405,9 @@ export async function shutdown(): Promise<void> {
   ])
   await step('certificate renewal', () => certificates.clearRenewal())
   await step('dynamic dns', stopDdnsUpdates)
+  // Last, so everything else is stopped by now: the seal of a protected conversation finishing, and its
+  // plain-text copy being removed, is worth the rest of the time before the watchdog exits the app.
+  await step('idle work finishing', () => idleWork)
 }
 
 export function setLibrary(models: ModelRecord[]): void {

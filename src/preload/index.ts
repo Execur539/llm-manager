@@ -87,7 +87,8 @@ const EVENT_CHANNELS = [
   'rag:progress',
   'server:status',
   'remote:status',
-  'update:progress'
+  'update:progress',
+  'update:failed'
 ] as const
 
 export type EventChannel = (typeof EVENT_CHANNELS)[number]

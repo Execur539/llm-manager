@@ -324,6 +324,38 @@ export function useStream(): StreamState {
   return useSyncExternalStore(subscribe, streamSnapshot)
 }
 
+/** The update's progress and failure, the only part of the store the Settings page reads. */
+export interface UpdateState {
+  progress: { done: number; total: number } | null
+  error: string | null
+}
+
+let updateView: UpdateState = { progress: null, error: null }
+
+/** The same object until the progress or the error changes, so a token streamed elsewhere changes nothing here. */
+function updateSnapshot(): UpdateState {
+  const p = state.updateProgress
+  const v = updateView
+  if (v.error === state.updateError && v.progress?.done === p?.done && v.progress?.total === p?.total) return v
+  updateView = { progress: p ? { ...p } : null, error: state.updateError }
+  return updateView
+}
+
+/**
+ * The update's state alone. `useStream` hands back the whole store, which changes for every
+ * streamed token of any conversation; a page that reads only this re-renders only when the update does.
+ */
+export function useUpdateState(): UpdateState {
+  return useSyncExternalStore(subscribe, updateSnapshot)
+}
+
+/** Forget the last install's failure: a new update check has begun, so it is out of date. */
+export function clearUpdateError(): void {
+  if (state.updateError === null) return
+  state.updateError = null
+  emitChange()
+}
+
 // ---------------------------------------------------------------- mutations
 
 export function setRunning(id: string, running: boolean): void {
@@ -356,8 +388,23 @@ export function setRunning(id: string, running: boolean): void {
     delete state.pendingCalls[id]
     // A stopped Continue never sends back the message it was extending.
     delete state.extending[id]
+    // The calls streamed this turn are stored messages now; see endToolCalls.
+    endToolCalls(id)
   }
   emitChange()
+}
+
+/**
+ * The live tool-call cards of a turn are for as long as it runs and no longer.
+ *
+ * Once it has ended each call is a stored tool message, and a call whose message the user later
+ * deletes must not come back below the transcript as a live card. Done here, on the turn's end
+ * events, rather than where the Agent view reads `running`: that flag is only set by the window that
+ * started the turn, while the end events reach every surface, so a turn watched from the other one
+ * (a remote browser, the desktop) still shows its cards while it streams.
+ */
+function endToolCalls(id: string): void {
+  state.toolCalls[id] = []
 }
 
 /**
@@ -641,6 +688,13 @@ function wire(): void {
   on<{ done: number; total: number }>('update:progress', (p) => {
     // Also from an install started in another window: the transfer is the machine's, not this page's.
     state.updateProgress = { done: p.done, total: p.total }
+    emitChange()
+  })
+
+  // An install failed, on this surface or another: its progress is over and the reason stays to be shown.
+  on<{ message: string }>('update:failed', (d) => {
+    state.updateProgress = null
+    state.updateError = d.message
     emitChange()
   })
 
@@ -1053,6 +1107,7 @@ function wire(): void {
     const id = typeof payload === 'string' ? activeId : payload.sessionId || activeId
     state.running[id] = false
     delete state.extending[id]
+    endToolCalls(id)
     endPrompts()
     emitChange()
   })
@@ -1064,6 +1119,7 @@ function wire(): void {
     delete state.notices[id]
     state.running[id] = false
     delete state.extending[id]
+    endToolCalls(id)
     endPrompts()
     emitChange()
   })

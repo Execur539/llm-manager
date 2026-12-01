@@ -3,7 +3,7 @@ import type { AppSettings, ModelRecord } from '@shared/types'
 import { RECOMMENDED_SUMMARIZER } from '@shared/summarizer'
 import { VENDOR_FIX_HINT } from '@shared/vendor'
 import { errorMessage, invoke, on, fmtBytes } from '../lib/api'
-import { installUpdate, toast, useStream } from '../lib/store'
+import { clearUpdateError, installUpdate, toast, useUpdateState } from '../lib/store'
 import ConfirmDialog from '../components/ConfirmDialog'
 import NumberField from '../components/NumberField'
 import Meter from '../components/Meter'
@@ -131,7 +131,7 @@ export default function Settings({
   const [confirmHardBlocks, setConfirmHardBlocks] = useState(false)
   // The update's progress and failure live in the store, which outlives this page: a download
   // started here keeps going when the user leaves, and is still there to be seen on coming back.
-  const { updateProgress: downloading, updateError } = useStream()
+  const { progress: downloading, error: updateError } = useUpdateState()
   /** The recommended summariser's download, started from here. */
   const [helperDownload, setHelperDownload] = useState<'idle' | 'queued'>('idle')
 
@@ -1279,6 +1279,8 @@ export default function Settings({
                 disabled={checking}
                 onClick={async () => {
                   setChecking(true)
+                  // The last install's failure is out of date once the question is asked again.
+                  clearUpdateError()
                   try {
                     const result = await invoke<typeof update>('update:check')
                     setUpdate(result)

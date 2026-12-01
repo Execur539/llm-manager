@@ -199,8 +199,20 @@ export function matchLineEndings(content: string, oldStr: string, newStr: string
   if (!crlf) return { oldStr, newStr }
   const lf = (content.match(/(?<!\r)\n/g) ?? []).length
   const toCrlf = (t: string): string => t.replace(/\r?\n/g, '\r\n')
-  if (/(?<!\r)\n/.test(oldStr) && !content.includes(oldStr)) oldStr = toCrlf(oldStr)
-  if (crlf > lf && newStr.includes('\n')) newStr = toCrlf(newStr)
+  const bareLf = /(?<!\r)\n/.test(oldStr)
+  if (bareLf && !content.includes(oldStr)) return { oldStr: toCrlf(oldStr), newStr: toCrlf(newStr) }
+  if (!bareLf) return { oldStr, newStr: crlf > lf && newStr.includes('\n') ? toCrlf(newStr) : newStr }
+  // old_string matched as written and holds a bare LF. Its inner line breaks are real LFs, so new_string
+  // keeps its own. A leading LF is the exception: it can be the second half of a CRLF in the file (the
+  // common "\n}" that inserts a line before a closing brace), whose CR stays in front of the match, so
+  // new_string takes CRLF breaks after that first one and the CR is not doubled.
+  if (oldStr.startsWith('\n') && newStr.includes('\n')) {
+    const at = content.indexOf(oldStr)
+    if (at > 0 && content[at - 1] === '\r') {
+      const converted = toCrlf(newStr)
+      newStr = converted.startsWith('\r\n') ? converted.slice(1) : converted
+    }
+  }
   return { oldStr, newStr }
 }
 

@@ -117,7 +117,7 @@ await build({
 })
 const load = (name) => import(pathToFileURL(path.join(WORK, 'built', `${name}.js`)).href)
 
-const { execTools, buildElevatedLauncher, ELEVATED_MAX_CHARS } = await load('exec')
+const { execTools, buildElevatedLauncher, elevatedWorkingFolder, ELEVATED_MAX_CHARS } = await load('exec')
 const { asBool } = await load('base')
 const data = await load('data')
 const { gitTools } = await load('git')
@@ -231,6 +231,11 @@ try {
     const locate = buildElevatedLauncher('Remove-Item .\\build', 'C:\\Temp\\out.log', "D:\\it's proj")
     const located = Buffer.from(locate.encoded, 'base64').toString('utf16le')
     check('the elevated script starts in the caller\'s folder, not System32', located.includes("Set-Location -LiteralPath 'D:\\it''s proj' -ErrorAction Stop") && located.indexOf('Set-Location') < located.indexOf('Remove-Item'), located)
+    check('.NET calls resolve relative paths in the same folder', located.includes('[Environment]::CurrentDirectory = (Get-Location).ProviderPath') && located.indexOf('CurrentDirectory') < located.indexOf('Remove-Item'), located)
+    check('a mapped drive is given to the elevated script as its share', elevatedWorkingFolder('Z:\\proj', () => '\\\\?\\UNC\\nas\\share\\proj') === '\\\\nas\\share\\proj')
+    check('a subst drive as the folder it stands for', elevatedWorkingFolder('S:\\work', () => '\\\\?\\D:\\data\\work') === 'D:\\data\\work')
+    check('a local folder is left as it was, even through a link on the same drive', elevatedWorkingFolder('D:\\proj', () => '\\\\?\\D:\\other\\proj') === 'D:\\proj')
+    check('a folder that cannot be resolved is left for the script to report', elevatedWorkingFolder('D:\\gone', () => { throw new Error('ENOENT') }) === 'D:\\gone')
     check('a script past the limit is refused before anything runs',
       /run_elevated takes at most/.test((await rejects(tool(execTools, 'run_elevated').run({ command: 'x'.repeat(ELEVATED_MAX_CHARS + 1) }, ctxFor()))) ?? ''))
   }
@@ -320,6 +325,11 @@ try {
       fs.writeFileSync(crlfFile, original)
       await edit.run({ path: crlfFile, old_string: 'two();', new_string: 'a();\nb();' }, ctxFor())
       check('a single-line old_string with a multi-line replacement leaves no mixed endings', !/(?<!\r)\n/.test(fs.readFileSync(crlfFile, 'utf8')), JSON.stringify(fs.readFileSync(crlfFile, 'utf8')))
+      // An old_string that begins with LF is found as written (it matches the second half of a CRLF),
+      // so the CR in front of it stays and must not be doubled by the converted new_string.
+      fs.writeFileSync(crlfFile, 'function f() {\r\n  return 1\r\n}\r\n')
+      await edit.run({ path: crlfFile, old_string: '\n}', new_string: '\n  // done\n}' }, ctxFor())
+      check('an old_string starting with LF in a CRLF file does not double the CR', fs.readFileSync(crlfFile, 'utf8') === 'function f() {\r\n  return 1\r\n  // done\r\n}\r\n', JSON.stringify(fs.readFileSync(crlfFile, 'utf8')))
       const lfFile = path.join(WORK, 'lf.txt')
       fs.writeFileSync(lfFile, 'one();\ntwo();\n')
       await edit.run({ path: lfFile, old_string: 'one();\ntwo();', new_string: 'x();\ny();' }, ctxFor())

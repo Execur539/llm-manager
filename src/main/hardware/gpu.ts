@@ -16,6 +16,7 @@ import os from 'node:os'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Backend, GpuDevice, HardwareSnapshot } from '@shared/types'
+import { withUtf8Output } from '../agent/tools/ps-utf8'
 
 const exec = promisify(execFile)
 
@@ -67,7 +68,8 @@ function nvidiaSmiPath(): string {
 
 async function powershell(script: string, timeoutMs = 12000): Promise<string | null> {
   // No execution-policy override: the policy governs script files, and this is a command string.
-  return run(powershellPath(), ['-NoProfile', '-NonInteractive', '-Command', script], timeoutMs)
+  // Adapter names are read from its output and can hold characters outside the console's code page.
+  return run(powershellPath(), ['-NoProfile', '-NonInteractive', '-Command', withUtf8Output(script)], timeoutMs)
 }
 
 /** What running a probe said: an answer, a missing tool, or a tool that did not answer. */
