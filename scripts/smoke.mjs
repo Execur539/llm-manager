@@ -1924,6 +1924,9 @@ section('Export filenames')
   check('reserved name is escaped', F('CON') === 'CON-file', F('CON'))
   check('reserved name is escaped case-insensitively', F('nul') === 'nul-file', F('nul'))
   check('a name merely containing a reserved word is left alone', F('console') === 'console', F('console'))
+  check('a reserved name with an extension-like tail is escaped', F('con.v2') === 'con.v2-file', F('con.v2'))
+  check('NUL.txt is escaped', F('NUL.txt') === 'NUL.txt-file', F('NUL.txt'))
+  check('superscript device names are escaped', F('COM¹') === 'COM¹-file', F('COM¹'))
   // Unicode is legal in Windows filenames; mangling it would be wrong.
   check('emoji survive', F('rocket ' + String.fromCodePoint(0x1f680)) === 'rocket ' + String.fromCodePoint(0x1f680), F('rocket'))
   check('CJK survives', F('\u4e2d\u6587') === '\u4e2d\u6587', F('\u4e2d\u6587'))
@@ -1938,6 +1941,10 @@ section('Export filenames')
   check('first free name is used', uniquePath('d', 'fresh', 'md', (x) => taken.has(x)) === path.join('d', 'fresh.md'))
   check('collisions get a suffix', uniquePath('d', 'chat', 'md', (x) => taken.has(x)) === path.join('d', 'chat (3).md'),
     uniquePath('d', 'chat', 'md', (x) => taken.has(x)))
+  // After a thousand collisions the answer must still be a path that is free, not the last one tried.
+  const jammed = (x) => !/full-[0-9a-z]+\.md$/.test(x)
+  const free = uniquePath('d', 'full', 'md', jammed)
+  check('a thousand collisions still end on a free path', !jammed(free), free)
 }
 
 // ---------------------------------------------------------------- schema migrations
@@ -2381,6 +2388,26 @@ section('Settings: values other code does arithmetic on')
   const good = await load({ agent: { maxToolCallsPerTurn: 25 }, autoFit: { headroomMb: 1024 } })
   check('a legitimate value is left alone', good.agent.maxToolCallsPerTurn === 25 && good.autoFit.headroomMb === 1024,
     `${good.agent.maxToolCallsPerTurn} / ${good.autoFit.headroomMb}`)
+
+  const portTop = await load({ server: { port: 70000 } })
+  check('the server port stops short of the one the remote web server takes beside it', portTop.server.port === 65534, String(portTop.server.port))
+
+  // A file that no longer parses must be kept, not silently overwritten by the next save.
+  for (const f of fs.readdirSync(fresh)) if (f.startsWith('settings.json')) fs.rmSync(path.join(fresh, f))
+  fs.writeFileSync(settingsFile, '{ "agent": { "maxToolCallsPerTurn": 25 ')
+  const unreadable = (await import('./built/settings.js?case=corrupt')).loadSettings()
+  check('an unparseable settings file falls back to defaults', unreadable.agent.maxToolCallsPerTurn === 50, String(unreadable.agent.maxToolCallsPerTurn))
+  const kept = fs.readdirSync(fresh).filter((f) => f.startsWith('settings.json.corrupt-'))
+  check('and a copy of it is kept beside it', kept.length === 1 && fs.readFileSync(path.join(fresh, kept[0]), 'utf8').includes('25'), kept.join(','))
+
+  // A first run has no file: defaults, no copy, and no shared object for callers to mutate.
+  for (const f of fs.readdirSync(fresh)) fs.rmSync(path.join(fresh, f))
+  const firstRun = (await import('./built/settings.js?case=firstrun')).loadSettings()
+  check('a missing file is a first run, with nothing kept', firstRun.agent.maxToolCallsPerTurn === 50 && fs.readdirSync(fresh).length === 0)
+  const settingsMod = await import('./built/settings.js?case=firstrun')
+  firstRun.agent.maxToolCallsPerTurn = 7
+  check('defaults are a deep copy, not the shared constant',
+    settingsMod.DEFAULT_SETTINGS.agent.maxToolCallsPerTurn === 50, String(settingsMod.DEFAULT_SETTINGS.agent.maxToolCallsPerTurn))
 
   fs.rmSync(fresh, { recursive: true, force: true })
 }

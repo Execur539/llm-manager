@@ -8,8 +8,11 @@
 
 import path from 'node:path'
 
-/** Windows refuses these as filenames regardless of extension. */
-const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i
+/**
+ * Windows refuses these as filenames regardless of extension: "con.v2" and "NUL.txt" are as
+ * unusable as "con", so the device name is matched up to the first dot, not against the whole stem.
+ */
+const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\..*)?$/i
 
 /** Characters Windows forbids outright, plus the C0 control range. */
 // eslint-disable-next-line no-control-regex
@@ -49,6 +52,11 @@ export function uniquePath(dir: string, stem: string, ext: string, exists: (p: s
   let file = path.join(dir, `${stem}.${ext}`)
   for (let i = 2; exists(file) && i < 1000; i++) {
     file = path.join(dir, `${stem} (${i}).${ext}`)
+  }
+  // A thousand numbered copies already exist: hand back a path that does not, rather than the
+  // last candidate tried, which the caller would then overwrite.
+  while (exists(file)) {
+    file = path.join(dir, `${stem}-${Math.random().toString(36).slice(2, 8)}.${ext}`)
   }
   return file
 }
