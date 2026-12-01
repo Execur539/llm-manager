@@ -88,6 +88,7 @@ await build({
     data: dataEntry,
     git: path.join(ROOT, 'src/main/agent/tools/git.ts'),
     web: path.join(ROOT, 'src/main/agent/tools/web.ts'),
+    mcp: path.join(ROOT, 'src/main/agent/mcp.ts'),
     exec: path.join(ROOT, 'src/main/agent/tools/exec.ts'),
     filesystem: path.join(ROOT, 'src/main/agent/tools/filesystem.ts'),
     workflow: path.join(ROOT, 'src/main/agent/tools/workflow.ts'),
@@ -109,6 +110,7 @@ const { asBool } = await load('base')
 const data = await load('data')
 const { gitTools } = await load('git')
 const { webTools, isPrivateHost, assertFetchable, fetchChecked } = await load('web')
+const { McpConnection, stdioLauncher, pickResponse, mergeEnv } = await load('mcp')
 const { filesystemTools } = await load('filesystem')
 const { workflowTools } = await load('workflow')
 const tool = (list, name) => list.find((t) => t.name === name)
@@ -404,6 +406,134 @@ try {
     check('a relative redirect is followed', ok.finalUrl === 'https://public.example/b' && (await ok.res.text()) === 'fine')
     const loop = await rejects(fetchChecked('https://public.example/a', {}, async () => new Response(null, { status: 302, headers: { location: '/a' } })))
     check('a redirect loop ends', /Too many redirects/.test(loop ?? ''))
+  }
+
+  // ------------------------------------------------------------ MCP
+  section('MCP: starting a stdio server')
+  {
+    // How a launcher is found on Windows, without touching the real PATH.
+    const files = new Set(['C:\\tools\\npx.cmd', 'C:\\tools\\node.exe'])
+    const exists = (f) => [...files].some((x) => x.toLowerCase() === f.toLowerCase())
+    const env = { Path: 'C:\\nowhere;C:\\tools', PATHEXT: '.COM;.EXE;.BAT;.CMD' }
+    const cmd = stdioLauncher('npx', ['-y', '@scope/server', 'C:\\My Folder'], env, 'win32', exists)
+    check('npx is found as npx.cmd and run through cmd.exe', /cmd(\.exe)?$/i.test(cmd.file) && cmd.args.slice(0, 3).join(' ') === '/d /s /c' && cmd.verbatim, JSON.stringify(cmd))
+    check('its arguments are quoted where they need it', cmd.args[3] === '""C:\\tools\\npx.CMD" -y @scope/server "C:\\My Folder""', cmd.args[3])
+    const exe = stdioLauncher('node', ['a.js'], env, 'win32', exists)
+    check('an .exe is started directly', exe.file.toLowerCase() === 'c:\\tools\\node.exe' && !exe.verbatim && exe.args[0] === 'a.js', JSON.stringify(exe))
+    check('an unknown command is passed through for spawn to report', stdioLauncher('nothing-here', [], env, 'win32', exists).file === 'nothing-here')
+    check('another platform is left alone', stdioLauncher('npx', ['x'], env, 'linux', exists).file === 'npx')
+    let refusedArg = ''
+    try {
+      stdioLauncher('npx', ['%PATH%'], env, 'win32', exists)
+    } catch (e) {
+      refusedArg = e.message
+    }
+    check('an argument cmd.exe cannot take safely is refused', /cannot be passed/.test(refusedArg), refusedArg)
+
+    const merged = mergeEnv({ Path: 'a', Other: 'x' }, { PATH: 'b' }, 'win32')
+    check('a configured PATH replaces the real Path rather than sitting beside it', merged.PATH === 'b' && !('Path' in merged) && merged.Other === 'x')
+
+    // A command that does not exist fails at once, with the reason, instead of after the timeout.
+    let started = Date.now()
+    const bogus = new McpConnection({ id: 'b', name: 'bogus', transport: 'stdio', command: 'definitely-not-a-command-xyz', args: [], enabled: true })
+    const e1 = await rejects(bogus.connect(20000))
+    check('a missing command fails in well under the request timeout', Date.now() - started < 5000 && /Could not start "definitely-not-a-command-xyz"/.test(e1 ?? ''), `${Date.now() - started} ms ${e1}`)
+    check('the reason stays in lastError', /Could not start/.test(bogus.lastError ?? ''), bogus.lastError)
+
+    // A server that never answers initialize is not left running.
+    const silentChild = new McpConnection({ id: 's', name: 'silent', transport: 'stdio', command: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], enabled: true })
+    const pending = silentChild.connect(1200)
+    const pid = silentChild.child?.pid
+    const e2 = await rejects(pending)
+    await sleep(800)
+    let alive = true
+    try {
+      process.kill(pid, 0)
+    } catch {
+      alive = false
+    }
+    check('a server that never answers is closed when connecting fails', /timed out/.test(e2 ?? '') && pid > 0 && !alive, `${e2} pid=${pid} alive=${alive}`)
+
+    // A real round trip through a .cmd launcher found on PATH (Windows only).
+    if (process.platform === 'win32') {
+      const dir = path.join(WORK, 'launchers')
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(
+        path.join(dir, 'server.js'),
+        `let buf = ''
+process.stdin.setEncoding('utf8')
+process.stdin.on('data', (d) => {
+  buf += d
+  let i
+  while ((i = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, i); buf = buf.slice(i + 1)
+    if (!line.trim()) continue
+    const m = JSON.parse(line)
+    if (m.id === undefined) continue
+    const result = m.method === 'initialize' ? { protocolVersion: '2025-06-18', capabilities: {} } : { tools: [{ name: 'echo \u2192' }] }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result }) + '\\n')
+  }
+})
+`
+      )
+      fs.writeFileSync(path.join(dir, 'fakemcp.cmd'), `@"${process.execPath}" "%~dp0server.js" %*\r\n`)
+      const viaCmd = new McpConnection({
+        id: 'c', name: 'cmd', transport: 'stdio', command: 'fakemcp', args: ['--flag', 'with space'], enabled: true,
+        env: { Path: `${dir};${process.env.Path ?? process.env.PATH ?? ''}` }
+      })
+      const err = await rejects(viaCmd.connect(10000))
+      check('a .cmd launcher on PATH starts and answers', err === null && viaCmd.connected && viaCmd.tools[0]?.name === 'echo \u2192', `${err} ${JSON.stringify(viaCmd.tools)}`)
+      viaCmd.close()
+    }
+  }
+
+  section('MCP: Streamable HTTP')
+  {
+    check('a result is picked out of several events', (() => {
+      const body = 'event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\nevent: message\ndata: {"jsonrpc":"2.0","id":7,"result":{"ok":true}}\n\n'
+      return pickResponse(body, 'text/event-stream', 7)?.result?.ok === true
+    })())
+    check('a plain JSON body is read as one message', pickResponse('{"jsonrpc":"2.0","id":3,"result":{"n":1}}', 'application/json', 3)?.result?.n === 1)
+    check('an event for another request is not taken for the answer', pickResponse('data: {"jsonrpc":"2.0","id":9,"result":{}}\n\n', 'text/event-stream', 2) === null)
+
+    const seen = { initialized: false, versions: [], deleted: false, methods: [] }
+    const server = http.createServer((req, res) => {
+      if (req.method === 'DELETE') {
+        seen.deleted = req.headers['mcp-session-id'] === 'sess-1'
+        res.writeHead(200).end()
+        return
+      }
+      let raw = ''
+      req.on('data', (d) => (raw += d))
+      req.on('end', () => {
+        const m = JSON.parse(raw)
+        seen.methods.push(m.method)
+        seen.versions.push(req.headers['mcp-protocol-version'] ?? null)
+        if (m.method === 'notifications/initialized') {
+          seen.initialized = req.headers['mcp-session-id'] === 'sess-1'
+          res.writeHead(202).end()
+        } else if (m.method === 'initialize') {
+          res.writeHead(200, { 'content-type': 'application/json', 'mcp-session-id': 'sess-1' })
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: {} } }))
+        } else {
+          res.writeHead(200, { 'content-type': 'text/event-stream' })
+          res.write('event: message\ndata: {"jsonrpc":"2.0","method":"notifications/message","params":{"level":"info"}}\n\n')
+          res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'ping' }] } })}\n\n`)
+          res.end()
+        }
+      })
+    })
+    await new Promise((r) => server.listen(0, '127.0.0.1', r))
+    const conn = new McpConnection({ id: 'h', name: 'http', transport: 'http', url: `http://127.0.0.1:${server.address().port}/mcp`, enabled: true })
+    const err = await rejects(conn.connect(5000))
+    check('connecting works when the reply to tools/list is several events', err === null && conn.tools[0]?.name === 'ping', String(err))
+    check('notifications/initialized is sent, in the session', seen.initialized, JSON.stringify(seen.methods))
+    check('the protocol version header follows initialize, not before', seen.versions[0] === null && seen.versions.slice(1).every((v) => v === '2025-06-18'), JSON.stringify(seen.versions))
+    conn.close()
+    await sleep(300)
+    check('closing ends the session with a DELETE', seen.deleted)
+    server.closeAllConnections()
+    server.close()
   }
 } catch (err) {
   fail++
