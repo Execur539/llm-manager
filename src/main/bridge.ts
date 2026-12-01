@@ -2648,6 +2648,11 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     const owner = ownerOf(kind, id)
     refuseWhileBusy(owner)
     const result = await protection.protect(owner, password || undefined)
+    // Files a chat's scratchpad holds on disk are plain; protecting the chat drops them, as deleting it would.
+    if (owner.kind === 'chat') {
+      await scratchpad.clearChat(owner.id, 'protection was switched on')
+      scratchpadChanged()
+    }
     dropSavedStates(owner)
     protectChanged(owner)
     return result
@@ -4102,7 +4107,8 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       loadModel: async (id) => {
         await loadModelById(id)
       },
-      listModels: () => library.map((m) => ({ id: m.id, filename: m.filename, bytes: m.bytes }))
+      listModels: () => library.map((m) => ({ id: m.id, filename: m.filename, bytes: m.bytes })),
+      embed: async (texts) => rag.embeddings.embed(texts, (await getHardware()).backend)
     })
     patchSettings({ server: { ...s.server, enabled: true } })
     emit('server:status', { running: true, port })
