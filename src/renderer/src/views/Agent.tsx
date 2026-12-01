@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { AgentMessage } from '@shared/types'
 import { continuedMessage } from '@shared/continuation'
 import { errorMessage, invoke, on, toolImageUrl } from '../lib/api'
@@ -16,6 +16,11 @@ import {
   adoptReasoning,
   seedContext,
   toast,
+  streamSnapshot,
+  getDraft,
+  setDraft,
+  adoptDraft,
+  restoreDraft,
   DRAFT_AGENT
 } from '../lib/store'
 import type { LoadedModel } from '../App'
@@ -111,7 +116,6 @@ function ContinuingMessage({
 export default function AgentView({ loaded }: { loaded: LoadedModel | null }): JSX.Element {
   const [sessions, setSessions] = useState<ChatSummary[]>([])
   const [messages, setMessages] = useState<AgentMessage[]>([])
-  const [input, setInput] = useState('')
   const [tools, setTools] = useState<{ name: string; tier: string; description: string }[]>([])
   const [cwd, setCwd] = useState('')
   const [planMode, setPlanMode] = useState(false)
@@ -124,6 +128,33 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
   const stream = useStream()
   // Selection lives in the store so a remount restores the open session, not a blank pane.
   const activeId = stream.selection.agent
+  // Which session is open, readable by an action that began on another one and finishes later.
+  const openRef = useRef(activeId)
+  openRef.current = activeId
+  // Unsent text belongs to the session it was typed in, and survives leaving this page.
+  const draftKey = activeId ?? DRAFT_AGENT
+  const [input, setInputState] = useState(() => getDraft(draftKey))
+  const setInput = (text: string): void => {
+    setInputState(text)
+    setDraft(draftKey, text)
+  }
+
+  /*
+   * Another session is open: show nothing of the previous one, and its own draft.
+   *
+   * The history is read in an effect and replaces the transcript only when the read lands, so
+   * without this the old session's messages (and the Continue button under them) stayed beside
+   * the new title for the whole round trip, and for good if the read failed. Done while rendering
+   * so there is never a frame of the old one; a re-read of the same session must not flash.
+   */
+  const [shownFor, setShownFor] = useState(activeId)
+  if (shownFor !== activeId) {
+    setShownFor(activeId)
+    setMessages([])
+    setCwd('')
+    setEditing(null)
+    setInputState(getDraft(draftKey))
+  }
   const partial = activeId ? (stream.partial[activeId] ?? '') : ''
   const reasoning = activeId ? (stream.reasoningPartial[activeId] ?? '') : ''
   const running = activeId ? !!stream.running[activeId] : false
@@ -320,6 +351,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
       await refreshSessions()
       setMessages([])
       adoptReasoning(DRAFT_AGENT, s.id)
+      adoptDraft(DRAFT_AGENT, s.id)
       select('agent', s.id)
     } catch (err) {
       toast(`Could not start a new session: ${errorMessage(err)}`, 'error')
@@ -387,10 +419,21 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
        * after it (the loop crashed), and putting the text back in the second case would send it
        * twice. The stored transcript is what says which one happened.
        */
-      const stored = await invoke<{ messages: AgentMessage[] } | null>('chat:load', sessionId).catch(() => null)
-      if (stored) {
-        const lastUser = [...stored.messages].reverse().find((m) => m.role === 'user')
-        if (!lastUser?.content.startsWith(text)) setInput((now) => now || text)
+      let stored: { messages: AgentMessage[] } | null | undefined
+      try {
+        stored = await invoke<{ messages: AgentMessage[] } | null>('chat:load', sessionId)
+      } catch {
+        // Could not look: unknown whether it was stored, so nothing is put back to be sent twice.
+        stored = undefined
+      }
+      // A session that is no longer there (deleted from another window) stored nothing either.
+      if (stored !== undefined) {
+        const lastUser = stored ? [...stored.messages].reverse().find((m) => m.role === 'user') : undefined
+        if (!lastUser?.content.startsWith(text)) {
+          // Into the box only if that session is still the one open; otherwise into its draft.
+          const kept = restoreDraft(sessionId, text)
+          if (streamSnapshot().selection.agent === sessionId) setInputState(kept)
+        }
       }
     } finally {
       setRunning(sessionId, false)
@@ -431,6 +474,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
       return
     }
     setEditing(null)
+    const startedOn = activeId
     if (role === 'user') {
       /*
        * Rewound on screen before the network round trip, not after.
@@ -457,8 +501,9 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
           content,
           effort
         )
-        // The authoritative final shape, reconciling anything the streamed events did not carry.
-        setMessages(session.messages)
+        // The authoritative final shape, reconciling anything the streamed events did not carry —
+        // unless the user has gone to another session while the turn ran.
+        if (openRef.current === startedOn) setMessages(session.messages)
       } catch (err) {
         toast(err instanceof Error ? err.message : String(err), 'error')
         /*
@@ -468,8 +513,8 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
          * what `deleteMessage` does for the same reason: the server is the only source of truth
          * once the optimistic guess and reality can have parted ways.
          */
-        const restored = await invoke<{ messages: AgentMessage[] } | null>('chat:load', activeId)
-        if (restored) setMessages(restored.messages)
+        const restored = await invoke<{ messages: AgentMessage[] } | null>('chat:load', startedOn).catch(() => null)
+        if (restored && openRef.current === startedOn) setMessages(restored.messages)
       } finally {
         setRunning(activeId, false)
         await refreshSessions()
@@ -493,6 +538,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
    */
   const deleteMessage = async (id: string): Promise<void> => {
     if (!activeId) return
+    const startedOn = activeId
     const idx = messages.findIndex((m) => m.id === id)
     if (idx === -1) return
     setMessages((prev) => prev.slice(0, idx))
@@ -502,8 +548,8 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err), 'error')
       // The optimistic cut was wrong if the server refused it — put the transcript back.
-      const session = await invoke<{ messages: AgentMessage[] } | null>('chat:load', activeId)
-      if (session) setMessages(session.messages)
+      const session = await invoke<{ messages: AgentMessage[] } | null>('chat:load', startedOn).catch(() => null)
+      if (session && openRef.current === startedOn) setMessages(session.messages)
     } finally {
       await refreshSessions()
     }
@@ -517,11 +563,13 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
    */
   const continueAnswer = async (): Promise<void> => {
     if (!activeId || busy || !loaded) return
+    const startedOn = activeId
     const effort = sendableChoice(loaded?.caps?.reasoning, stream.reasoning[effortId] ?? null)
     setRunning(activeId, true)
     try {
       const session = await invoke<{ messages: AgentMessage[] }>('agent:continue', activeId, effort)
-      setMessages(session.messages)
+      // The turn can outlast the user's stay on this session; its transcript is not for another's pane.
+      if (openRef.current === startedOn) setMessages(session.messages)
     } catch (err) {
       toast(err instanceof Error ? err.message : String(err), 'error')
     } finally {
@@ -556,7 +604,9 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
 
   // Tool calls already saved as messages, plus any still streaming this turn.
   const persistedCallIds = new Set(messages.flatMap((m) => (m.toolCalls ?? []).map((c) => c.id)))
-  const unsavedCalls = liveToolCalls.filter((entry) => !persistedCallIds.has(entry.call.id))
+  // Only while the turn runs: a finished call is a stored tool message by then, and a call whose
+  // message was deleted would otherwise come back below the transcript as a live card.
+  const unsavedCalls = running ? liveToolCalls.filter((entry) => !persistedCallIds.has(entry.call.id)) : []
 
   /*
    * There is an answer to continue when the transcript ends on something the model produced.

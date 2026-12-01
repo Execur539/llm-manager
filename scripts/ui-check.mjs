@@ -232,6 +232,49 @@ try {
     check('a failed turn clears both queues too', seen.questionQueue.length === 0 && seen.permissionQueue.length === 0)
     check('and records the error', seen.errors.s1 === 'boom')
   }
+
+  // ---- store: unsent text is kept per conversation
+  console.log('drafts')
+  {
+    check('nothing typed reads as empty', store.getDraft('c1') === '')
+    store.setDraft('c1', 'half a thought')
+    check('a draft is read back for its own conversation only', store.getDraft('c1') === 'half a thought' && store.getDraft('c2') === '')
+    store.setDraft('c1', '')
+    check('emptying a draft forgets it', store.getDraft('c1') === '')
+
+    store.setDraft(store.DRAFT_CHAT, 'typed before a chat existed')
+    store.adoptDraft(store.DRAFT_CHAT, 'c3')
+    check('the draft typed before a chat existed moves to the new one', store.getDraft('c3') === 'typed before a chat existed' && store.getDraft(store.DRAFT_CHAT) === '')
+    store.setDraft(store.DRAFT_CHAT, 'later words')
+    store.adoptDraft(store.DRAFT_CHAT, 'c3')
+    check('adopting never overwrites what the chat already holds', store.getDraft('c3') === 'typed before a chat existed')
+
+    check('giving words back fills an empty draft', store.restoreDraft('c4', 'refused text') === 'refused text' && store.getDraft('c4') === 'refused text')
+    check('and keeps what was typed since', store.restoreDraft('c4', 'older') === 'refused text')
+    store.clearFor('c4')
+    check('deleting the conversation drops its draft', store.getDraft('c4') === '')
+  }
+
+  // ---- store: an update's progress and failure outlive the page that started it
+  console.log('update')
+  {
+    let release
+    let apply = () => new Promise((resolve) => (release = resolve))
+    const real = globalThis.window.api.invoke
+    globalThis.window.api.invoke = async (channel) => (channel === 'update:apply' ? apply() : undefined)
+    const started = store.installUpdate('https://example.test/u.exe', 900)
+    check('starting shows progress at once', store.streamSnapshot().updateProgress?.total === 900 && store.streamSnapshot().updateError === null)
+    emitted['update:progress']({ done: 300, total: 900 })
+    check('progress frames are kept with no page listening', store.streamSnapshot().updateProgress?.done === 300)
+    release({ ok: false, message: 'Not enough disk space' })
+    await started
+    check('a refusal ends the progress and keeps the reason', store.streamSnapshot().updateProgress === null && store.streamSnapshot().updateError === 'Not enough disk space')
+
+    apply = () => Promise.reject(new Error("Error invoking remote method 'update:apply': Error: offline"))
+    await store.installUpdate(null, 0)
+    check('a rejected call is reported without the IPC wrapper', store.streamSnapshot().updateProgress === null && store.streamSnapshot().updateError === 'offline')
+    globalThis.window.api.invoke = real
+  }
 } finally {
   fs.rmSync(work, { recursive: true, force: true })
 }
