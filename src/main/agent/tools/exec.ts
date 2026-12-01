@@ -15,6 +15,7 @@ import { schema, str, int, bool, asBool, clampInt, MAX_TIMER_MS } from './base'
 import { runtimeBinary } from '../../runtime/binaries'
 import { redactSecrets } from '../credential-refs'
 import { psLiteral } from './psquote'
+import { PS_UTF8_OUTPUT } from './ps-utf8'
 
 interface BackgroundJob {
   id: string
@@ -84,8 +85,7 @@ export function agentScratchDir(): string {
  * characters. On the same line as the start of the command, so the line numbers in an error
  * message are the command's own.
  */
-const PS_PRELUDE =
-  "[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false; $OutputEncoding = [Console]::OutputEncoding; $ProgressPreference = 'SilentlyContinue'; "
+const PS_PRELUDE = `${PS_UTF8_OUTPUT}$ProgressPreference = 'SilentlyContinue'; `
 
 /**
  * Run after every command: fail when its last statement failed.
@@ -486,12 +486,18 @@ export const ELEVATED_MAX_CHARS = 9000
  * consent prompt can sit open for as long as the user likes, and in that time any other process of
  * theirs could have replaced the file with something else to be run as administrator. Only the log,
  * which the elevated side writes and this side reads, still lives in the scratch folder.
+ *
+ * A process started with RunAs does not inherit this one's working directory: it begins in
+ * C:\Windows\System32. The script therefore starts by moving to `cwd`, the folder run_command
+ * would have used, so a relative path means the same thing in both. Without it
+ * `Remove-Item .\build -Recurse` or `Get-ChildItem *.log | Remove-Item` acted on System32, as
+ * administrator. If the folder is gone the script stops there and the error is in the log.
  */
-export function buildElevatedLauncher(command: string, outputPath: string): { launcher: string; encoded: string } {
+export function buildElevatedLauncher(command: string, outputPath: string, cwd: string): { launcher: string; encoded: string } {
   // Every character PowerShell reads as a single quote is doubled, not only the ASCII one.
   const quote = psLiteral
   const body =
-    `$ProgressPreference = 'SilentlyContinue'\r\n& {\r\n${command}\r\n} *>&1 | ` +
+    `$ProgressPreference = 'SilentlyContinue'\r\n& {\r\nSet-Location -LiteralPath ${quote(cwd)} -ErrorAction Stop\r\n${command}\r\n} *>&1 | ` +
     `Out-File -FilePath ${quote(outputPath)} -Encoding utf8 -Width 4096\r\n`
   const encoded = Buffer.from(body, 'utf16le').toString('base64')
   const launcher =
@@ -513,7 +519,7 @@ const runElevated: Tool = {
   name: 'run_elevated',
   description:
     'Run a Windows PowerShell 5.1 command or script as administrator and wait for it to finish. ' +
-    'Windows asks the user to approve with its own prompt. Returns everything the script printed. ' +
+    'Windows asks the user to approve with its own prompt. It starts in the same working directory as run_command. Returns everything the script printed. ' +
     `Use only when a command fails for lack of administrator rights. Keep it short (under ${ELEVATED_MAX_CHARS.toLocaleString()} characters).`,
   tier: 'execute',
   parameters: schema(
@@ -534,7 +540,7 @@ const runElevated: Tool = {
     const dir = agentScratchDir()
     const id = crypto.randomBytes(6).toString('hex')
     const output = path.join(dir, `elevated-${id}.log`)
-    const { launcher } = buildElevatedLauncher(command, output)
+    const { launcher } = buildElevatedLauncher(command, output, ctx.cwd)
     const { file, args: shellArgs, cleanup } = shellFor(launcher)
     const timeout = clampInt(args.timeout_ms, ctx.timeoutMs, 1000, MAX_TIMER_MS)
     try {

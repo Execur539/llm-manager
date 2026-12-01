@@ -13,7 +13,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool } from './base'
-import { schema, str, int, bool, asBool, readTextStrict, clampInt } from './base'
+import { schema, str, int, bool, asBool, readTextStrict, matchLineEndings, clampInt } from './base'
 import { isSecretPath, withoutSecrets } from '../permissions'
 import { APPDATA_DIR } from '../../storage/paths'
 
@@ -89,11 +89,10 @@ const editFile: Tool = {
   ),
   async run(args, ctx) {
     const file = resolve(ctx.cwd, String(args.path))
-    const oldStr = String(args.old_string)
-    const newStr = String(args.new_string)
     const replaceAll = asBool(args.replace_all)
 
     const content = await readTextStrict(file)
+    const { oldStr, newStr } = matchLineEndings(content, String(args.old_string), String(args.new_string))
     const count = content.split(oldStr).length - 1
 
     if (count === 0) throw new Error(`old_string not found in ${file}. The file may have changed since it was read.`)

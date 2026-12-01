@@ -185,6 +185,26 @@ export async function readTextStrict(file: string): Promise<string> {
 }
 
 /**
+ * Make the text of an edit follow the line endings of the file it edits.
+ *
+ * read_file shows the model LF-only lines whatever the file holds, so a multi-line `old_string`
+ * copied from it never occurs in a CRLF file (the Windows default): the edit failed with "not
+ * found", while single-line edits to the same file worked. When the file is CRLF, a bare-LF
+ * `old_string` that is not found as written is matched with CRLF line breaks instead, and
+ * `new_string` is written with them, so the file is not left with mixed endings. A file that
+ * really does hold the LF text, or one that is mostly LF, is left alone.
+ */
+export function matchLineEndings(content: string, oldStr: string, newStr: string): { oldStr: string; newStr: string } {
+  const crlf = (content.match(/\r\n/g) ?? []).length
+  if (!crlf) return { oldStr, newStr }
+  const lf = (content.match(/(?<!\r)\n/g) ?? []).length
+  const toCrlf = (t: string): string => t.replace(/\r?\n/g, '\r\n')
+  if (/(?<!\r)\n/.test(oldStr) && !content.includes(oldStr)) oldStr = toCrlf(oldStr)
+  if (crlf > lf && newStr.includes('\n')) newStr = toCrlf(newStr)
+  return { oldStr, newStr }
+}
+
+/**
  * A flag the model passed, read strictly. Small models send "false" as a string, and a bare
  * truthiness test turned that into true, which for `recursive` or `replace_all` is the
  * dangerous direction. Only true, "true", 1 and "1" count.
