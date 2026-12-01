@@ -4,7 +4,7 @@ import { displayModelName, errorMessage, fmtBytes, fmtContext, invoke } from '..
 import { latestOnly } from '../lib/optimistic'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Icon from '../components/Icon'
-import { Skeleton, Spinner } from '../components/Spinner'
+import { Spinner } from '../components/Spinner'
 import { VramBars } from '../components/VramBar'
 import { toast } from '../lib/store'
 import { useModal } from '../lib/useModal'

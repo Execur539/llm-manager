@@ -22,5 +22,5 @@ export function useMediaQuery(query: string): boolean {
   )
 }
 
-/** The width at which the conversation rail becomes an overlay. Mirrors styles.css. */
+/** The width at which the conversation rail becomes an overlay. Matches the 900px breakpoints in the stylesheets (chat.css, components.css, shell.css). */
 export const DRAWER_QUERY = '(max-width: 900px)'

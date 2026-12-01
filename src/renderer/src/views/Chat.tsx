@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import type { AgentMessage } from '@shared/types'
-import { errorMessage, invoke, on, fmtRelative } from '../lib/api'
+import { errorMessage, invoke, on } from '../lib/api'
 import { isPlainEnter } from '../lib/keys'
 import {
   select,
