@@ -9,10 +9,12 @@
 import { dismissToast, useStream } from '../lib/store'
 import { invoke } from '../lib/api'
 
-export default function Toasts(): JSX.Element | null {
+export default function Toasts(): JSX.Element {
   const { toasts } = useStream()
-  if (toasts.length === 0) return null
 
+  // Always in the page, empty or not: a live region that appears together with its first message
+  // is often not announced, because assistive technology only watches regions that already exist.
+  // Empty, it is a fixed-position box with no size, so it takes no room.
   return (
     <div className="toast-stack" role="status" aria-live="polite" data-testid="toast-stack">
       {toasts.map((t) => (

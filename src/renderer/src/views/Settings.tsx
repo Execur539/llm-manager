@@ -197,7 +197,7 @@ export default function Settings({
   if (!settings) {
     if (!loadError) return <div className="empty">Loading…</div>
     return (
-      <div className="card error-card">
+      <div role="alert" className="card error-card">
         <span className="badge bad">error</span> Settings could not be read: {loadError}
         <div style={{ marginTop: 10 }}>
           <button onClick={() => void refresh()}>Try again</button>
@@ -243,14 +243,16 @@ export default function Settings({
           {info && <div className="card note">{info}</div>}
 
           {missing.length > 0 && (
-            <div className="card" style={{ borderColor: '#5a4515' }}>
+            <div className="card warn-card">
               <div className="card-title">
                 Bundled components missing <span className="badge warn">{missing.length}</span>
               </div>
               <div className="dim">
                 <div className="mono" style={{ margin: '6px 0' }}>{missing.join(', ')}</div>
-                Run <code className="mono">npm run fetch-vendor</code> to download them. Features that need a missing
-                component will say so rather than failing silently.
+                <span title="Running from a source checkout? npm run fetch-vendor downloads them.">
+                  Reinstall the app, or download the latest release, to get them back.
+                </span>{' '}
+                Features that need a missing component will say so rather than failing silently.
               </div>
             </div>
           )}
@@ -268,7 +270,7 @@ export default function Settings({
                   <div className="setting-hint">Minimum to aim for</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Target context"
                     value={settings.autoFit.targetContext}
                     min={512}
                     max={10_000_000}
@@ -282,7 +284,7 @@ export default function Settings({
                   <div className="setting-hint">Stop growing here; the model's trained length still caps it</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Ideal context"
                     value={settings.autoFit.idealContext}
                     min={512}
                     max={10_000_000}
@@ -306,7 +308,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Extend past trained context"
                     type="checkbox"
                     checked={settings.autoFit.allowRopeScaling}
                     onChange={(e) =>
@@ -322,7 +324,7 @@ export default function Settings({
                   <div className="setting-hint">Aim for this first</div>
                 </div>
                 <div className="setting-control">
-                  <select
+                  <select aria-label="Preferred KV"
                     className="kv-select"
                     value={settings.autoFit.preferredKvType}
                     onChange={(e) => void patch({ autoFit: { ...settings.autoFit, preferredKvType: e.target.value as 'f16' | 'q8_0' | 'q4_0' } })}
@@ -339,7 +341,7 @@ export default function Settings({
                   <div className="setting-hint">Never go below this</div>
                 </div>
                 <div className="setting-control">
-                  <select
+                  <select aria-label="KV floor"
                     className="kv-select"
                     value={settings.autoFit.minKvType}
                     onChange={(e) => void patch({ autoFit: { ...settings.autoFit, minKvType: e.target.value as 'f16' | 'q8_0' | 'q4_0' } })}
@@ -356,7 +358,7 @@ export default function Settings({
                   <div className="setting-hint">MB left free for the desktop</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="VRAM headroom"
                     value={settings.autoFit.headroomMb}
                     min={0}
                     max={65_536}
@@ -374,7 +376,7 @@ export default function Settings({
                   <div className="setting-hint">Mapped pages can fault to disk mid-answer</div>
                 </div>
                 <div className="setting-control">
-                  <select
+                  <select aria-label="Weight loading"
                     className="kv-select"
                     value={settings.runtime.loadMode}
                     onChange={(e) =>
@@ -400,7 +402,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="GPU expert cache"
                     value={settings.runtime.expertCache}
                     min={-1}
                     max={512}
@@ -429,7 +431,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Draft ahead (speculative decoding)"
                     type="checkbox"
                     checked={settings.speculative.enabled}
                     onChange={(e) =>
@@ -447,7 +449,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Tokens drafted ahead"
                     value={settings.speculative.nMax}
                     min={1}
                     max={16}
@@ -467,7 +469,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <select
+                  <select aria-label="Draft from the conversation"
                     className="kv-select"
                     value={settings.speculative.ngram}
                     onChange={(e) =>
@@ -489,7 +491,7 @@ export default function Settings({
                   <div className="setting-hint">0 = automatic, which counts real cores rather than hyper-threads</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="CPU threads"
                     value={settings.runtime.threads}
                     min={0}
                     max={256}
@@ -503,7 +505,7 @@ export default function Settings({
                   <div className="setting-hint">--threads-batch · 0 = same as above · next load</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Prompt threads"
                     value={settings.runtime.threadsBatch}
                     min={0}
                     max={256}
@@ -517,7 +519,7 @@ export default function Settings({
                   <div className="setting-hint">Takes effect on the next load</div>
                 </div>
                 <div className="setting-control">
-                  <select
+                  <select aria-label="Pin threads to cores"
                     className="kv-select"
                     value={settings.runtime.pinThreads}
                     onChange={(e) =>
@@ -539,7 +541,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Re-lay CPU weights"
                     type="checkbox"
                     checked={settings.runtime.repack !== false}
                     onChange={(e) => void patch({ runtime: { ...settings.runtime, repack: e.target.checked } })}
@@ -553,7 +555,7 @@ export default function Settings({
                   <div className="setting-hint">--batch-size · 0 = automatic (512) · next load</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Batch size"
                     value={settings.runtime.batchSize}
                     min={0}
                     max={65536}
@@ -570,7 +572,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Micro-batch size"
                     value={settings.runtime.ubatchSize}
                     min={0}
                     max={65536}
@@ -597,7 +599,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Remember past reasoning"
                     type="checkbox"
                     checked={settings.reasoning.preserve}
                     onChange={(e) => void patch({ reasoning: { ...settings.reasoning, preserve: e.target.checked } })}
@@ -614,7 +616,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Keep agent instructions on disk"
                     type="checkbox"
                     checked={settings.runtime.keepInstructions !== false}
                     onChange={(e) => void patch({ runtime: { ...settings.runtime, keepInstructions: e.target.checked } })}
@@ -635,7 +637,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Read ahead"
                     type="checkbox"
                     checked={settings.runtime.warmConversations !== false}
                     onChange={(e) => void patch({ runtime: { ...settings.runtime, warmConversations: e.target.checked } })}
@@ -661,7 +663,7 @@ export default function Settings({
                       </div>
                     </div>
                     <div className="setting-control">
-                      <NumberField
+                      <NumberField label="Disk budget"
                         value={settings.runtime.stateCache.budgetGb}
                         min={1}
                         max={4000}
@@ -711,7 +713,7 @@ export default function Settings({
                   <div className="setting-hint">Read-only until a plan is approved</div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Plan mode"
                     type="checkbox"
                     checked={settings.agent.planMode}
                     onChange={(e) => void patch({ agent: { ...settings.agent, planMode: e.target.checked } })}
@@ -735,7 +737,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <input
+                  <input aria-label="Summarise with a small model"
                     type="checkbox"
                     checked={helper.enabled}
                     onChange={(e) => void setHelper({ enabled: e.target.checked })}
@@ -750,7 +752,7 @@ export default function Settings({
                       <div className="setting-label">Summariser model</div>
                     </div>
                     <div className="setting-control">
-                      <select
+                      <select aria-label="Summariser model"
                         className="kv-select"
                         value={helper.modelId ?? ''}
                         onChange={(e) => void setHelper({ modelId: e.target.value || null })}
@@ -772,7 +774,7 @@ export default function Settings({
                       <div className="setting-label">Runs on</div>
                     </div>
                     <div className="setting-control">
-                      <select
+                      <select aria-label="Runs on"
                         className="kv-select"
                         value={helper.placement}
                         onChange={(e) => void setHelper({ placement: e.target.value as 'auto' | 'gpu' | 'cpu' })}
@@ -813,7 +815,7 @@ export default function Settings({
                   <div className="setting-hint">Runaway-loop ceiling</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Max tool calls / turn"
                     value={settings.agent.maxToolCallsPerTurn}
                     min={1}
                     max={1000}
@@ -827,7 +829,7 @@ export default function Settings({
                   <div className="setting-hint">In milliseconds</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Command timeout"
                     value={settings.agent.commandTimeoutMs}
                     min={1000}
                     max={3_600_000}
@@ -953,7 +955,7 @@ export default function Settings({
                   <div className="setting-hint">Minutes since the model last read or wrote a file</div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Delete unused files after"
                     value={settings.scratchpad.idleMinutes}
                     min={1}
                     max={1440}
@@ -1129,7 +1131,7 @@ export default function Settings({
                   </div>
                 </div>
                 <div className="setting-control">
-                  <NumberField
+                  <NumberField label="Connections per file"
                     value={settings.downloads.connections}
                     min={1}
                     max={16}
@@ -1227,7 +1229,7 @@ export default function Settings({
                   }
                 }}
               >
-                Copy diagnostics
+                Save diagnostics
               </button>
             </div>
 
@@ -1240,7 +1242,7 @@ export default function Settings({
               * app would simply be repeating a claim it did not honour.
               */}
             {update?.previousFailure && (
-              <div className="card" style={{ marginTop: 12, borderColor: '#5c2626' }}>
+              <div className="card bad-card" style={{ marginTop: 12 }}>
                 <div className="card-title">
                   The last update did not finish
                   <span className="badge bad">not applied</span>
@@ -1307,7 +1309,7 @@ export default function Settings({
                 {/* Here, not in the banner at the top of the page: that is a screen away from this
                     button, and a press that only changed something out of sight looked like nothing. */}
                 {updateError && (
-                  <div className="card error-card" style={{ marginTop: 10 }} data-testid="update-error">
+                  <div role="alert" className="card error-card" style={{ marginTop: 10 }} data-testid="update-error">
                     <span className="badge bad">not installed</span> {updateError}
                   </div>
                 )}

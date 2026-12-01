@@ -31,7 +31,9 @@ const check = (name, cond, extra = '') => {
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-ui-'))
 const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.ts'),
   optimistic: path.join(R, 'lib/optimistic.ts'),
-  downloads: path.join(R, 'lib/downloads.ts')
+  downloads: path.join(R, 'lib/downloads.ts'),
+  dragdrop: path.join(R, 'lib/dragdrop.ts'),
+  modal: path.join(R, 'lib/useModal.ts')
 }
 await build({
   entryPoints: entries,
@@ -46,6 +48,8 @@ const keys = await load('keys')
 const api = await load('api')
 const opt = await load('optimistic')
 const dl = await load('downloads')
+const dd = await load('dragdrop')
+const modal = await load('modal')
 
 try {
   // ---- keys: Enter-to-send and Enter/Space activation
@@ -95,6 +99,41 @@ try {
   check('missing content type reported', !!noType.error)
   const broken = api.readBridgeReply(200, 'application/json', '{"result":')
   check('truncated JSON reported', /could not be read/.test(broken.error ?? ''))
+  console.log('formatters')
+  check('119.6 s is 2m 0s, not 1m 60s', api.fmtDuration(119600) === '2m 0s')
+  check('59.99 s moves to the minutes form', api.fmtDuration(59990) === '1m 0s')
+  check('59.9 s stays in seconds', api.fmtDuration(59900) === '59.9s')
+  check('90 s is 1m 30s', api.fmtDuration(90000) === '1m 30s')
+  check('sub-second durations in ms', api.fmtDuration(420) === '420ms')
+  check('context 32768 is 32K, not 33K', api.fmtContext(32768) === '32K')
+  check('context 262144 is 256K', api.fmtContext(262144) === '256K')
+  check('context 1048576 is 1M', api.fmtContext(1048576) === '1M')
+  check('context 1572864 is 1.5M', api.fmtContext(1572864) === '1.5M')
+  check('a small context is plain', api.fmtContext(512) === '512')
+  check('token counts share the units', api.fmtTokens(32768) === '32K' && api.fmtTokens(84500) === '82.5K' && api.fmtTokens(900) === '900')
+
+  console.log('dragdrop')
+  check('a file drag is recognised', dd.isFileDrag(['text/plain', 'Files']))
+  check('dragged text is not a file drag', !dd.isFileDrag(['text/plain']))
+  check('no types is not a file drag', !dd.isFileDrag(null) && !dd.isFileDrag(undefined))
+  {
+    const handlers = {}
+    dd.blockStrayFileDrops({ addEventListener: (type, fn) => (handlers[type] = fn) })
+    let stopped = 0
+    const ev = (types) => ({ dataTransfer: { types }, preventDefault: () => stopped++ })
+    handlers.dragover(ev(['Files']))
+    handlers.drop(ev(['Files']))
+    handlers.drop(ev(['text/plain']))
+    check('stray file drag and drop are prevented, other drags are not', stopped === 2 && !!handlers.dragover && !!handlers.drop)
+  }
+
+  console.log('modal focus')
+  check('Tab from the last control wraps to the first', modal.nextFocusIndex(3, 2, false) === 0)
+  check('Shift+Tab from the first control wraps to the last', modal.nextFocusIndex(3, 0, true) === 2)
+  check('Tab from outside enters at the first, Shift+Tab at the last', modal.nextFocusIndex(3, -1, false) === 0 && modal.nextFocusIndex(3, -1, true) === 2)
+  check('a middle control moves one step', modal.nextFocusIndex(4, 1, false) === 2 && modal.nextFocusIndex(4, 1, true) === 0)
+  check('no controls gives no target', modal.nextFocusIndex(0, -1, false) === -1)
+
   // ---- optimistic settings and the stale-answer guard
   console.log('optimistic')
   {
@@ -149,6 +188,11 @@ try {
   {
     const item = (over) => ({ id: 'a', repo: 'o/r', filename: 'm.gguf', bytesTotal: 100, bytesDone: 10, status: 'failed', error: 'boom', speed: 0, ...over })
     const groups = dl.groupDownloads([item({})])
+    check('a queued variant is already in the queue', dl.variantInQueue([item({ status: 'queued' })], 'o/r', ['m.gguf']))
+    check('a paused one still is', dl.variantInQueue([item({ status: 'paused' })], 'o/r', ['sub/m.gguf']))
+    check('a failed or finished one is not, so it can be retried', !dl.variantInQueue([item({ status: 'failed' })], 'o/r', ['m.gguf']) && !dl.variantInQueue([item({ status: 'done' })], 'o/r', ['m.gguf']))
+    check('only the newest entry for a file counts', !dl.variantInQueue([item({ id: 'b', status: 'failed' }), item({ id: 'a', status: 'queued' })], 'o/r', ['m.gguf']))
+    check('another repo is not the same variant', !dl.variantInQueue([item({ status: 'queued' })], 'x/y', ['m.gguf']))
     check('a failed download keeps its row', groups.length === 1 && groups[0].status === 'failed')
     check('Cancel acts on a failed entry', groups[0].items.every((d) => dl.DOWNLOAD_ACTIONS.cancel.includes(d.status)))
     check('Resume still acts on a failed entry', dl.DOWNLOAD_ACTIONS.resume.includes('failed'))

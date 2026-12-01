@@ -117,7 +117,7 @@ export default function RemoteView(): JSX.Element {
       </p>
 
       {error && (
-        <div className="card" style={{ borderColor: '#5c2626' }}>
+        <div className="card bad-card">
           <span className="badge bad">error</span> {error}
         </div>
       )}
@@ -152,7 +152,7 @@ export default function RemoteView(): JSX.Element {
         <div className="card-title">2. How to connect</div>
 
         <label className="radio">
-          <input type="radio" checked={mode === 'tunnel'} onChange={() => setMode('tunnel')} />
+          <input type="radio" name="connect-mode" checked={mode === 'tunnel'} onChange={() => setMode('tunnel')} />
           <div>
             <strong>Tunnel</strong> <span className="badge good">easiest</span>
             <div className="faint">
@@ -163,7 +163,7 @@ export default function RemoteView(): JSX.Element {
         </label>
 
         <label className="radio">
-          <input type="radio" checked={mode === 'own-domain'} onChange={() => setMode('own-domain')} />
+          <input type="radio" name="connect-mode" checked={mode === 'own-domain'} onChange={() => setMode('own-domain')} />
           <div>
             <strong>Your own domain</strong>
             <div className="faint">

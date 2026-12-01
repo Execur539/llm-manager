@@ -1,7 +1,8 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import type { PermissionDecision } from '@shared/types'
 import { send } from '../lib/api'
 import { dismissPermission, useStream } from '../lib/store'
+import { useModal } from '../lib/useModal'
 
 /**
  * The approval gate.
@@ -16,6 +17,9 @@ import { dismissPermission, useStream } from '../lib/store'
 export default function PermissionPrompt(): JSX.Element | null {
   const { permissionQueue } = useStream()
   const current = permissionQueue[0]
+  const modalRef = useRef<HTMLDivElement>(null)
+  // Focus lands on Deny: a prompt that opens under someone typing must never be one keypress from Allow.
+  useModal(modalRef, !!current, { initialFocus: '[data-testid="permission-deny"]', key: current?.id })
 
   // Keyboard handling: Escape denies. There is deliberately no Enter-to-approve, because a
   // stray keypress should never be able to authorise a write or a shell command.
@@ -41,7 +45,7 @@ export default function PermissionPrompt(): JSX.Element | null {
 
   return (
     <div className="overlay" data-testid="permission-overlay">
-      <div className="modal" role="dialog" aria-modal="true" aria-label="Approve action">
+      <div ref={modalRef} className="modal" role="dialog" aria-modal="true" aria-label="Approve action">
         {/*
           * A prompt for a hard-blocked action only happens when hard blocks are off.
           *
@@ -57,7 +61,7 @@ export default function PermissionPrompt(): JSX.Element | null {
         </h2>
 
         {current.hardBlocked && (
-          <div className="card error-card">
+          <div role="alert" className="card error-card">
             <span className="badge bad">normally blocked</span> {current.blockReason}
             <div className="faint tiny-note">
               This is on the hard-block list and would normally be refused outright. You have hard

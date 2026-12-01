@@ -224,7 +224,7 @@ function saveSelection(selection: { chat: string | null; agent: string | null })
 const state: StreamState = {
   partial: {},
   promptProgress: {},
- mediaStage: {},
+  mediaStage: {},
   context: {},
   compacting: {},
   summaryUpto: {},
@@ -380,6 +380,18 @@ export function clearQuestions(): void {
   emitChange()
 }
 
+/**
+ * Which tool messages' pictures belong to which conversation, so deleting a conversation can drop
+ * them. `toolFrames` is keyed by message and a message does not say what it belongs to.
+ */
+const frameOwners = new Map<string, string[]>()
+
+function rememberFrames(conversationId: string, messageId: string, frames: string[]): void {
+  state.toolFrames[messageId] = frames
+  const owned = frameOwners.get(conversationId) ?? []
+  if (!owned.includes(messageId)) frameOwners.set(conversationId, [...owned, messageId])
+}
+
 export function clearFor(id: string): void {
   if (state.selection.chat === id) state.selection.chat = null
   if (state.selection.agent === id) state.selection.agent = null
@@ -404,6 +416,16 @@ export function clearFor(id: string): void {
   delete state.ultraSynthesising[id]
   delete state.ultraPlan[id]
   delete state.reasoning[id]
+  // Per-conversation maps that outlived a deleted conversation and only ever grew. Saved states
+  // are keyed by chat:<id> or agent:<id>; the tool pictures by the message they came from.
+  for (const key of [`chat:${id}`, `agent:${id}`]) {
+    delete state.savedStates[key]
+    delete state.savingStates[key]
+    delete state.stateTicks[key]
+  }
+  delete state.speed[id]
+  for (const messageId of frameOwners.get(id) ?? []) delete state.toolFrames[messageId]
+  frameOwners.delete(id)
   emitChange()
 }
 
@@ -636,12 +658,12 @@ function wire(): void {
   )
 
   on<{ sessionId: string; messageId: string; frames: string[] }>('agent:tool-frames', (d) => {
-    state.toolFrames[d.messageId] = d.frames
+    rememberFrames(d.sessionId || activeId, d.messageId, d.frames)
     emitChange()
   })
 
   on<{ chatId: string; messageId: string; frames: string[] }>('chat:tool-frames', (d) => {
-    state.toolFrames[d.messageId] = d.frames
+    rememberFrames(d.chatId || activeId, d.messageId, d.frames)
     emitChange()
   })
 

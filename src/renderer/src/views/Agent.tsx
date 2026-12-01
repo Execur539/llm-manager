@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import type { AgentMessage, ToolCall } from '@shared/types'
+import { useEffect, useState } from 'react'
+import type { AgentMessage } from '@shared/types'
 import { continuedMessage } from '@shared/continuation'
 import { errorMessage, invoke, on, toolImageUrl } from '../lib/api'
 import { commitSetting } from '../lib/optimistic'
@@ -47,13 +47,6 @@ import { useStickToBottom } from '../lib/useStickToBottom'
 import EmptyState from '../components/EmptyState'
 import ParametersPanel, { ParamsToggle, useParamsPanel } from '../components/ParametersPanel'
 
-/**
- * An answer being continued, drawn with what has arrived so far folded in.
- *
- * Folded exactly as the main process folds it (see continuedMessage), so nothing moves when the
- * finished copy replaces this one. A message stopped mid-thought resumes inside its thinking block,
- * which stays live until the answer starts.
- */
 /** A finished reply, with the point a save stopped in it marked, when it stopped part way. */
 function SavedReply({
   mark,
@@ -75,6 +68,13 @@ function SavedReply({
   )
 }
 
+/**
+ * An answer being continued, drawn with what has arrived so far folded in.
+ *
+ * Folded exactly as the main process folds it (see continuedMessage), so nothing moves when the
+ * finished copy replaces this one. A message stopped mid-thought resumes inside its thinking block,
+ * which stays live until the answer starts.
+ */
 function ContinuingMessage({
   message,
   partial,
@@ -108,7 +108,6 @@ function ContinuingMessage({
   )
 }
 
-/** Collapsed by default; one line of summary, expanding to arguments and full output. */
 export default function AgentView({ loaded }: { loaded: LoadedModel | null }): JSX.Element {
   const [sessions, setSessions] = useState<ChatSummary[]>([])
   const [messages, setMessages] = useState<AgentMessage[]>([])
@@ -189,7 +188,9 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
 
   const setUltraSamples = (next: number): void => {
     setUltraSamplesState(next)
-    void invoke('settings:patch', { ultra: { samples: next } }).catch(() => undefined)
+    void invoke('settings:patch', { ultra: { samples: next } }).catch((err) =>
+      toast(`Could not save the number of samples: ${errorMessage(err)}`, 'error')
+    )
   }
 
   /*
@@ -706,7 +707,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
           </div>
         )}
         {error && (
-          <div className="card error-card">
+          <div role="alert" className="card error-card">
             <span className="badge bad">error</span> {error}
             {/* The reply that failed is kept, so carrying on from it is one click from the report. */}
             {canContinue && (

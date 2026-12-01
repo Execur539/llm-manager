@@ -196,17 +196,37 @@ export function fmtBytes(n: number | null | undefined): string {
   return `${Math.round(n)} B`
 }
 
+/** One decimal, with a trailing ".0" dropped: 1.5, 32. */
+function trimDecimal(v: number, digits = 1): string {
+  return v.toFixed(digits).replace(/\.0+$/, '')
+}
+
+/**
+ * A token count in the 1024-based steps context sizes are chosen in (32768 is "32K", never "33K").
+ * Fractions are shown while the figure is small enough for them to matter.
+ */
 export function fmtTokens(n: number): string {
-  if (n >= 1024) return `${(n / 1024).toFixed(n >= 10240 ? 0 : 1)}K`
+  if (n >= 1024 ** 2) return `${trimDecimal(n / 1024 ** 2, n >= 10 * 1024 ** 2 ? 0 : 1)}M`
+  if (n >= 1024) return `${trimDecimal(n / 1024, n >= 100 * 1024 ? 0 : 1)}K`
+  return String(n)
+}
+
+/** A context length as people say it: 4K, 256K, 1M. Whole kilobytes, same units as fmtTokens. */
+export function fmtContext(n: number): string {
+  if (n >= 1024 ** 2) return `${trimDecimal(n / 1024 ** 2)}M`
+  if (n >= 1024) return `${Math.round(n / 1024)}K`
   return String(n)
 }
 
 export function fmtDuration(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`
   const s = ms / 1000
-  if (s < 60) return `${s.toFixed(1)}s`
-  const m = Math.floor(s / 60)
-  return `${m}m ${Math.round(s % 60)}s`
+  // Under a minute to the nearest tenth; 59.96 s rounds to "60.0s", so it moves to the minutes
+  // form rather than printing a minute's worth of seconds.
+  if (s < 59.95) return `${s.toFixed(1)}s`
+  // Whole seconds first, then split: rounding the remainder alone made 119.6 s read "1m 60s".
+  const total = Math.round(s)
+  return `${Math.floor(total / 60)}m ${total % 60}s`
 }
 
 export function fmtRelative(ts: number): string {
@@ -221,6 +241,13 @@ export function fmtRelative(ts: number): string {
   return new Date(ts).toLocaleDateString()
 }
 
+/** The `index`th picture a tool result showed the model, served the same two ways as an attachment. */
+export function toolImageUrl(messageId: string, index: number): string {
+  return isDesktop
+    ? `llmm-media://sent/${encodeURIComponent(messageId)}?i=${index}`
+    : `/media?sent=${encodeURIComponent(messageId)}&i=${index}`
+}
+
 /**
  * Where the bytes of an attached file live, for this shell.
  *
@@ -230,13 +257,6 @@ export function fmtRelative(ts: number): string {
  * plain route. Neither carries a path — the id is looked up against the database at the other
  * end, so a client cannot ask for a file that was never attached.
  */
-/** The `index`th picture a tool result showed the model, served the same two ways as an attachment. */
-export function toolImageUrl(messageId: string, index: number): string {
-  return isDesktop
-    ? `llmm-media://sent/${encodeURIComponent(messageId)}?i=${index}`
-    : `/media?sent=${encodeURIComponent(messageId)}&i=${index}`
-}
-
 export function mediaUrl(id: string, variant: 'source' | 'optimised' = 'source'): string {
   const optimised = variant === 'optimised'
   // The two forms differ in more than their prefix: one already carries a query string, so the

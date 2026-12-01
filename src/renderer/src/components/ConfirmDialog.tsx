@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { useModal } from '../lib/useModal'
 
 /**
  * In-app confirmation, optionally requiring a typed phrase.
@@ -35,6 +36,9 @@ export default function ConfirmDialog({
   const [typed, setTyped] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
+  const modalRef = useRef<HTMLDivElement>(null)
+  // Declared before the effect below so the element that had focus is noted before it moves.
+  useModal(modalRef, open)
 
   // Callers pass an inline arrow, so its identity changes on every parent render. Held in a ref,
   // the effect below does not re-run (and re-grab focus onto the confirm button) when the parent
@@ -68,6 +72,7 @@ export default function ConfirmDialog({
   return (
     <div className="overlay" onClick={onCancel} data-testid="confirm-overlay">
       <div
+        ref={modalRef}
         className="modal confirm-modal"
         role="dialog"
         aria-modal="true"

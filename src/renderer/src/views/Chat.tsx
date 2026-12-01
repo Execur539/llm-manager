@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import type { AgentMessage } from '@shared/types'
-import { errorMessage, invoke, on, fmtRelative } from '../lib/api'
+import { errorMessage, invoke, on } from '../lib/api'
 import { isPlainEnter } from '../lib/keys'
 import {
   select,
@@ -116,7 +116,9 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
 
   const setUltraSamples = (next: number): void => {
     setUltraSamplesState(next)
-    void invoke('settings:patch', { ultra: { samples: next } }).catch(() => undefined)
+    void invoke('settings:patch', { ultra: { samples: next } }).catch((err) =>
+      toast(`Could not save the number of samples: ${errorMessage(err)}`, 'error')
+    )
   }
 
   const refreshChats = async (): Promise<void> => {
@@ -378,7 +380,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
           </div>
         )}
         {error && (
-          <div className="card error-card">
+          <div role="alert" className="card error-card">
             <span className="badge bad">error</span> {error}
           </div>
         )}

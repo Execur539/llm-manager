@@ -17,12 +17,8 @@ import Icon, { type IconName } from './Icon'
 /** Anything larger has to come in by path; posting it as base64 would blow up memory. */
 const MAX_UPLOAD_BYTES = 48 * 1024 * 1024
 
-const KIND_ICON: Record<AttachmentInfo['kind'], IconName> = {
-  image: 'documents',
-  video: 'documents',
-  audio: 'documents',
-  doc: 'documents'
-}
+/** Every kind of attachment is drawn with the same document mark. */
+const ATTACHMENT_ICON: IconName = 'documents'
 
 const KIND_LABEL: Record<AttachmentInfo['kind'], string> = {
   image: 'image',
@@ -195,7 +191,7 @@ export function AttachmentBar({
           title={a.warning ? `${a.path}\n\n${a.warning}` : a.path}
           data-testid="attachment"
         >
-          <Icon name={a.warning ? 'alert' : KIND_ICON[a.kind]} size={13} />
+          <Icon name={a.warning ? 'alert' : ATTACHMENT_ICON} size={13} />
           <span className="attachment-name truncate">{a.name}</span>
           <span className="attachment-meta">
             {KIND_LABEL[a.kind]}

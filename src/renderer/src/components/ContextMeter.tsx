@@ -7,11 +7,7 @@
  * shows before the model starts forgetting.
  */
 
-function fmtTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`
-  if (n >= 1000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}K`
-  return String(n)
-}
+import { fmtTokens } from '../lib/api'
 
 export default function ContextMeter({ used, max }: { used: number; max: number }): JSX.Element | null {
   if (!max || max <= 0) return null

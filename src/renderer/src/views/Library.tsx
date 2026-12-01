@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FitPlan, FitResult, ModelRecord } from '@shared/types'
-import { displayModelName, errorMessage, fmtBytes, invoke } from '../lib/api'
+import { displayModelName, errorMessage, fmtBytes, fmtContext, invoke } from '../lib/api'
 import { latestOnly } from '../lib/optimistic'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Icon from '../components/Icon'
-import { Skeleton, Spinner } from '../components/Spinner'
+import { Spinner } from '../components/Spinner'
 import { VramBars } from '../components/VramBar'
 import { toast } from '../lib/store'
+import { useModal } from '../lib/useModal'
 import { Toolbar } from '../lib/shell'
 
 interface ImportResult {
@@ -14,12 +15,6 @@ interface ImportResult {
   skipped: string[]
   failed: { file: string; error: string }[]
   linked: number
-}
-
-/** A context length as people say it: 500K, 1M. */
-function fmtContext(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_048_576).toFixed(n % 1_048_576 ? 1 : 0)}M`
-  return `${Math.round(n / 1000)}K`
 }
 
 function CapBadges({ model }: { model: ModelRecord }): JSX.Element {
@@ -435,6 +430,8 @@ export default function Library({
    * the wrong model or settings under the right name.
    */
   const planRequests = useRef(latestOnly())
+  const planModalRef = useRef<HTMLDivElement>(null)
+  useModal(planModalRef, !!selected)
 
   const select = async (m: ModelRecord): Promise<void> => {
     const token = planRequests.current.next()
@@ -520,7 +517,7 @@ export default function Library({
 
   const visible = models
     .filter((m) => !showFavourites || m.favourite)
-    .filter((m) => !filter || m.filename.toLowerCase().includes(filter.toLowerCase()) || m.tags.some((t) => t.includes(filter)))
+    .filter((m) => !filter || m.filename.toLowerCase().includes(filter.toLowerCase()) || m.tags.some((t) => t.toLowerCase().includes(filter.toLowerCase())))
 
   const importGguf = (): void => {
     void invoke<ImportResult>('library:import')
@@ -639,7 +636,7 @@ export default function Library({
         * backdrop, so the load would appear to do nothing at all.
         */}
       {error && !selected && (
-        <div className="card error-card">
+        <div role="alert" className="card error-card">
           <span className="badge bad">error</span> {error}
         </div>
       )}
@@ -703,7 +700,7 @@ export default function Library({
                         {m.mixedQuant && ' *'}
                       </span>
                     )}
-                    {m.arch && m.arch.contextLength > 0 && <span>{(m.arch.contextLength / 1024).toFixed(0)}K trained</span>}
+                    {m.arch && m.arch.contextLength > 0 && <span>{fmtContext(m.arch.contextLength)} trained</span>}
                     {m.arch && (
                       <span className="model-arch">
                         {m.arch.architecture} · {m.arch.blockCount} layers
@@ -769,6 +766,7 @@ export default function Library({
       {selected && (
         <div className="overlay" onClick={() => !busy && setSelected(null)} data-testid="plan-overlay">
           <div
+            ref={planModalRef}
             className="modal plan-modal"
             role="dialog"
             aria-modal="true"
@@ -796,7 +794,7 @@ export default function Library({
 
             <div className="plan-body">
               {error && (
-                <div className="card error-card">
+                <div role="alert" className="card error-card">
                   <span className="badge bad">error</span> {error}
                 </div>
               )}

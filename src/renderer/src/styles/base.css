@@ -789,6 +789,15 @@ input[type='range']:active::-webkit-slider-thumb {
   justify-content: space-between;
 }
 
+.card.warn-card {
+  border-color: color-mix(in srgb, var(--warn) 30%, transparent);
+}
+
+/* A neutral card whose edge flags a problem; .error-card is the filled version. */
+.card.bad-card {
+  border-color: color-mix(in srgb, var(--bad) 32%, transparent);
+}
+
 .error-card {
   background: var(--bad-wash);
   border-color: rgba(255, 90, 82, 0.28);

@@ -19,7 +19,8 @@ import {
   type SamplingField,
   type SamplingGroup
 } from '@shared/sampling'
-import { invoke } from '../lib/api'
+import { errorMessage, invoke } from '../lib/api'
+import { toast } from '../lib/store'
 import Icon from './Icon'
 
 type Generation = AppSettings['generation']
@@ -137,7 +138,20 @@ export default function ParametersPanel({
   const flush = (): void => {
     if (timer.current) clearTimeout(timer.current)
     timer.current = null
-    if (pending.current) void invoke('settings:patch', { generation: pending.current }).catch(() => undefined)
+    if (pending.current) {
+      void invoke('settings:patch', { generation: pending.current }).catch((err) => {
+        // What is on screen was never saved. Say so, and read the real values back rather than
+        // go on showing (and later building on) a copy the app does not hold.
+        toast(`Could not save the parameters: ${errorMessage(err)}`, 'error')
+        cached = null
+        void invoke<AppSettings>('settings:get')
+          .then((s) => {
+            cached = s.generation
+            setGeneration(s.generation)
+          })
+          .catch(() => undefined)
+      })
+    }
     pending.current = null
   }
   // A change still waiting when the panel closes is saved rather than lost.
