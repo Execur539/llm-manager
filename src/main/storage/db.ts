@@ -402,7 +402,7 @@ export const MIGRATIONS: { id: number; sql: string }[] = [
     `
   },
   {
-    id: 16,
+    id: 17, // 16 is reserved for the image toolkit's tables
     sql: `
     -- The statistics view counts requests per model; without this that is a scan of the whole log.
     CREATE INDEX IF NOT EXISTS idx_requests_model ON requests(model_id);

@@ -74,6 +74,11 @@ console.log('\nWho may call the API from a browser')
   check('a page on another site is refused with no key', !v({ host: 'localhost:8080', origin: 'https://evil.example' }, false).ok)
   check('an opaque origin (a sandboxed page, file://) is refused with no key', !v({ host: 'localhost', origin: 'null' }, false).ok)
   check('a browser-marked cross-site request is refused with no key', !v({ host: 'localhost', 'sec-fetch-site': 'cross-site' }, false).ok)
+  // A page on localhost calling 127.0.0.1 is "cross-site" to a real browser, and it sends an Origin.
+  check('a localhost page calling 127.0.0.1 (cross-site, with a loopback Origin) is fine with no key',
+    v({ host: '127.0.0.1:8080', origin: 'http://localhost:5173', 'sec-fetch-site': 'cross-site' }, false).ok)
+  check('the same with a page on another site is refused',
+    !v({ host: '127.0.0.1:8080', origin: 'https://evil.example', 'sec-fetch-site': 'cross-site' }, false).ok)
   check('a same-site localhost request is fine', v({ host: 'localhost', origin: 'http://localhost:1', 'sec-fetch-site': 'same-site' }, false).ok)
   check('a Host that is not this machine is refused with no key (DNS rebinding)', !v({ host: 'attacker.example:8080' }, false).ok)
   check('a hostname that merely starts with localhost is not loopback', !v({ host: 'localhost.evil.example' }, false).ok)

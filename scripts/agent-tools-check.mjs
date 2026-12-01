@@ -336,6 +336,7 @@ try {
     const files = g('show', '--name-only', '--format=', 'HEAD').trim().split(/\r?\n/)
     check('all: true commits the tracked change', files.includes('tracked.txt'), String(out))
     check('all: true leaves an untracked file out', !files.includes('.env') && /\.env/.test(g('status', '--porcelain')))
+    check('the result names the untracked file it left out', /Not included \(untracked[^)]*\): .*\.env/.test(String(out)), String(out))
     const e = await rejects(tool(gitTools, 'git_commit').run({ message: 'third', all: 'false' }, ctxFor({ cwd: repo })))
     check('all: "false" stages nothing', /Nothing staged/.test(e ?? ''), e)
   }

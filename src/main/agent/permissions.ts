@@ -97,7 +97,7 @@ const HARD_BLOCK_PATTERNS: HardBlock[] = [
 ]
 
 /** Files the agent may never read or write, regardless of tier — app secrets live here. */
-const SECRET_FILES = ['secrets.json']
+const SECRET_FILES = ['secrets.json', 'secrets.json.bak', 'secrets.json.tmp']
 
 /**
  * The same file under every spelling Windows accepts for it.

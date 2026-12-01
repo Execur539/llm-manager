@@ -147,7 +147,18 @@ const gitCommit: Tool = {
     if (staged === '(no output)') return 'Nothing to commit — the staged set is empty.'
 
     const out = await git(['commit', '-m', message], ctx)
-    return `${out}\n\nStaged:\n${staged}`
+    let note = ''
+    if (!paths.length) {
+      // `all` stages tracked files only; say what that left out so the model can commit it by path.
+      const untracked = await git(['ls-files', '--others', '--exclude-standard'], ctx).catch(() => '(no output)')
+      if (untracked !== '(no output)') {
+        const names = untracked.split(/\r?\n/).filter((n) => n && !n.startsWith('[stderr]'))
+        if (names.length) {
+          note = `\n\nNot included (untracked; pass their paths to commit them): ${names.slice(0, 20).join(', ')}${names.length > 20 ? `, and ${names.length - 20} more` : ''}`
+        }
+      }
+    }
+    return `${out}\n\nStaged:\n${staged}${note}`
   }
 }
 

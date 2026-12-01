@@ -316,17 +316,20 @@ console.log('\nconcat list')
   check('an apostrophe in a path is closed, escaped and reopened', quoted === "C:/Users/O'\\''Brien/a.jpg", quoted)
   check('an empty run of frames gives an empty list', concatList([], '0.2500') === '')
   // The real demuxer, reading frames from a folder with an apostrophe in its name.
-  const odd = path.join(work, "O'Brien's frames")
-  await fsp.mkdir(odd, { recursive: true })
-  await ff(['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=2:duration=1',
-    '-fps_mode', 'passthrough', path.join(odd, 'f-%02d.jpg')])
-  const frames = (await fsp.readdir(odd)).filter((f) => f.endsWith('.jpg')).sort().map((f) => path.join(odd, f))
-  const list = path.join(work, 'odd-frames.txt')
-  await fsp.writeFile(list, concatList(frames, '0.2500'), 'utf8')
-  const out = path.join(work, 'odd-condensed.mp4')
-  await ff(['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-r', '4', '-pix_fmt', 'yuv420p', out])
-  check('ffmpeg reads a frame list whose paths hold an apostrophe', frames.length >= 2 && fs.existsSync(out) && fs.statSync(out).size > 0,
-    `${frames.length} frames, clip ${fs.existsSync(out) ? 'made' : 'missing'}`)
+  if (!fs.existsSync(FFMPEG)) console.log('  skipped — vendored ffmpeg not present')
+  else {
+    const odd = path.join(work, "O'Brien's frames")
+    await fsp.mkdir(odd, { recursive: true })
+    await ff(['-y', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=2:duration=1',
+      '-fps_mode', 'passthrough', path.join(odd, 'f-%02d.jpg')])
+    const frames = (await fsp.readdir(odd)).filter((f) => f.endsWith('.jpg')).sort().map((f) => path.join(odd, f))
+    const list = path.join(work, 'odd-frames.txt')
+    await fsp.writeFile(list, concatList(frames, '0.2500'), 'utf8')
+    const out = path.join(work, 'odd-condensed.mp4')
+    await ff(['-hide_banner', '-loglevel', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-r', '4', '-pix_fmt', 'yuv420p', out])
+    check('ffmpeg reads a frame list whose paths hold an apostrophe', frames.length >= 2 && fs.existsSync(out) && fs.statSync(out).size > 0,
+      `${frames.length} frames, clip ${fs.existsSync(out) ? 'made' : 'missing'}`)
+  }
 }
 
 await fsp.rm(work, { recursive: true, force: true }).catch(() => undefined)

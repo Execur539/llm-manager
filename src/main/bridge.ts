@@ -2103,6 +2103,15 @@ async function rescanLibrary(): Promise<ModelRecord[]> {
   return library
 }
 
+/**
+ * Whether the API listens beyond this machine is decided when the server starts, so a running
+ * server is restarted (ApiServer.start stops first) when remote access is turned on or off.
+ */
+async function refreshApiExposure(): Promise<void> {
+  if (!apiServer.running) return
+  await (handlers['server:start'] as () => Promise<unknown>)()
+}
+
 export const handlers: Record<string, (...args: never[]) => unknown> = {
   // ---- settings
   'settings:get': () => ({ ...loadSettings(), hfToken: getHfToken() ? '***set***' : null }),
@@ -4057,6 +4066,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
   },
 
   // ---- API server
+  // (remote:enable and remote:disable restart a running server, so what it listens on follows them)
   'server:start': async () => {
     const s = loadSettings()
     const port = await apiServer.start({
@@ -4139,6 +4149,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
         throw err
       }
       patchSettings({ remote: { enabled: true, mode, domain } })
+      await refreshApiExposure()
       emit('remote:status', { url: `https://${domain}`, mode })
       return { url: `https://${domain}` }
     }
@@ -4164,6 +4175,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     stopDdnsUpdates()
     const s = loadSettings()
     patchSettings({ remote: { ...s.remote, enabled: false } })
+    await refreshApiExposure()
     emit('remote:status', { url: null })
     return true
   },

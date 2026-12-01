@@ -183,6 +183,15 @@ try {
     const lines = [`${secrets}:1:token`, `${path.join(WORK, 'a.txt')}:3:fine`, `${secrets.toUpperCase()}:9:token again`, 'a line with no file part']
     const kept = withoutSecrets(lines.join('\n'), APPDATA).split('\n')
     check('search output drops the secrets file, in any case, and keeps the rest', kept.length === 2 && kept[0].includes('a.txt') && kept[1] === lines[3], kept.join(' | '))
+    // The backup and the temp file written by an atomic save hold the same secrets.
+    const bak = path.join(APPDATA, 'secrets.json.bak')
+    const tmp = path.join(APPDATA, 'secrets.json.tmp')
+    check('the .bak copy is a secrets file', isSecretPath(bak, APPDATA))
+    check('the .tmp copy is a secrets file', isSecretPath(tmp, APPDATA))
+    check('read_file of secrets.json.bak is refused', touch('read_file', { path: bak }) === bak)
+    check('sqlite_query on secrets.json.tmp is refused', !!touch('sqlite_query', { database: tmp, sql: 'select 1' }))
+    const bakKept = withoutSecrets(`${bak}:1:x\n${path.join(WORK, 'a.txt')}:3:fine`, APPDATA).split('\n')
+    check('search output drops a line from secrets.json.bak', bakKept.length === 1 && bakKept[0].includes('a.txt'), bakKept.join(' | '))
     check('grep over a folder that does not hold it is allowed', touch('grep', { pattern: 'x', path: path.join(WORK, 'other') }) === undefined)
     check('glob over the folder only lists names and is allowed', touch('glob', { pattern: '*', path: APPDATA }) === undefined)
   }

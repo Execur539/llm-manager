@@ -87,7 +87,8 @@ export type CorsVerdict = { ok: true; headers: Record<string, string> } | { ok: 
  * model. Two things close that without touching a client that is not a browser:
  *
  * - An `Origin` that is not this machine is refused, and so is a request the browser marks
- *   `Sec-Fetch-Site: cross-site`. Command-line tools, SDKs and editors send neither header.
+ *   `Sec-Fetch-Site: cross-site` that carries no Origin (a page on localhost calling 127.0.0.1 is
+ *   cross-site to a browser but has a loopback Origin, so it is let through). Command-line tools, SDKs and editors send neither header.
  * - The `Host` must name this machine. Without that a page on a hostname the attacker controls can
  *   be re-pointed (DNS rebinding) at 127.0.0.1 and then counts as same-origin to the browser.
  *
@@ -99,7 +100,9 @@ export function corsVerdict(h: RequestHeaders, hasKey: boolean): CorsVerdict {
     if (h.host && !isLoopbackName(hostnameOf(h.host))) {
       return { ok: false, message: 'This server answers only to localhost until an API key is set.' }
     }
-    if (h['sec-fetch-site'] === 'cross-site') {
+    // With an Origin, the loopback check below decides: a page on localhost calling 127.0.0.1 is
+    // "cross-site" to a browser but is this machine. Without one, cross-site means a subresource GET.
+    if (h['sec-fetch-site'] === 'cross-site' && !h.origin) {
       return { ok: false, message: 'Requests from other sites are refused until an API key is set.' }
     }
     if (h.origin) {
