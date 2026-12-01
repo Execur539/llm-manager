@@ -26,8 +26,28 @@ import {
   verifySession
 } from './auth'
 
-/** Actions that require physical access to the desktop app. */
-const DESKTOP_ONLY = new Set([
+/**
+ * Where a bridge call came from.
+ *
+ * The desktop window's calls carry no origin; everything this server forwards is marked remote,
+ * which is what lets the handlers behind it (the agent's tool gates, the permission replies)
+ * tell the person at the machine from someone signed in over the web.
+ */
+export interface CallOrigin {
+  remote: boolean
+}
+
+/**
+ * Actions that require physical access to the desktop app.
+ *
+ * Deliberately NOT listed, as a decision rather than an oversight: `chat:delete`,
+ * `rag:delete-collection`, `rag:delete-document` and `stats:clear`. They are destructive, but
+ * they act on the signed-in person's own conversations and statistics, they are part of the
+ * parity the remote UI promises, and the session that reaches them has already passed the
+ * password gate. What is refused above is what reaches *outside* the app's own data: files,
+ * the executable, saved logins, the encryption of protected conversations, native dialogs.
+ */
+export const DESKTOP_ONLY = new Set([
   'library:delete-model',
   // Gigabytes of saved conversation states belong to whoever is at the machine.
   'state:clear',
@@ -67,7 +87,36 @@ const DESKTOP_ONLY = new Set([
   // Saved logins are managed at the machine they are saved on, and nowhere else.
   'credentials:list',
   'credentials:save',
-  'credentials:delete'
+  'credentials:delete',
+  /*
+   * More native dialogs and window actions, found by listing every handler that opens a dialog
+   * rather than by remembering them. The folder pickers hang the request exactly as above, and
+   * hiding the window to the tray is something only the person at the machine can undo.
+   */
+  'library:add-folder',
+  'scratchpad:choose-folder',
+  'app:minimise-to-tray',
+  /*
+   * Protection of saved conversations. Turning it off, changing or removing its password, or
+   * unlocking a protected conversation is for the person at the machine: otherwise the web
+   * password would be the only thing standing between a session and conversations that were
+   * protected precisely so that it was not.
+   */
+  'protect:on',
+  'protect:off',
+  'protect:set-password',
+  'protect:remove-password',
+  'protect:unlock',
+  // The API key is what a client of the local server authenticates with; minting or clearing it is a desktop decision.
+  'server:generate-key',
+  'server:clear-key',
+  /*
+   * Moving or deleting the models folder. These act on whatever the last relocation check
+   * proposed, and the question it answers is asked on the desktop.
+   */
+  'relocation:move',
+  'relocation:keep',
+  'relocation:cancel'
 ])
 
 /*
@@ -114,7 +163,7 @@ function privilegedSettingsIn(patch: unknown): string | null {
 export interface WebServerOptions {
   port: number
   /** invoke a bridge handler by name; the same map the desktop IPC uses */
-  invoke: (channel: string, args: unknown[]) => Promise<unknown>
+  invoke: (channel: string, args: unknown[], origin: CallOrigin) => Promise<unknown>
   /** TLS material for the own-domain path; omitted means plain HTTP behind a tunnel */
   tls?: { certPath: string; keyPath: string }
   /**
@@ -268,11 +317,28 @@ export class RemoteWebServer {
     return opts.port
   }
 
+  /**
+   * Stop listening, and let go of everyone connected.
+   *
+   * `server.close()` waits for every open connection to finish, and an event stream never does:
+   * a remote browser left open held the close, and with it the quit, for as long as the tab
+   * stayed there. The streams are ended and the remaining sockets dropped first.
+   */
   async stop(): Promise<void> {
     const server = this.server
     this.server = null
+    for (const client of this.clients) {
+      try {
+        client.end()
+      } catch {
+        /* already gone */
+      }
+    }
+    this.clients.clear()
     if (!server) return
-    await new Promise<void>((resolve) => server.close(() => resolve()))
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()))
+    server.closeAllConnections()
+    await closed
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -351,7 +417,7 @@ export class RemoteWebServer {
       }
 
       try {
-        const result = await this.opts!.invoke(channel, args ?? [])
+        const result = await this.opts!.invoke(channel, args ?? [], { remote: true })
         res.writeHead(200, { 'Content-Type': 'application/json', ...baseHeaders })
         res.end(JSON.stringify({ result }))
       } catch (err) {
@@ -373,7 +439,8 @@ export class RemoteWebServer {
       this.clients.add(res)
       // A periodic comment keeps intermediaries from closing an idle stream.
       const keepAlive = setInterval(() => res.write(': ping\n\n'), 25000)
-      req.on('close', () => {
+      // On the response, not the request: ending the response from stop() must clear the timer too.
+      res.on('close', () => {
         clearInterval(keepAlive)
         this.clients.delete(res)
       })

@@ -10,6 +10,7 @@
 import { app, dialog, shell, BrowserWindow } from 'electron'
 import path from 'node:path'
 import os from 'node:os'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import type {
@@ -38,7 +39,7 @@ import { scanLibrary, libraryDiskUsage } from './models/library'
 import { draftReserveBytes } from './models/draft-module'
 import { resolveBatches } from './autofit/engine'
 import { isInside, libraryRoots } from './models/roots'
-import { checkRelocation, keepInPlace, performMove } from './models/relocation'
+import { checkRelocation, keepInPlace, performMove, type RelocationProposal } from './models/relocation'
 import { DEFAULT_CONSTRAINTS, gpuKey, usableDevices } from './autofit/engine'
 import { describeLoad, extrasFromLoad, learnedExtras, planModel, recordSpeed, type ExtrasFeatures } from './autofit/planner'
 import { llama, estimateTokens, type ChatMessage, type ContentPart, type CompletionOptions } from './runtime/llama'
@@ -96,7 +97,7 @@ import {
 import { downloadQueue } from './downloads/queue'
 import { apiServer, requestQueue } from './api/server'
 import { tunnel } from './remote/tunnel'
-import { remoteWeb } from './remote/web'
+import { remoteWeb, type CallOrigin } from './remote/web'
 import {
   certificates,
   startDdnsUpdates,
@@ -180,6 +181,54 @@ let agentTurnAbort: AbortController | null = null
 function assertAgentIdle(): void {
   if (agentTurnAbort) {
     throw new Error('The model is busy with another turn right now — wait for it to finish first.')
+  }
+}
+
+/**
+ * Where the bridge call being handled came from.
+ *
+ * Carried through async context rather than an argument on every handler, so a handler written
+ * without thinking about transports still runs, and the few that care can ask. Calls made by the
+ * desktop window run with no origin at all.
+ */
+const callOrigin = new AsyncLocalStorage<CallOrigin>()
+
+/** True when the handler running now was reached through the remote web server. */
+function isRemoteCall(): boolean {
+  return callOrigin.getStore()?.remote === true
+}
+
+/**
+ * Run an agent turn as the only one: claim the turn before the first await, release it at the end.
+ *
+ * The check used to sit only on edit and delete, and the turn claimed its slot after several
+ * awaits (preparing attachments, sampling video, restoring images). A second send arriving in
+ * that window passed every check, hydrated the shared agent's history over the first turn, and
+ * then both ran on one object. Claiming here, synchronously, closes the window; the claim is
+ * released in one place however the turn ends, so an early failure cannot leave the app "busy".
+ *
+ * Also the point where a turn learns who asked for it. The agent is one shared object whose
+ * options are read at every tool call, so `remote` is set for this turn and cleared when it ends:
+ * a turn started from a remote browser gets the remote tool gates, and one started at the
+ * desktop does not inherit them. Nothing else may change it while a turn runs, which is why
+ * `agent:tools` and the other readers do not touch it.
+ */
+function withAgentTurn<A extends unknown[], R>(
+  fn: (turnAbort: AbortController, ...args: A) => Promise<R>
+): (...args: A) => Promise<R> {
+  return async (...args: A): Promise<R> => {
+    assertAgentIdle()
+    const turnAbort = new AbortController()
+    agentTurnAbort = turnAbort
+    getAgent().updateOptions({ remote: isRemoteCall() })
+    try {
+      return await fn(turnAbort, ...args)
+    } finally {
+      if (agentTurnAbort === turnAbort) {
+        agentTurnAbort = null
+        agent?.updateOptions({ remote: false })
+      }
+    }
   }
 }
 
@@ -2320,12 +2369,28 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
   },
 
   // ---- relocation
-  'relocation:check': () => checkRelocation(),
+  /*
+   * What may be moved is whatever the last check proposed, held here rather than taken from the
+   * caller. `performMove` renames the source folder or deletes it after copying, so a handler
+   * that moved whatever proposal it was handed would be a way to rename or remove any folder the
+   * caller could name. The handlers below take no say in it.
+   */
+  'relocation:check': async () => {
+    pendingRelocation = await checkRelocation()
+    return pendingRelocation
+  },
   'relocation:keep': (from: string) => {
-    keepInPlace(from)
+    if (!pendingRelocation || path.resolve(String(from)) !== path.resolve(pendingRelocation.from)) {
+      throw new Error('That folder is not the one the last relocation check found.')
+    }
+    keepInPlace(pendingRelocation.from)
+    pendingRelocation = null
     return true
   },
-  'relocation:move': async (proposal: Parameters<typeof performMove>[0]) => {
+  'relocation:move': async () => {
+    const proposal = pendingRelocation
+    if (!proposal) throw new Error('There is no relocation waiting to be carried out.')
+    if (relocationCancel) throw new Error('A move is already in progress.')
     let cancelled = false
     const off = (): void => {
       cancelled = true
@@ -2335,8 +2400,10 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       proposal,
       (p) => emit('relocation:progress', p),
       () => cancelled
-    )
-    relocationCancel = null
+    ).finally(() => {
+      relocationCancel = null
+    })
+    if (result.done) pendingRelocation = null
     return result
   },
   'relocation:cancel': () => {
@@ -3053,7 +3120,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     syncAgentOptions()
     return a.listTools()
   },
-  'agent:run': async (sessionId: string, input: string, reasoning?: ReasoningChoice, attachments?: string[]) => {
+  'agent:run': withAgentTurn(async (turnAbort, sessionId: string, input: string, reasoning?: ReasoningChoice, attachments?: string[]) => {
     // Anything being done ahead of this message stops here, before the session is read.
     await llama.preemptIdle()
     const session = chats.loadSession(sessionId)
@@ -3180,8 +3247,6 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 
     const before = session.messages.length
     activeAgentSessionId = sessionId
-    const turnAbort = new AbortController()
-    agentTurnAbort = turnAbort
     // Every turn rebuilds the history from storage, which keeps only text; the images come from here.
     await restoreConversationMedia(session.id, session.messages)
     a.hydrate(session)
@@ -3278,12 +3343,11 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       if (liveAgentSessions.get(sessionId) === session) liveAgentSessions.delete(sessionId)
       llama.missTurnSave(`agent:${sessionId}`)
       persistPermissionRules()
-      if (agentTurnAbort === turnAbort) agentTurnAbort = null
     }
 
     chats.autoTitle(sessionId)
     return session
-  },
+  }),
   /** Cut a chat turn short. Whatever has been generated so far is kept. */
   'chat:stop': (chatId: string) => {
     inFlightChats.get(chatId)?.abort()
@@ -3566,6 +3630,16 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     return true
   },
   'agent:permission-response': (id: string, decision: PermissionDecision) => {
+    /*
+     * A remote browser answers prompts only when it has been given the tools.
+     *
+     * With remote tools off, a remote session is meant to be read-only. The prompt a desktop turn
+     * raises is broadcast to every connected browser, and an approval from one would run a write
+     * or execute tool that only the person at the machine was asked about.
+     */
+    if (isRemoteCall() && !loadSettings().agent.remoteToolsEnabled) {
+      throw new Error('Approving tool use from a remote session is turned off. Answer this on the desktop app.')
+    }
     const resolve = pendingPermissions.get(id)
     if (resolve) {
       pendingPermissions.delete(id)
@@ -3617,8 +3691,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
    * model is asked a fresh question, not asked to keep talking, and the edited words are asked
    * exactly once rather than twice.
    */
-  'agent:rewind-and-regenerate': async (sessionId: string, messageId: string, content: string, reasoning?: ReasoningChoice) => {
-    assertAgentIdle()
+  'agent:rewind-and-regenerate': withAgentTurn(async (_turn, sessionId: string, messageId: string, content: string, reasoning?: ReasoningChoice) => {
     await llama.preemptIdle()
     /*
      * Checked before anything is touched, not after.
@@ -3670,8 +3743,6 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     a.updateOptions({ cwd: session.cwd, reasoningChoice: effort })
 
     activeAgentSessionId = sessionId
-    const turnAbort = new AbortController()
-    agentTurnAbort = turnAbort
     await restoreConversationMedia(session.id, session.messages)
     a.hydrate(session)
     // Whatever saved state still fits the rewound conversation, checked against the prompt it sends.
@@ -3687,10 +3758,9 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     } finally {
       for (const m of session.messages.slice(beforeRun)) chats.appendMessage(sessionId, m)
       persistPermissionRules()
-      if (agentTurnAbort === turnAbort) agentTurnAbort = null
     }
     return session
-  },
+  }),
 
   /**
    * Delete a message, and everything that came after it.
@@ -3723,7 +3793,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
    * Only meaningful when the transcript ends with the model's own turn: with a user message after
    * it there is nothing to continue, and the ordinary send path is what is wanted.
    */
-  'agent:continue': async (sessionId: string, reasoning?: ReasoningChoice) => {
+  'agent:continue': withAgentTurn(async (_turn, sessionId: string, reasoning?: ReasoningChoice) => {
     await llama.preemptIdle()
     const session = chats.loadSession(sessionId)
     if (!session) throw new Error(`No session ${sessionId}`)
@@ -3738,8 +3808,6 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     a.updateOptions({ cwd: session.cwd, reasoningChoice: effort })
 
     activeAgentSessionId = sessionId
-    const turnAbort = new AbortController()
-    agentTurnAbort = turnAbort
     /*
      * Hydrated deliberately, unlike the ordinary send path, which reuses the rolling window.
      * Continuing usually follows an edit, and the point of an edit is that the window is stale.
@@ -3768,12 +3836,11 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
        */
       for (const m of session.messages.slice(Math.max(0, before - 1))) chats.appendMessage(sessionId, m)
       persistPermissionRules()
-      if (agentTurnAbort === turnAbort) agentTurnAbort = null
     }
     return session
-  },
+  }),
 
-  'agent:rewind': async (sessionId: string, checkpointId: string, messageId?: string) => {
+  'agent:rewind': withAgentTurn(async (_turn, sessionId: string, checkpointId: string, messageId?: string) => {
     await llama.preemptIdle()
     const result = await rewindTo(sessionId, checkpointId)
     if (messageId) chats.truncateFrom(sessionId, messageId)
@@ -3788,7 +3855,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     // The agent's rolling history still holds the rewound turns; the next run re-hydrates it.
     agent?.resetHistory()
     return result
-  },
+  }),
   'credentials:list': () => listLogins(),
   'credentials:save': (input: { name: string; username?: string; password: string; url?: string; notes?: string }) =>
     saveLogin(input),
@@ -4089,31 +4156,49 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 }
 
 let relocationCancel: (() => void) | null = null
+/** The proposal from the last `relocation:check`; the only thing `relocation:move` will act on. */
+let pendingRelocation: RelocationProposal | null = null
 
 /** Invoke a bridge handler by name — used by both IPC and the remote web server. */
-export async function invokeBridge(channel: string, args: unknown[]): Promise<unknown> {
+export async function invokeBridge(channel: string, args: unknown[], origin?: CallOrigin): Promise<unknown> {
   const handler = handlers[channel]
   if (!handler) throw new Error(`Unknown channel: ${channel}`)
-  return (handler as (...a: unknown[]) => unknown)(...args)
+  const call = (): unknown => (handler as (...a: unknown[]) => unknown)(...args)
+  return origin ? callOrigin.run(origin, call) : call()
 }
 
+/**
+ * Stop everything this process started, whatever state it is in.
+ *
+ * Every step runs inside the settle-all, synchronous ones included. They used to run bare above
+ * it, so one that threw (a rule file that could not be written, a job that would not die) ended
+ * the function there and left the model server, the tunnel and the remote server running past
+ * the app's exit.
+ */
 export async function shutdown(): Promise<void> {
-  await llama.preemptIdle().catch(() => undefined)
-  persistPermissionRules()
-  killAllJobs()
-  mcpManager.closeAll()
-  await Promise.allSettled([
-    llama.unload(),
-    apiServer.stop(),
-    remoteWeb.stop(),
-    tunnel.stop(),
-    closeBrowser(),
-    rag.embeddings.stop(),
-    summarizer.stop(),
-    stopScratchpad()
+  const step = async (name: string, fn: () => unknown): Promise<void> => {
+    try {
+      await fn()
+    } catch (err) {
+      logger.warn('shutdown', `${name} failed`, String(err))
+    }
+  }
+  await step('idle work', () => llama.preemptIdle())
+  await Promise.all([
+    step('permission rules', persistPermissionRules),
+    step('background jobs', killAllJobs),
+    step('tool servers', () => mcpManager.closeAll()),
+    step('model server', () => llama.unload()),
+    step('api server', () => apiServer.stop()),
+    step('remote server', () => remoteWeb.stop()),
+    step('tunnel', () => tunnel.stop()),
+    step('browser', closeBrowser),
+    step('embeddings', () => rag.embeddings.stop()),
+    step('summarizer', () => summarizer.stop()),
+    step('scratchpad', stopScratchpad)
   ])
-  certificates.clearRenewal()
-  stopDdnsUpdates()
+  await step('certificate renewal', () => certificates.clearRenewal())
+  await step('dynamic dns', stopDdnsUpdates)
 }
 
 export function setLibrary(models: ModelRecord[]): void {
