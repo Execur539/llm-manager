@@ -46,6 +46,7 @@ import { resolveLogin } from './credentials'
 import { maskCall, redactSecrets, referencesCredential, substituteCredentials } from './credential-refs'
 import { announcesNextStep, rebuildHistory } from './history'
 import {
+  afterQuick,
   afterSummary,
   factsBlock,
   noteFor,
@@ -61,7 +62,8 @@ import { browserTools } from './tools/browser'
 import { dataTools } from './tools/data'
 import { visionTools } from './tools/vision'
 import { recallTools } from './tools/recall'
-import { costOf, quickView, standing, withPreface } from '../chat/quick-compact'
+import { costOf, quickView, standing, withPreface, type QuickSpec } from '../chat/quick-compact'
+import { IMAGE_TOKENS, estimateRequest } from '../chat/token-estimate'
 import { RECALL_TOOLS } from '../chat/recall'
 import { gitTools } from './tools/git'
 import { workflowTools, resetWaitEscalation } from './tools/workflow'
@@ -367,8 +369,8 @@ export class Agent extends EventEmitter {
    * nothing here; a call it forbids is refused when it is made. A remote session is still
    * narrowed, because what it must not be offered depends on who is asking, not on speed.
    */
-  private availableTools(): ToolDefinition[] {
-    const all = (this.prompt?.state.tools ?? this.currentTools()).filter(
+  private availableTools(tools?: ToolDefinition[]): ToolDefinition[] {
+    const all = (tools ?? this.prompt?.state.tools ?? this.currentTools()).filter(
       // Saved logins belong to whoever is at the machine, not to whoever signed in over the web.
       (t) => !this.opts.remote || !LOCAL_ONLY_TOOLS.has(t.name)
     )
@@ -656,11 +658,35 @@ export class Agent extends EventEmitter {
    * A window that is full is said so, with what to do, before the server refuses the request with
    * an error that says less.
    */
-  private windowFull(): boolean {
+  private async windowFull(): Promise<boolean> {
     const loaded = llama.loaded
     if (!loaded) return false
-    // A little under the whole of it: the estimate runs low on code, and a reply needs room too.
-    return this.historyTokens() > loaded.plan.contextLength * 0.97
+    // A little under the whole of it: a reply needs room too.
+    return (await this.requestTokens()) > loaded.plan.contextLength * 0.97
+  }
+
+  /**
+   * What the next request costs: the server's own count of the history and the tools, the same
+   * number the context meter shows.
+   *
+   * This used to be characters over four of the messages alone, which left out the tool
+   * definitions and every call's arguments and the template's framing, and came to 68% of the real
+   * request on a code-heavy session: the window was reported full when the request was 1.4 times
+   * the window. A history that is small even by a guess several times too low is not counted, so
+   * an ordinary step costs nothing; one that might be near the limit is counted each step, which
+   * takes tens of milliseconds and no model time. A server that cannot count gets the guess.
+   */
+  private async requestTokens(): Promise<number> {
+    const loaded = llama.loaded
+    const tools = this.availableTools()
+    const guess = estimateRequest(this.history, tools)
+    if (!loaded || guess * 2.5 < loaded.plan.contextLength * 0.97) return guess
+    const counted = await llama.countRequest({
+      messages: this.history,
+      tools,
+      ...reasoningRequestFields(loaded.model.caps.reasoning, this.opts.reasoningChoice ?? null)
+    })
+    return counted ? counted.tokens + counted.media * IMAGE_TOKENS : guess
   }
 
   /**
@@ -714,7 +740,11 @@ export class Agent extends EventEmitter {
      */
     const sentSize = (from: number): number => {
       const view = quickView(all, session.quick, { skip: from })
-      return view.messages.reduce((n, m) => n + costOf(m, (id) => (view.dropSent.has(id) ? undefined : this.opts.sentTextFor?.(id))), 0)
+      const own = { preserveReasoning: !!this.opts.preserveReasoning }
+      return view.messages.reduce(
+        (n, m) => n + costOf(m, (id) => (view.dropSent.has(id) ? undefined : this.opts.sentTextFor?.(id)), { ...own, media: !view.dropSent.has(m.id) }),
+        0
+      )
     }
     const before = fixed + (prior ? estimateTokens(prior) : 0) + sentSize(upto + 1)
 
@@ -790,15 +820,6 @@ export class Agent extends EventEmitter {
     }
   }
 
-  /** What the rolling history costs, with media at a flat rate rather than as base64 text. */
-  private historyTokens(): number {
-    return this.history.reduce((total, m) => {
-      const thought = estimateTokens(m.reasoning_content ?? '')
-      if (typeof m.content === 'string') return total + estimateTokens(m.content) + thought
-      return total + m.content.reduce((a, p) => a + (p.type === 'text' ? estimateTokens(p.text ?? '') : 1200), thought)
-    }, 0)
-  }
-
   /**
    * Ask for the summary as the conversation's own next message.
    *
@@ -806,7 +827,7 @@ export class Agent extends EventEmitter {
    * transcript handed over as text reads the older half a second time. Null when there is no
    * room to ask or the reply cannot be trusted; the caller then summarises in passes.
    */
-  private summariseHere(
+  private async summariseHere(
     sessionId: string,
     opts: { signal?: AbortSignal; background?: boolean } = {}
   ): Promise<string | null> {
@@ -816,7 +837,7 @@ export class Agent extends EventEmitter {
       tools: this.availableTools(),
       cacheKey: `agent:${sessionId}`,
       effort: reasoningRequestFields(llama.loaded?.model.caps.reasoning, this.opts.reasoningChoice ?? null),
-      usedTokens: this.historyTokens(),
+      usedTokens: await this.requestTokens(),
       signal: opts.signal ?? this.abort?.signal,
       background: opts.background,
       onProgress: (percent) =>
@@ -942,8 +963,8 @@ export class Agent extends EventEmitter {
    * Built the same way whether a turn is about to run or the conversation is only being read
    * ahead of one, so what is read ahead is exactly what the turn then sends.
    */
-  buildHistory(session: AgentSessionState): ChatMessage[] {
-    const state = this.promptStateFor(session)
+  buildHistory(session: AgentSessionState, over: { state?: PromptState; preserveReasoning?: boolean } = {}): ChatMessage[] {
+    const state = over.state ?? this.promptStateFor(session)
     const rest = this.liveMessages(session)
     const summarised: ChatMessage[] = []
 
@@ -967,11 +988,51 @@ export class Agent extends EventEmitter {
       recall: state.tools.some((t) => t.name === 'recall_search')
     })
     const rebuilt = rebuildHistory(view.messages, {
-      preserveReasoning: !!this.opts.preserveReasoning,
+      preserveReasoning: over.preserveReasoning ?? !!this.opts.preserveReasoning,
       sentContentFor: (id) => (view.dropSent.has(id) ? undefined : withPreface(view, id, this.opts.sentContentFor?.(id)))
     })
 
     return [{ role: 'system', content: state.system }, ...summarised, ...rebuilt]
+  }
+
+  /**
+   * What a quick compact leaves of the prompt's fixed start: the state the session would then have.
+   *
+   * The same function previews and applies, so the request a preview counted is the one the next
+   * turn sends. Before, applying forgot the whole state and the next turn took the current tools
+   * and told the model everything about the session again, none of which the preview had counted.
+   */
+  private stateAfterQuick(session: AgentSessionState, quick: QuickSpec): PromptState {
+    const all = session.messages.filter((m) => m.role !== 'system')
+    const skip = all.length - this.liveMessages(session).length
+    const { dropSent } = quickView(all, quick, { skip, recall: true })
+    return afterQuick(this.promptStateFor(session), dropSent, RECALL_TOOLS)
+  }
+
+  /**
+   * The request a session would send next, with its quick compact as `quick`, built the way a turn
+   * builds it; or as it stands when `quick` is left out.
+   *
+   * `note` is what the app would put above the user's next message, which only a message can carry:
+   * the facts about the session, in full when the model can no longer read them, so a preview can
+   * count what compacting makes the next message cost beyond the words typed.
+   */
+  requestFor(
+    session: AgentSessionState,
+    preserveReasoning: boolean,
+    quick?: QuickSpec
+  ): { messages: ChatMessage[]; tools: ToolDefinition[]; note: string | null } {
+    const state = quick ? this.stateAfterQuick(session, quick) : this.promptStateFor(session)
+    const shown = quick ? { ...session, quick } : session
+    const note = noteFor(state, this.sessionFacts(), new Set(this.liveMessages(shown).map((m) => m.id)), this.hasSummary(shown), 'next').note
+    return { messages: this.buildHistory(shown, { state, preserveReasoning }), tools: this.availableTools(state.tools), note }
+  }
+
+  /** Make `quick` the session's compaction, and the prompt's fixed start what requestFor counted for it. */
+  applyQuick(session: AgentSessionState, quick: QuickSpec): void {
+    this.savePromptState(session, this.stateAfterQuick(session, quick))
+    // Rebuilt at the next turn from what is now stored, as a resume would give.
+    this.history = []
   }
 
   /** The tools a session's next request offers, for reading a conversation ahead of its turn. */
@@ -1141,7 +1202,7 @@ export class Agent extends EventEmitter {
           return
         }
 
-        if (this.windowFull()) {
+        if (await this.windowFull()) {
           this.emit('error', 'The context window is full. Press Compact to summarise the older messages, then carry on.')
           return
         }

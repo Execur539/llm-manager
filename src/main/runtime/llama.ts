@@ -36,6 +36,7 @@ import { MEDIA_MARKER } from './state-cache'
 import { missingComponentMessage } from '../../shared/vendor'
 import { errorMessage } from '../../shared/format'
 import { sleep } from '../util/sleep'
+import { countRequest, countText, type CountableRequest, type RequestCount } from './request-count'
 
 /**
  * Environment for llama-server from the runtime settings.
@@ -1530,6 +1531,35 @@ export class LlamaRuntime extends EventEmitter {
     return json.data.map((d) => d.embedding)
   }
 
+  /**
+   * The loaded model's own count of a request, or null when it cannot be had.
+   *
+   * What the context meter reads, so any size shown beside it is the same kind of number. Bounded:
+   * a server that does not answer costs the caller `COUNT_TIMEOUT_MS`, never the turn.
+   */
+  async countRequest(req: CountableRequest, signal?: AbortSignal): Promise<RequestCount | null> {
+    const loaded = this.current
+    if (!loaded) return null
+    try {
+      const bound = AbortSignal.timeout(COUNT_TIMEOUT_MS)
+      return await countRequest(`http://127.0.0.1:${loaded.port}`, req, signal ? AbortSignal.any([signal, bound]) : bound)
+    } catch {
+      return null
+    }
+  }
+
+  /** The loaded model's count of a text on its own, or null. */
+  async countText(text: string, signal?: AbortSignal): Promise<number | null> {
+    const loaded = this.current
+    if (!loaded) return null
+    try {
+      const bound = AbortSignal.timeout(COUNT_TIMEOUT_MS)
+      return await countText(`http://127.0.0.1:${loaded.port}`, text, signal ? AbortSignal.any([signal, bound]) : bound)
+    } catch {
+      return null
+    }
+  }
+
   /** Ask the server how many tokens a string costs — used for compaction decisions. */
   async tokenCount(text: string): Promise<number> {
     const loaded = this.current
@@ -1562,6 +1592,9 @@ function finalise(startedAt: number, ttft: number | null, completionTokens: numb
     tokensPerSecond: completionTokens > 0 ? (completionTokens / genMs) * 1000 : 0
   }
 }
+
+/** The longest one count of a request may take: a quick compact makes six at once, and none may hold the dialog up. */
+const COUNT_TIMEOUT_MS = 8000
 
 /** Rough token estimate for when the server cannot be asked. */
 export function estimateTokens(text: string): number {

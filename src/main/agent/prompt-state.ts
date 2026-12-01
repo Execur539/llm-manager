@@ -160,6 +160,23 @@ export function afterSummary(state: PromptState, told: SessionFacts | null, live
   }
 }
 
+/**
+ * The state once a quick compact has shortened part of the conversation.
+ *
+ * The tools gain the recall tools, as they do with a summary, because the compacted notes point
+ * the model at them. What the model had been told stands in the messages that told it, and a
+ * message whose text is no longer sent (strength 3 and up leaves out attachments and the note the
+ * app put above the user's words) no longer tells it: those announcements are forgotten, so the
+ * next message says again what the model can no longer read. Messages sent as before keep theirs.
+ *
+ * Decided here, once, and written as it is, so that what a preview counted is what the next
+ * request sends rather than whatever the next turn happens to decide at send time.
+ */
+export function afterQuick(state: PromptState, notSent: Set<string>, recall: ToolDefinition[]): PromptState {
+  const tools = state.tools.some((t) => t.name === 'recall_search') ? state.tools : [...state.tools, ...recall]
+  return { ...state, tools, announced: state.announced.filter((a) => !notSent.has(a.messageId)) }
+}
+
 /** A stored state read back, or null when it is missing or not one. */
 export function parsePromptState(raw: string | null | undefined): PromptState | null {
   if (!raw) return null

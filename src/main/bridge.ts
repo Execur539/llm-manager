@@ -83,7 +83,8 @@ import { summarizer, type SummarizerHandle } from './runtime/summarizer'
 import { chooseHelperPlacement, helperContext, helperVramNeed, keepBudget, keepRecent, type TranscriptItem } from './agent/compaction'
 import { summariseTranscript, COMPACTION_FAILED } from './agent/summarise'
 import { summariseInPlace } from './agent/summarise-in-place'
-import { costOf, planQuick, quickView, standing, withPreface, type QuickPlan } from './chat/quick-compact'
+import { costOf, draftQuick, finishQuick, priorSpec, quickView, standing, withPreface, type QuickCounts, type QuickPlan, type QuickSpec } from './chat/quick-compact'
+import { IMAGE_TOKENS, estimateRequest } from './chat/token-estimate'
 import { RECALL_TOOLS, isRecallTool, recallRead, recallSearch } from './chat/recall'
 import { setRecallSource, type RecallSource } from './agent/tools/recall'
 import { samplingOptions } from '../shared/sampling'
@@ -1347,7 +1348,13 @@ function chatSentContent(chatId: string, history: AgentMessage[]): (id: string) 
  * the prompt and changing them makes the server read the whole conversation again. Never for a
  * model that cannot call tools; those are shown an overview of a video instead.
  */
-function chatToolsFor(chatId: string, history: AgentMessage[], adding = false): ToolDefinition[] | undefined {
+function chatToolsFor(
+  chatId: string,
+  history: AgentMessage[],
+  adding = false,
+  /** The quick compact to judge by: the stored one unless a preview is asking what another would send. */
+  quick: QuickSpec | null | undefined = chats.getQuick(chatId)
+): ToolDefinition[] | undefined {
   if (!llama.loaded?.model.caps.tools) return undefined
   const used =
     adding ||
@@ -1355,7 +1362,7 @@ function chatToolsFor(chatId: string, history: AgentMessage[], adding = false): 
     history.some((m) => m.role === 'tool' || m.attachments?.some((a) => a.kind === 'video'))
   // Once part of the conversation is no longer sent in full, the model can look back into it.
   // A quick compact whose stretches were all rewound away has left nothing to look back into.
-  const compacted = !!chats.getSummary(chatId) || standing(history, chats.getQuick(chatId)).length > 0
+  const compacted = !!chats.getSummary(chatId) || standing(history, quick).length > 0
   const tools = [...(used ? CHAT_TOOLS : []), ...(compacted ? RECALL_TOOLS : [])]
   return tools.length ? tools : undefined
 }
@@ -1402,7 +1409,58 @@ function viewKey(id: string): string | null {
   return quick ? `${summary ?? ''}|${JSON.stringify(quick.segments)}` : summary
 }
 
-/** What a quick compact of a conversation would do, without doing it. */
+/** The request a conversation's next turn would send, with a quick compact's note to the model counted apart. */
+interface QuickRender {
+  messages: ChatMessage[]
+  tools: ToolDefinition[] | undefined
+  /** What the app would put above the user's next message that this compaction makes necessary; agent sessions only. */
+  note: string | null
+}
+
+/**
+ * Builds the request a conversation would send with a quick compact as `spec`, or as it stands.
+ *
+ * Through the code the turn itself builds with (chatMessagesFor, Agent.buildHistory and their tool
+ * lists), so the thing counted is the thing sent: the system prompt and tools, any summary, the
+ * recall tools a compaction brings, the setting for resending thinking, the pictures the model can
+ * see, and what the template makes of all of it. The conversation is read once.
+ */
+function quickRenderer(key: string): ((spec?: QuickSpec) => QuickRender) | null {
+  const id = key.slice(key.indexOf(':') + 1)
+  const preserve = loadSettings().reasoning.preserve
+  if (key.startsWith('agent:')) {
+    const session = chats.loadSession(id)
+    if (!session) return null
+    const messages = conversationMessages(key)
+    const a = getAgent()
+    return (spec) => a.requestFor({ ...session, messages }, preserve, spec)
+  }
+  const history = chats.loadMessages(id)
+  return (spec) => {
+    const quick = spec ?? chats.getQuick(id)
+    return { messages: chatMessagesFor(id, history, preserve, quick), tools: chatToolsFor(id, history, false, quick), note: null }
+  }
+}
+
+/** The longest a preview may spend counting: past it the numbers are guessed, all of them, rather than shown late. */
+const QUICK_COUNT_BUDGET_MS = 6000
+
+/** What one render comes to, counted by the loaded model, or null when it could not be. */
+async function countRender(r: QuickRender, effort: ReturnType<typeof effortFields>, signal: AbortSignal): Promise<{ tokens: number; pictures: number } | null> {
+  const counted = await llama.countRequest({ messages: r.messages, tools: r.tools, ...effort }, signal)
+  if (!counted) return null
+  const note = r.note ? await llama.countText(r.note, signal) : 0
+  if (note === null) return null
+  return { tokens: counted.tokens + counted.media * IMAGE_TOKENS + note, pictures: counted.media }
+}
+
+/**
+ * What a quick compact of a conversation would do, without doing it.
+ *
+ * Every number is the loaded model's count of the request that would then be sent, the same kind
+ * of number the context meter shows (see runtime/request-count); the six requests are counted at
+ * once. Only when the server cannot count them are they guessed, all of them, and the plan says so.
+ */
 async function quickPlanFor(key: string): Promise<QuickPlan | { ok: false; message: string }> {
   const loaded = llama.loaded
   if (!loaded) return { ok: false, message: 'Load a model first: how much to keep depends on its context window.' }
@@ -1413,27 +1471,79 @@ async function quickPlanFor(key: string): Promise<QuickPlan | { ok: false; messa
   const summary = chats.getSummary(id)
   const upto = summary ? all.findIndex((m) => m.id === summary.uptoMessageId) : -1
   await restoreConversationMedia(id, all)
-  let fixed = upto === -1 ? 0 : estimateTokens(summary?.summary ?? '')
-  if (key.startsWith('agent:')) {
-    const session = chats.loadSession(id)
-    if (!session) return { ok: false, message: 'Open a conversation first.' }
-    const a = getAgent()
-    fixed += estimateTokens(String(a.buildHistory({ ...session, messages: [] })[0]?.content ?? '')) + estimateTokens(JSON.stringify(a.toolsFor(session)))
-  } else {
-    fixed += estimateTokens(String(loadSettings().generation.systemPrompt ?? '')) + estimateTokens(JSON.stringify(chatToolsFor(id, all) ?? []))
-  }
-  return planQuick(all, loaded.plan.contextLength || 8192, fixed, {
+  const render = quickRenderer(key)
+  if (!render) return { ok: false, message: 'Open a conversation first.' }
+  const effort = effortFields(lastEffort.get(key))
+  const signal = AbortSignal.timeout(QUICK_COUNT_BUDGET_MS)
+
+  const now = render()
+  const guess = estimateRequest(now.messages, now.tools)
+  const counted = await countRender(now, effort, signal)
+  /*
+   * What a guess must be multiplied by to match the model's count: from the request just counted,
+   * or, when the server could not, from the last reading of this conversation. Used to place the
+   * cuts, and for the numbers only when nothing can be counted. Kept within a plausible range so
+   * that a reading from long ago cannot send a cut to the wrong end of the conversation.
+   */
+  const reading = chats.getContextUsed(id)
+  const ratio = counted ? counted.tokens / Math.max(1, guess) : reading ? reading / Math.max(1, guess) : 1
+  const scale = Math.min(4, Math.max(0.5, ratio))
+  const draft = draftQuick(all, loaded.plan.contextLength || 8192, 0, {
     skip: upto + 1,
     recall: !!loaded.model.caps.tools,
     sentText: (mid) => sentTextFor(mid),
-    previous: chats.getQuick(id)
+    previous: chats.getQuick(id),
+    preserveReasoning: loadSettings().reasoning.preserve,
+    vision: !!loaded.model.caps.vision,
+    scale
   })
+
+  let counts: QuickCounts | null = null
+  if (counted && draft.options.length) {
+    const after = await Promise.all(draft.options.map((o) => countRender(render(o.spec), effort, signal)))
+    if (after.every((c) => c !== null)) {
+      const flat = counted.pictures > 0 || after.some((c) => c!.pictures > 0)
+      counts = {
+        before: counted.tokens,
+        after: Object.fromEntries(draft.options.map((o, i) => [o.level, after[i]!.tokens])),
+        basis: flat ? 'pictures' : 'counted'
+      }
+    }
+  }
+  if (!counts && draft.options.length) {
+    // All of it by guess, from the same renders and the same scale, so the strengths still compare with each other.
+    const guessed = (r: QuickRender): number => Math.round(estimateRequest(r.messages, r.tools) * scale)
+    counts = {
+      before: counted?.tokens ?? guessed(now),
+      after: Object.fromEntries(draft.options.map((o) => [o.level, guessed(render(o.spec))])),
+      basis: 'estimated'
+    }
+    logger.warn('compaction', 'the server could not count the requests, so quick compact is shown by estimate', { key })
+  }
+  return finishQuick(draft, counts)
+}
+
+/**
+ * What a conversation's next request costs as it is stored now, counted; null when it cannot be.
+ *
+ * For the meter right after a compaction: what the next turn will read, before the user's own
+ * message, in the same kind of number every turn reports.
+ */
+async function measureConversation(key: string): Promise<{ tokens: number; pictures: number } | null> {
+  const render = quickRenderer(key)
+  if (!render) return null
+  return countRender(render(), effortFields(lastEffort.get(key)), AbortSignal.timeout(QUICK_COUNT_BUDGET_MS))
 }
 
 /** How many rounds of tool calls one chat turn may make before it is made to answer. */
 const CHAT_TOOL_ROUNDS = 24
 
-function chatPromptHistory(chatId: string, history: AgentMessage[], preserveReasoning: boolean): ChatMessage[] {
+function chatPromptHistory(
+  chatId: string,
+  history: AgentMessage[],
+  preserveReasoning: boolean,
+  quick: QuickSpec | null | undefined = chats.getQuick(chatId)
+): ChatMessage[] {
   const stored = chats.getSummary(chatId)
   const upto = stored ? history.findIndex((m) => m.id === stored.uptoMessageId) : -1
   /*
@@ -1443,7 +1553,7 @@ function chatPromptHistory(chatId: string, history: AgentMessage[], preserveReas
    */
   // A quick compact changes how the older messages are sent, never the messages themselves.
   const canRecall = !!llama.loaded?.model.caps.tools
-  const view = quickView(history, chats.getQuick(chatId), { skip: upto + 1, recall: canRecall })
+  const view = quickView(history, quick, { skip: upto + 1, recall: canRecall })
   const sent = chatSentContent(chatId, history)
   const out = rebuildHistory(view.messages, {
     preserveReasoning,
@@ -1466,8 +1576,13 @@ function chatPromptHistory(chatId: string, history: AgentMessage[], preserveReas
 }
 
 /** A chat's prompt before the new message: the parameters panel's system prompt, then its history. */
-function chatMessagesFor(chatId: string, history: AgentMessage[], preserveReasoning: boolean): ChatMessage[] {
-  const messages = chatPromptHistory(chatId, history, preserveReasoning)
+function chatMessagesFor(
+  chatId: string,
+  history: AgentMessage[],
+  preserveReasoning: boolean,
+  quick: QuickSpec | null | undefined = chats.getQuick(chatId)
+): ChatMessage[] {
+  const messages = chatPromptHistory(chatId, history, preserveReasoning, quick)
   // The system prompt leads, ahead of any summary and the history itself.
   const systemPrompt = String(loadSettings().generation.systemPrompt ?? '')
   if (systemPrompt.trim()) messages.unshift({ role: 'system', content: systemPrompt })
@@ -1520,7 +1635,11 @@ async function compactChat(
   // Sized as it is sent: part of it may be quick-compacted, and is then far smaller than its messages.
   const sentSize = (from: number): number => {
     const view = quickView(history, chats.getQuick(chatId), { skip: from })
-    return view.messages.reduce((n, m) => n + costOf(m, (id) => (view.dropSent.has(id) ? undefined : sentTextFor(id))), 0)
+    const own = { preserveReasoning: opts.preserveReasoning }
+    return view.messages.reduce(
+      (n, m) => n + costOf(m, (id) => (view.dropSent.has(id) ? undefined : sentTextFor(id)), { ...own, media: !view.dropSent.has(m.id) }),
+      0
+    )
   }
   const before = (summary ? estimateTokens(summary.summary) : 0) + sentSize(upto + 1)
   const windowTokens = loaded.plan.contextLength || 8192
@@ -3535,12 +3654,24 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     if (!chosen) return { ok: false, message: 'There is no such strength.' }
     const id = k.slice(k.indexOf(':') + 1)
     chats.setQuick(id, chosen.spec)
-    const done = { ok: true, message: chosen.name, beforeTokens: plan.beforeTokens, afterTokens: chosen.afterTokens }
+    // The prompt's fixed start as the preview counted it: the recall tools added, and the model told again
+    // only what it can no longer read. Written now rather than decided by the next turn at send time.
+    if (k.startsWith('agent:')) {
+      const session = chats.loadSession(id)
+      if (session) getAgent().applyQuick(session, chosen.spec)
+    }
+    /*
+     * The meter shows the server's count, not the preview's: counted again from what is now stored,
+     * which is what the next turn will send. Setting it to a guess made the bar drop by the promised
+     * amount and jump back at the next message. The preview's own figure stands only if this fails.
+     */
+    const measured = await measureConversation(k)
+    const afterTokens = measured?.tokens ?? chosen.afterTokens
+    // Pictures are counted at a flat figure, not by the server, so a figure with any in it is still "about".
+    const exact = !!measured && measured.pictures === 0
+    const done = { ok: true, message: chosen.name, beforeTokens: plan.beforeTokens, afterTokens, exact }
     const max = llama.loaded?.plan.contextLength ?? 0
     if (k.startsWith('agent:')) {
-      // The instructions and tool list are taken afresh at the next message: the tools now include
-      // recall, and what the model had been told about the session stood in messages now shortened.
-      getAgent().refreshPrompt(id)
       if (max > 0) emit('agent:context', { sessionId: id, used: done.afterTokens, max })
       setContextUsed(done.afterTokens)
     } else if (max > 0) {
@@ -3549,7 +3680,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     chats.setContextUsed(id, done.afterTokens)
     // What was saved of it held the conversation as it was sent before; the edges say so.
     emit('state:removed', { key: k })
-    logger.info('compaction', `quick compact of ${k}`, { level: chosen.level, before: plan.beforeTokens, after: done.afterTokens })
+    logger.info('compaction', `quick compact of ${k}`, { level: chosen.level, before: plan.beforeTokens, previewed: chosen.afterTokens, after: done.afterTokens, basis: plan.basis })
     return done
   },
   'agent:stop': () => {

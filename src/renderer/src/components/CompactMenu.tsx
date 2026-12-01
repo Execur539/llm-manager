@@ -33,9 +33,22 @@ interface QuickPlan {
   messages?: number
   options?: QuickOption[]
   recommended?: number
+  /**
+   * Where the sizes come from: the loaded model's own count of each request ('counted'), that with
+   * pictures at a flat figure ('pictures'), or a guess because it could not be asked ('estimated').
+   */
+  basis?: 'counted' | 'pictures' | 'estimated'
 }
 
 const n = (v: number | undefined): string => Math.round(v ?? 0).toLocaleString()
+
+/** Why a plan's sizes are only about right, or null when they are the model's own count. */
+const roughly = (basis: QuickPlan['basis']): string | null =>
+  basis === 'estimated'
+    ? 'estimated: the loaded model could not be asked to count'
+    : basis === 'pictures'
+      ? 'counted by the loaded model, with each picture taken as 1,200 tokens'
+      : null
 
 export default function CompactMenu({
   stateKey,
@@ -110,9 +123,10 @@ export default function CompactMenu({
     setPlan(null)
     if (!stateKey) return
     try {
-      const r = await invoke<{ ok: boolean; message: string; beforeTokens?: number; afterTokens?: number }>('compact:quick', stateKey, level)
+      const r = await invoke<{ ok: boolean; message: string; beforeTokens?: number; afterTokens?: number; exact?: boolean }>('compact:quick', stateKey, level)
+      // What the meter now shows is the model's own count of the shortened conversation; 'about' only when it is not.
       toast(
-        r.ok ? `Compacted: about ${n(r.beforeTokens)} tokens down to about ${n(r.afterTokens)}.` : r.message,
+        r.ok ? `Compacted: ${n(r.beforeTokens)} tokens down to ${r.exact ? '' : 'about '}${n(r.afterTokens)}.` : r.message,
         r.ok ? 'success' : 'info'
       )
     } catch (err) {
@@ -180,8 +194,13 @@ export default function CompactMenu({
           plan && (
             <>
               <p>
-                Now about <strong>{n(plan.beforeTokens)}</strong> tokens ({share(plan.beforeTokens ?? 0)}% of the context window).
+                Now {roughly(plan.basis) ? 'about ' : ''}<strong>{n(plan.beforeTokens)}</strong> tokens ({share(plan.beforeTokens ?? 0)}% of the context window).
                 Choose how hard to shorten the older {n(plan.messages)} messages:
+              </p>
+              <p className="faint" data-testid="quick-basis">
+                {roughly(plan.basis)
+                  ? `Sizes are approximate (${roughly(plan.basis)}).`
+                  : "Each size is the loaded model's own count of the request it would send, as the context meter reads it."}
               </p>
               <div className="quick-options" role="radiogroup" aria-label="How hard to compact">
                 {plan.options?.map((o) => (
@@ -195,6 +214,7 @@ export default function CompactMenu({
                       <span className="faint">{o.detail}</span>
                     </span>
                     <span className="quick-option-size">
+                      {roughly(plan.basis) ? '≈ ' : ''}
                       {n(o.afterTokens)}
                       <span className="faint"> · {share(o.afterTokens)}%</span>
                     </span>

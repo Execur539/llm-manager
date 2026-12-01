@@ -28,6 +28,7 @@
  */
 
 import type { AgentMessage, ToolCall } from '@shared/types'
+import { FRAME, IMAGE_TOKENS, PER_CALL, estimateText } from './token-estimate'
 
 export interface QuickSegment {
   /** The last message of this stretch. */
@@ -67,15 +68,31 @@ export function safeSlice(text: string, start = 0, end: number = text.length): s
   return a >= b ? '' : text.slice(a, b)
 }
 
-const tokens = (text: string | undefined | null): number => Math.ceil((text?.length ?? 0) / 4)
-const IMAGE_TOKENS = 1200
+export interface CostOptions {
+  /**
+   * Whether the thinking is sent back. It is only when the setting says so, so a message is never
+   * charged for thinking that is not in the request (and a template may drop it even then, which
+   * only counting the rendered request can know).
+   */
+  preserveReasoning?: boolean
+  /** Whether the message's pictures, clips and recordings are sent: not at strength 3 and up, nor to a model that cannot see. */
+  media?: boolean
+}
 
-/** What a message costs to send, near enough to choose a strength by. */
-export function costOf(m: AgentMessage, sentText?: (id: string) => string | undefined): number {
+/**
+ * What a message costs to send, a guess to choose where to cut by and to fall back on.
+ *
+ * Never the number shown to the user while the loaded model can count the real request (see
+ * runtime/request-count); that is exact where this is not.
+ */
+export function costOf(m: AgentMessage, sentText?: (id: string) => string | undefined, opts: CostOptions = {}): number {
   const body = (m.role === 'user' ? sentText?.(m.id) : undefined) ?? m.content
-  const calls = m.role === 'tool' ? tokens(JSON.stringify(m.toolCalls?.[0]?.args ?? {})) + 12 : 0
-  const pictures = (m.attachments?.filter((a) => a.kind === 'image').length ?? 0) * IMAGE_TOKENS + (m.toolImages ?? 0) * IMAGE_TOKENS
-  return tokens(body) + tokens(m.reasoning) + calls + pictures
+  const call = m.role === 'tool' ? m.toolCalls?.[0] : undefined
+  const calls = call ? PER_CALL + estimateText(call.name) + estimateText(JSON.stringify(call.args ?? {})) : 0
+  const sent = opts.media !== false
+  const pictures = sent ? ((m.attachments?.filter((a) => a.kind !== 'doc').length ?? 0) + (m.toolImages ?? 0)) * IMAGE_TOKENS : 0
+  const thinking = opts.preserveReasoning ? estimateText(m.reasoning) : 0
+  return (FRAME[m.role] ?? 6) + estimateText(body) + thinking + estimateText(m.followUp) + calls + pictures
 }
 
 // ------------------------------------------------------------------ text
@@ -451,16 +468,27 @@ export interface QuickOption {
   level: number
   name: string
   detail: string
+  /** What the request would come to after this strength: counted by the loaded model when the plan says so. */
   afterTokens: number
   spec: QuickSpec
 }
+
+/**
+ * Where a plan's numbers come from, never a mixture: they all come from the same place so that the
+ * strengths can be compared with each other and with the context meter.
+ *
+ *   counted    the loaded model's own count of the request each strength would send
+ *   pictures   counted, except that each picture is taken at a flat figure (the projector has not said)
+ *   estimated  guessed, because the server could not be asked
+ */
+export type QuickBasis = 'counted' | 'pictures' | 'estimated'
 
 export interface QuickPlan {
   ok: boolean
   /** Why not, when not. */
   message: string
   beforeTokens: number
-  /** What no strength can go below: the instructions, the tools and the messages kept word for word. */
+  /** What no strength can go below: the instructions, the tools, earlier stretches and the messages kept word for word. */
   floorTokens: number
   targetTokens: number
   windowTokens: number
@@ -470,29 +498,83 @@ export interface QuickPlan {
   options: QuickOption[]
   /** The gentlest strength that reaches the target, or the hardest when none does. */
   recommended: number
+  basis: QuickBasis
+}
+
+export interface PlanOptions extends ViewOptions {
+  sentText?: (id: string) => string | undefined
+  previous?: QuickSpec | null
+  /** Whether the thinking is sent back (the setting): see CostOptions. */
+  preserveReasoning?: boolean
+  /** Whether the loaded model can see pictures; when it cannot, none are sent and none are costed. */
+  vision?: boolean
+  /**
+   * What an estimate has to be multiplied by to match the loaded model's count, taken from a
+   * request it has counted (or, failing that, its last reading). Applied to every size here, so it
+   * moves where the cuts fall and what an estimated plan says, never what a counted plan says.
+   */
+  scale?: number
+}
+
+/** What a conversation has already had compacted that still stands, as a spec. */
+export function priorSpec(all: AgentMessage[], previous: QuickSpec | null | undefined, skip = 0): QuickSpec {
+  const kept = standing(all, previous, skip)
+  return { v: 2, segments: kept.map((s) => ({ upto: all[s.end].id, level: s.level })) }
+}
+
+/** What a plan has before any size is counted: the strengths' specs, and sizes by guess. */
+export interface QuickDraft {
+  /** The plan as the estimates have it; `ok` is only set by finishing it. */
+  plan: QuickPlan
+  /** Every strength, before any is dropped for freeing too little. Empty when there is nothing to compact. */
+  options: QuickOption[]
+  /** The guessed size of the messages a compaction can shorten, for finding the floor from a counted size. */
+  shortenable: number
 }
 
 /**
- * What a quick compact would do at each strength, without doing it.
+ * Where each strength would cut, and a guess at what it leaves.
+ *
+ * Choosing where the most recent messages begin and where the compacted stretch divides in two
+ * needs sizes before anything is counted, so they are guessed (scaled by `opts.scale`, which is the
+ * loaded model's count over the guess for the same request). What each strength then leaves is
+ * counted by the caller, which can reach the server, and put in by finishQuick.
  *
  * `all` is the whole conversation; `fixedTokens` is what is sent whatever happens (instructions,
- * tools, any summary). Stretches already compacted are left exactly as they are: only what came
- * after them, up to the most recent messages, is newly shortened.
+ * tools, any summary), for a plan that is only guessed. Stretches already compacted are left
+ * exactly as they are: only what came after them, up to the most recent messages, is newly shortened.
  */
-export function planQuick(
-  all: AgentMessage[],
-  windowTokens: number,
-  fixedTokens: number,
-  opts: ViewOptions & { sentText?: (id: string) => string | undefined; previous?: QuickSpec | null } = {}
-): QuickPlan {
+export function draftQuick(all: AgentMessage[], windowTokens: number, fixedTokens: number, opts: PlanOptions = {}): QuickDraft {
   const skip = opts.skip ?? 0
+  const scale = opts.scale ?? 1
+  const vision = opts.vision !== false
+  const own: CostOptions = { preserveReasoning: !!opts.preserveReasoning, media: vision }
   const cost = (view: QuickView): number =>
-    view.messages.reduce((n, m) => n + costOf(m, (id) => (view.dropSent.has(id) ? undefined : opts.sentText?.(id))), 0)
+    view.messages.reduce((n, m) => {
+      const dropped = view.dropSent.has(m.id)
+      // A message sent as it was recorded carries the view's opening note in front of that too.
+      const sent = (id: string): string | undefined =>
+        dropped ? undefined : (withPreface<{ type: string; text?: string }>(view, id, opts.sentText?.(id)) as string | undefined)
+      return n + costOf(m, sent, { ...own, media: vision && !dropped })
+    }, 0)
   const kept = standing(all, opts.previous, skip)
-  const prior: QuickSegment[] = kept.map((s) => ({ upto: all[s.end].id, level: s.level }))
-  const before = fixedTokens + cost(quickView(all, { v: 2, segments: prior }, opts))
+  const prior = priorSpec(all, opts.previous, skip)
+  const fixed = fixedTokens * scale
+  const before = Math.round(fixed + cost(quickView(all, prior, opts)) * scale)
   const target = Math.floor(windowTokens * QUICK_TARGET_SHARE)
-  const base: QuickPlan = { ok: false, message: '', beforeTokens: before, floorTokens: before, targetTokens: target, windowTokens, messages: 0, options: [], recommended: 0 }
+  const base: QuickPlan = {
+    ok: false,
+    message: '',
+    beforeTokens: before,
+    floorTokens: before,
+    targetTokens: target,
+    windowTokens,
+    messages: 0,
+    options: [],
+    recommended: 0,
+    basis: 'estimated'
+  }
+  const cost1 = (m: AgentMessage): number => costOf(m, opts.sentText, own) * scale
 
   // The most recent messages stay as they are: back from the end until the keep is full.
   const keep = Math.min(QUICK_KEEP_MAX_TOKENS, Math.max(1000, Math.floor(windowTokens * QUICK_KEEP_SHARE)))
@@ -500,19 +582,21 @@ export function planQuick(
   let cut = all.length
   let keptTokens = 0
   while (cut > start) {
-    const c = costOf(all[cut - 1], opts.sentText)
+    const c = cost1(all[cut - 1])
     // The last two messages are kept whatever they cost.
     if (keptTokens + c > keep && all.length - cut >= 2) break
     keptTokens += c
     cut--
   }
   if (cut <= start) {
-    return { ...base, message: kept.length ? 'Nothing new to compact: everything but the most recent messages already is.' : 'Nothing to compact yet: the conversation is only its most recent messages.' }
+    const message = kept.length ? 'Nothing new to compact: everything but the most recent messages already is.' : 'Nothing to compact yet: the conversation is only its most recent messages.'
+    return { plan: { ...base, message }, options: [], shortenable: 0 }
   }
 
   // Where the newly compacted stretch divides into an older and a newer half, by size, at the start of a turn.
-  const sizes = all.slice(start, cut).map((m) => costOf(m, opts.sentText))
-  const half = sizes.reduce((a, n) => a + n, 0) / 2
+  const sizes = all.slice(start, cut).map(cost1)
+  const shortenable = sizes.reduce((a, n) => a + n, 0)
+  const half = shortenable / 2
   let split = -1
   let run = 0
   for (let i = start; i < cut - 1; i++) {
@@ -533,12 +617,36 @@ export function planQuick(
             { upto: all[cut - 1].id, level: level - 1 }
           ]
         : [{ upto: all[cut - 1].id, level }]
-    const spec: QuickSpec = { v: 2, segments: [...prior, ...added] }
-    options.push({ level, name: LEVEL_NAMES[level], detail: LEVEL_DETAILS[level], afterTokens: fixedTokens + cost(quickView(all, spec, opts)), spec })
+    const spec: QuickSpec = { v: 2, segments: [...prior.segments, ...added] }
+    options.push({ level, name: LEVEL_NAMES[level], detail: LEVEL_DETAILS[level], afterTokens: Math.round(fixed + cost(quickView(all, spec, opts)) * scale), spec })
   }
-  const floor = fixedTokens + keptTokens
+  return { plan: { ...base, floorTokens: Math.round(before - shortenable), messages: cut - start, options }, options, shortenable }
+}
+
+/** What was counted for a plan: the request as it is now, and as each strength would leave it. */
+export interface QuickCounts {
+  before: number
+  /** By strength, 1 to 5. */
+  after: Record<number, number>
+  basis: QuickBasis
+}
+
+/**
+ * A draft as a plan: sizes from `counts` when the server could count them, else the guess; then
+ * the choices that depend on sizes, which are the point of having them right.
+ *
+ * The strength suggested is the gentlest that reaches the target, and a strength is only offered
+ * when it frees something. Those are decided on the numbers the user is shown, never on a guess
+ * that is 14 to 32 percent low and differently low for each strength.
+ */
+export function finishQuick(draft: QuickDraft, counts?: QuickCounts | null): QuickPlan {
+  const base = draft.plan
+  if (!draft.options.length) return counts ? { ...base, beforeTokens: counts.before, basis: counts.basis } : base
+  const before = counts?.before ?? base.beforeTokens
+  const options = draft.options.map((o) => ({ ...o, afterTokens: counts?.after[o.level] ?? o.afterTokens }))
+  const floor = Math.max(0, Math.round(before - draft.shortenable))
+  const plan: QuickPlan = { ...base, beforeTokens: before, floorTokens: floor, options, basis: counts?.basis ?? 'estimated' }
   const best = options[options.length - 1].afterTokens
-  const plan = { ...base, floorTokens: floor, messages: cut - start, options }
   if (before - best < Math.max(300, before * 0.05)) {
     const why =
       floor > before * 0.85
@@ -548,6 +656,16 @@ export function planQuick(
   }
   // Only strengths that free something are offered: on a chat with no tool output the gentle ones change nothing.
   const worth = options.filter((o) => before - o.afterTokens >= Math.max(100, before * 0.02))
-  const recommended = (worth.find((o) => o.afterTokens <= target) ?? worth[worth.length - 1]).level
+  const recommended = (worth.find((o) => o.afterTokens <= plan.targetTokens) ?? worth[worth.length - 1]).level
   return { ...plan, options: worth, ok: true, message: '', recommended }
+}
+
+/**
+ * What a quick compact would do at each strength, without doing it, by guess.
+ *
+ * Counting with the loaded model is draftQuick, the server's counts, then finishQuick (see the
+ * bridge); this is the same with nothing counted, for a script and for when the server cannot answer.
+ */
+export function planQuick(all: AgentMessage[], windowTokens: number, fixedTokens: number, opts: PlanOptions = {}): QuickPlan {
+  return finishQuick(draftQuick(all, windowTokens, fixedTokens, opts))
 }
