@@ -19,10 +19,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
-import type { FitConstraints, FitPlan, FitResult, GpuDevice, HardwareSnapshot, ModelRecord, PlanCorrection } from '@shared/types'
+import type { Backend, FitConstraints, FitPlan, FitResult, GpuDevice, HardwareSnapshot, ModelRecord, PlanCorrection } from '@shared/types'
 import { APPDATA_DIR } from '../storage/paths'
 import { all, get, run } from '../storage/db'
 import { logger } from '../log'
+import { llamaServerPath } from '../runtime/binaries'
 import { DEFAULT_SAFETY, correctionFor, fmtBytes, gpuKey, planFit, usableDevices } from './engine'
 import { canMeasure, measurePlan, type DryRun } from './measure'
 import { predictSpeed, type SpeedSample } from './speed'
@@ -49,21 +50,46 @@ function fileStamp(file: string): string {
   }
 }
 
-function loadCorrections(model: ModelRecord): PlanCorrection[] {
+/** The files that make up llama.cpp's allocation behaviour in a backend's folder, when present. */
+const RUNTIME_FILES = ['llama-server.exe', 'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll', 'ggml-cuda.dll', 'ggml-vulkan.dll']
+
+/**
+ * Which llama.cpp build a measurement was taken against.
+ *
+ * Buffer sizes are the engine's, not the model's: an updated server or a rebuilt CUDA library can
+ * allocate differently for the same file. The backend and the stamp of each runtime file in its
+ * folder go into the key, so a measurement stops being trusted the moment either changes.
+ */
+export function runtimeStamp(backend: Backend, serverExe: string = llamaServerPath(backend)): string {
+  const dir = path.dirname(serverExe)
+  const parts = RUNTIME_FILES.map((name) => {
+    const file = path.join(dir, name)
+    return fs.existsSync(file) ? `${name}=${fileStamp(file)}` : null
+  }).filter(Boolean)
+  return `${backend}|${parts.join(',')}`
+}
+
+export function loadCorrections(model: ModelRecord, runtime: string): PlanCorrection[] {
   try {
-    const raw = JSON.parse(fs.readFileSync(correctionsFile(model), 'utf8')) as { stamp?: string; entries?: PlanCorrection[] }
-    // Measured against a different file is measured against a different model.
-    return raw.stamp === fileStamp(model.path) && Array.isArray(raw.entries) ? raw.entries : []
+    const raw = JSON.parse(fs.readFileSync(correctionsFile(model), 'utf8')) as {
+      stamp?: string
+      runtime?: string
+      entries?: PlanCorrection[]
+    }
+    // Measured against a different file is measured against a different model, and against a
+    // different llama.cpp build or backend is measured against a different allocator.
+    if (raw.stamp !== fileStamp(model.path) || raw.runtime !== runtime) return []
+    return Array.isArray(raw.entries) ? raw.entries : []
   } catch {
     return []
   }
 }
 
-function saveCorrections(model: ModelRecord, entries: PlanCorrection[]): void {
+export function saveCorrections(model: ModelRecord, entries: PlanCorrection[], runtime: string): void {
   try {
     const file = correctionsFile(model)
     fs.mkdirSync(path.dirname(file), { recursive: true })
-    fs.writeFileSync(file, JSON.stringify({ stamp: fileStamp(model.path), entries: entries.slice(-80) }))
+    fs.writeFileSync(file, JSON.stringify({ stamp: fileStamp(model.path), runtime, entries: entries.slice(-80) }))
   } catch (err) {
     logger.warn('autofit', 'could not keep plan corrections', err)
   }
@@ -272,7 +298,8 @@ export async function planModel(req: {
   const arch = req.model.arch
   if (!arch) throw new Error(req.model.error ?? 'Model metadata could not be parsed')
   const cards = usableDevices(req.hw)
-  let corrections = loadCorrections(req.model)
+  const runtime = runtimeStamp(req.hw.backend)
+  let corrections = loadCorrections(req.model, runtime)
   const measuring = req.measure && canMeasure(req.hw.backend, req.model.path)
   const constraints: FitConstraints = {
     ...req.constraints,
@@ -309,7 +336,7 @@ export async function planModel(req: {
       changed = true
       result = planFit(arch, req.hw, { ...constraints, corrections })
     }
-    if (changed) saveCorrections(req.model, corrections)
+    if (changed) saveCorrections(req.model, corrections, runtime)
   }
 
   const known = new Set(corrections.map(correctionKey))
