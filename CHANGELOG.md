@@ -18,6 +18,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 - Protected conversations cover the conversation, not every file an agent tool writes: long command output, screenshots and scratch scripts are plain files, swept after a week. The Protect dialog and README now say so.
 
 ### Fixed
+- Replies and quitting: the model is not swapped under a reply the desktop is writing when an API or remote client asks for another; quitting closes MCP servers still starting and stops running tool commands, and a second quit request is ignored.
+- Settings, Remote, Library, Documents and Discover: a number field returns to its old value when its save fails; update progress survives leaving the page; the Remote mode and domain are not reset by a status refresh; the advanced placement form is kept through re-plans; only the latest request may apply its answer; the "Save state" button follows the conversation it was asked for.
+- Chat and Agent: opening another conversation clears the transcript, drafts are kept per conversation, and late results can no longer land in the wrong one.
+- Windows: edit tools match CRLF files, desktop and system tools return UTF-8 output, elevated scripts start in the working folder, a finished download's final rename is retried while Windows holds the file, queued downloads are treated as interrupted on launch, and export file names are cut by code point so an emoji is not split.
 - Chats and agent sessions: a failed create, open, rename, delete or stop is reported instead of being silently dropped; a message you could not send keeps or gets back its draft; a message is never moved into another chat that happened to reuse its id.
 - Documents: compressed PDFs, UTF-16 text and PDF text order are read correctly; embedding shows progress and can be stopped, and survives a missing embedding server; deleting a chat deletes its documents.
 - Compaction and Quick compact no longer cut an emoji in half or leave a silent hole where a chunk could not be summarised; video sampling covers the whole clip and says when ffmpeg is missing or produced no frames.
