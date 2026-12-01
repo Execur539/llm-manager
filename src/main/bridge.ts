@@ -196,6 +196,11 @@ function assertAgentIdle(): void {
  */
 const callOrigin = new AsyncLocalStorage<CallOrigin>()
 
+/** True while a chat reply or an agent turn is being written, which a model swap would cut off. */
+function answeringNow(): boolean {
+  return agentTurnAbort !== null || inFlightChats.size > 0
+}
+
 /** True when the handler running now was reached through the remote web server. */
 function isRemoteCall(): boolean {
   return callOrigin.getStore()?.remote === true
@@ -2140,6 +2145,7 @@ async function startApiServer(): Promise<{ running: true; port: number }> {
     loadModel: async (id) => {
       await loadModelById(id)
     },
+    swapBlocked: () => (answeringNow() ? 'The desktop is answering a message; try again when it has finished.' : null),
     listModels: () => library.map((m) => ({ id: m.id, filename: m.filename, bytes: m.bytes })),
     embed: async (texts) => rag.embeddings.embed(texts, (await getHardware()).backend)
   })
@@ -2407,7 +2413,12 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
   },
 
   // ---- model runtime
-  'model:load': (modelId: string, plan?: FitPlan) => loadModelById(modelId, plan),
+  'model:load': (modelId: string, plan?: FitPlan) => {
+    // A remote browser's swap would end the reply the desktop is writing; the person at the desktop
+    // chose theirs knowing what is running.
+    if (isRemoteCall() && answeringNow()) throw new Error('The desktop is answering a message. Load a model once it has finished.')
+    return loadModelById(modelId, plan)
+  },
   'model:sampling-defaults': () => llama.samplingDefaults(),
   'model:unload': async () => {
     await llama.preemptIdle()
