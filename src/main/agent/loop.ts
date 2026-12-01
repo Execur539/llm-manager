@@ -33,7 +33,7 @@ import type {
 import { llama, estimateTokens, ServerStreamError, type ChatMessage, type ContentPart } from '../runtime/llama'
 import { log } from '../log'
 import { reasoningRequestFields, type ReasoningChoice } from '../models/reasoning'
-import { PermissionEngine, isSecretPath, type PermissionRule } from './permissions'
+import { PermissionEngine, secretTouched, type PermissionRule } from './permissions'
 import { ToolRegistry, makeResult, splitOutput, type Tool, type ToolContext } from './tools/base'
 import { filesystemTools } from './tools/filesystem'
 import { execTools, agentScratchDir } from './tools/exec'
@@ -501,8 +501,13 @@ export class Agent extends EventEmitter {
      * instructions it found in a web page or a repository could have gone looking for the remote
      * password hash, the API key and the HuggingFace token without a single prompt appearing.
      * (They are encrypted at rest wherever the OS offers it, which is not everywhere.)
+     *
+     * What is checked is the paths a call names, in any argument and in the lists some tools take
+     * (read_many_files, create_archive), and the folder grep searches. A shell command or
+     * interpreter code can name the file in ways no check here can read; those are execute tier
+     * and are put to the user.
      */
-    const secret = collectPaths(call.args, this.opts.cwd).find((p) => isSecretPath(p, APPDATA_DIR))
+    const secret = secretTouched(call.name, call.args, this.opts.cwd, APPDATA_DIR)
     if (secret) {
       return {
         result: makeResult(
@@ -571,7 +576,23 @@ export class Agent extends EventEmitter {
     const secrets = filled?.secrets ?? []
 
     if (tool.tier === 'write') {
-      await checkpointFiles(sessionId, collectPaths(call.args, this.opts.cwd))
+      try {
+        await checkpointFiles(sessionId, collectPaths(call.args, this.opts.cwd))
+      } catch (err) {
+        // A change that cannot be undone is not made: the snapshot is the only way back.
+        const why = err instanceof Error ? err.message : String(err)
+        return {
+          result: makeResult(
+            call.id,
+            `${call.name} was not run: the files it would change could not be saved first, so it could not be undone (${why}).`,
+            call.name,
+            started,
+            false,
+            'could not save a checkpoint'
+          ),
+          media: []
+        }
+      }
     }
 
     const ctx: ToolContext = {

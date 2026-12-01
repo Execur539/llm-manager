@@ -17,6 +17,7 @@ import { schema, str, int } from './base'
 import { TOOL_OUTPUT_DIR } from '../../storage/paths'
 import type { ContentPart } from '../../runtime/llama'
 import { recordCapture } from './screen-space'
+import { psLiteral } from './psquote'
 
 /** Scale a capture down to something a projector can actually resolve, then package it. */
 function screenPart(image: Electron.NativeImage): ContentPart {
@@ -196,7 +197,7 @@ const listProcesses: Tool = {
   async run(args, ctx) {
     const top = Number(args.top ?? 30)
     const filter = args.filter ? String(args.filter) : null
-    const script = `Get-Process | ${filter ? `Where-Object { $_.ProcessName -like '*${filter.replace(/'/g, "''")}*' } | ` : ''}Sort-Object WorkingSet64 -Descending | Select-Object -First ${top} Id, ProcessName, @{n='MemoryMB';e={[math]::Round($_.WorkingSet64/1MB,1)}}, @{n='CPU';e={[math]::Round($_.CPU,1)}} | ConvertTo-Json -Compress`
+    const script = `Get-Process | ${filter ? `Where-Object { $_.ProcessName -like ${psLiteral(`*${filter}*`)} } | ` : ''}Sort-Object WorkingSet64 -Descending | Select-Object -First ${top} Id, ProcessName, @{n='MemoryMB';e={[math]::Round($_.WorkingSet64/1MB,1)}}, @{n='CPU';e={[math]::Round($_.CPU,1)}} | ConvertTo-Json -Compress`
     const out = await powershell(script, 20000, ctx.signal)
     try {
       const parsed = JSON.parse(out.trim() || '[]')
@@ -218,7 +219,7 @@ const installedApps: Tool = {
   tier: 'read',
   parameters: schema({ filter: str('Only show apps whose name matches this text') }),
   async run(args, ctx) {
-    const filter = args.filter ? String(args.filter).replace(/'/g, "''") : null
+    const filter = args.filter ? String(args.filter) : null
     const script = `
 $paths = @(
   'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',
@@ -226,7 +227,7 @@ $paths = @(
   'HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'
 )
 Get-ItemProperty $paths -ErrorAction SilentlyContinue |
-  Where-Object { $_.DisplayName ${filter ? `-like '*${filter}*'` : '-ne $null'} } |
+  Where-Object { $_.DisplayName ${filter ? `-like ${psLiteral(`*${filter}*`)}` : '-ne $null'} } |
   Select-Object DisplayName, DisplayVersion, Publisher |
   Sort-Object DisplayName -Unique | ConvertTo-Json -Compress`
     const out = await powershell(script, 30000, ctx.signal)
@@ -246,8 +247,8 @@ const readRegistry: Tool = {
   tier: 'read',
   parameters: schema({ key: str("Registry path, e.g. 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'") }, ['key']),
   async run(args, ctx) {
-    const key = String(args.key).replace(/'/g, "''")
-    const out = await powershell(`Get-ItemProperty -Path '${key}' | ConvertTo-Json -Compress -Depth 3`, 20000, ctx.signal)
+    const key = String(args.key)
+    const out = await powershell(`Get-ItemProperty -Path ${psLiteral(key)} | ConvertTo-Json -Compress -Depth 3`, 20000, ctx.signal)
     return out.trim() || '(no values)'
   }
 }
@@ -262,9 +263,9 @@ const typeText: Tool = {
   async run(args, ctx) {
     const text = String(args.text)
     // SendKeys treats these as control characters, so they must be brace-escaped.
-    const escaped = text.replace(/([+^%~(){}[\]])/g, '{$1}').replace(/'/g, "''")
+    const escaped = text.replace(/([+^%~(){}[\]])/g, '{$1}')
     await powershell(
-      `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${escaped}'); 'typed'`,
+      `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait(${psLiteral(escaped)}); 'typed'`,
       20000,
       ctx.signal
     )
@@ -278,9 +279,9 @@ const pressKey: Tool = {
   tier: 'execute',
   parameters: schema({ keys: str('SendKeys-format key sequence') }, ['keys']),
   async run(args, ctx) {
-    const keys = String(args.keys).replace(/'/g, "''")
+    const keys = String(args.keys)
     await powershell(
-      `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('${keys}'); 'sent'`,
+      `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait(${psLiteral(keys)}); 'sent'`,
       20000,
       ctx.signal
     )
