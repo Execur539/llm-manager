@@ -1599,7 +1599,8 @@ async function planQuickOnce(key: string, fresh: boolean): Promise<QuickPlanResu
     }
     logger.warn('compaction', 'the server could not count the requests, so quick compact is shown by estimate', { key })
   }
-  return { ...finishQuick(draft, counts), previous, fresh, stamp: quickStamp(all, upto + 1, stored, fresh) }
+  const plan = finishQuick(draft, counts)
+  return { ...plan, previous, fresh, stamp: quickStamp(all, upto + 1, stored, fresh, plan) }
 }
 
 /**

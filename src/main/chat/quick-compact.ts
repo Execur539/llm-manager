@@ -859,14 +859,24 @@ export function finishQuick(draft: QuickDraft, counts?: QuickCounts | null): Qui
 
 /**
  * What a conversation was when a plan was made of it: its length, its last message, the stretches
- * standing and whether the plan adds to them or replaces them.
+ * standing and whether the plan adds to them or replaces them; and, once there is a plan, the
+ * window it was made for and the cut each strength makes.
  *
  * Sent back with the choice, so that a conversation which changed between the preview and the click
- * (a reply finishing, a message from a phone, an edit) is not compacted at a cut the user never saw.
+ * (a reply finishing, a message from a phone, an edit), or a model with another window loaded in
+ * between (which changes how much is kept, and so where every cut falls), is not compacted at a cut
+ * the user never saw.
  */
-export function quickStamp(all: AgentMessage[], skip: number, spec: QuickSpec | null | undefined, fresh: boolean): string {
+export function quickStamp(
+  all: AgentMessage[],
+  skip: number,
+  spec: QuickSpec | null | undefined,
+  fresh: boolean,
+  plan?: Pick<QuickPlan, 'windowTokens' | 'options'>
+): string {
   const stretches = standing(all, spec, skip).map((s) => `${all[s.end].id}@${s.level}`)
-  return [all.length, all.at(-1)?.id ?? '', skip, stretches.join(','), fresh ? 'fresh' : 'add'].join('|')
+  const cuts = plan ? plan.options.map((o) => `${o.level}=${o.spec.segments.map((g) => `${g.upto}@${g.level}`).join('+')}`).join(',') : ''
+  return [all.length, all.at(-1)?.id ?? '', skip, stretches.join(','), fresh ? 'fresh' : 'add', ...(plan ? [plan.windowTokens, cuts] : [])].join('|')
 }
 
 /**

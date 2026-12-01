@@ -506,6 +506,8 @@ try {
   check('a strength that is no longer offered is not swapped for the suggested one', qc.strengthFor({ options: plan.options.slice(2), recommended: 5 }, 1) === null && qc.strengthFor(plan, 3).level === 3 && qc.strengthFor(plan).level === plan.recommended)
   const stampA = qc.quickStamp(messages, 0, null, false)
   check('a plan is stamped with what it measured, and any change shows', stampA === qc.quickStamp(messages, 0, null, false) && stampA !== qc.quickStamp([...messages, { id: 'new', role: 'user', content: 'hi', createdAt: 1 }], 0, null, false) && stampA !== qc.quickStamp(messages, 0, null, true) && stampA !== qc.quickStamp(messages, 0, plan.options[2].spec, false))
+  const stampWith = (p) => qc.quickStamp(messages, 0, null, false, p)
+  check('and with the window and cuts it was made for: another window, or another cut, shows', stampWith(plan) === stampWith(plan) && stampWith(plan) !== stampWith({ ...plan, windowTokens: plan.windowTokens * 2 }) && stampWith(plan) !== stampWith({ ...plan, options: plan.options.map((o, i) => (i === 2 ? { ...o, spec: { v: 2, segments: [{ upto: messages[3].id, level: 3 }] } } : o)) }) && stampWith(plan) !== stampA)
   const early = { v: 2, segments: [{ upto: 'a4', level: 1 }] }
   const kept = qc.planQuick(messages, before * 4, 500, { preserveReasoning: true, previous: early })
   const over = qc.planQuick(messages, before * 4, 500, { preserveReasoning: true, previous: null, fresh: true })
