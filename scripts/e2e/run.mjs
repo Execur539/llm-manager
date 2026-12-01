@@ -1897,7 +1897,9 @@ const scenarios = {
       )
 
       await goTo(page, 'Documents')
-      await page.locator('button:has-text("New collection"), [data-testid="new-collection"]').first().click().catch(() => undefined)
+      // Optional: the page names a new collection in a text field, so there may be no such button, and
+      // then the API below makes it. A short wait, or the default 30 s is spent looking for it.
+      await page.locator('button:has-text("New collection"), [data-testid="new-collection"]').first().click({ timeout: 1500 }).catch(() => undefined)
       await page.waitForTimeout(600)
 
       const collections = await page.evaluate(() => window.api.invoke('rag:collections'))
