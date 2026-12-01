@@ -33,7 +33,10 @@ export function placementArgs(
       '--yarn-orig-ctx', String(trained)
     )
   }
-  if (plan.flashAttention) args.push('--flash-attn', 'on')
+  // Both ways, never by omission: left out, llama-server's default is `auto`, which turns it on
+  // wherever the build supports it. A plan costed without flash attention (so, with the larger
+  // attention buffer in the budget) must be launched without it, or the load differs from the plan.
+  args.push('--flash-attn', plan.flashAttention ? 'on' : 'off')
 
   // Whole blocks per card where the plan has them, so the split lands exactly where it was costed.
   const blocksPerCard = plan.layerSplit ?? []
