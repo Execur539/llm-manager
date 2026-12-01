@@ -255,9 +255,13 @@ export function chooseTimestamps(scenes: number[], duration: number, count: numb
 
   // Always anchor the start; a video whose first cut is at 40s should still show its opening.
   picked.push(0)
-  for (const t of scenes) {
-    if (picked.length >= count) break
-    if (t > 0 && t < duration) picked.push(t)
+  const cuts = scenes.filter((t) => t > 0 && t < duration).sort((x, y) => x - y)
+  const room = count - 1
+  if (cuts.length <= room) {
+    picked.push(...cuts)
+  } else if (room > 0) {
+    // More cuts than frames: thin them evenly by index, so the whole clip is sampled and not just its opening.
+    for (let j = 0; j < room; j++) picked.push(cuts[room === 1 ? 0 : Math.round((j * (cuts.length - 1)) / (room - 1))])
   }
 
   /*

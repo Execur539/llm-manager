@@ -184,6 +184,16 @@ console.log('\nplanner')
   check('every detected cut is kept', [12, 40, 78].every((t) => picked.includes(t)))
 }
 
+{
+  // Many more cuts than frames (the keyframe fallback): the whole clip must still be sampled.
+  const scenes = Array.from({ length: 300 }, (_, i) => 1 + i * 2)
+  const picked = chooseTimestamps(scenes, 600, 60)
+  check('with more cuts than frames the count is still respected', picked.length === 60, `got ${picked.length}`)
+  check('with more cuts than frames the end of the clip is sampled', picked[picked.length - 1] > 560, `last ${picked[picked.length - 1]}`)
+  check('with more cuts than frames the sample is spread out',
+    picked.every((t, i) => i === 0 || t - picked[i - 1] < 40), 'a gap of 40 s or more')
+}
+
 // ------------------------------------------------------------ ffmpeg contracts
 
 console.log('\nffmpeg contracts')

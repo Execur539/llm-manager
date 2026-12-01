@@ -7,6 +7,7 @@
  */
 
 import { cleanTitle } from './title'
+import { safeSlice } from './quick-compact'
 import crypto from 'node:crypto'
 import os from 'node:os'
 import path from 'node:path'
@@ -308,7 +309,7 @@ export function searchChats(query: string): { chatId: string; title: string; sni
     return {
       chatId: r.chat_id,
       title: r.title,
-      snippet: `${start > 0 ? '…' : ''}${r.content.slice(start, start + 160)}…`
+      snippet: `${start > 0 ? '…' : ''}${safeSlice(r.content, start, start + 160)}…`
     }
   })
 }
@@ -575,7 +576,7 @@ export function autoTitle(chatId: string): void {
   )
   if (!first) return
   // A stand-in until the model names it, so it is not marked as a name the user chose.
-  const title = box.open(first.content).replace(/\s+/g, ' ').trim().slice(0, 60)
+  const title = safeSlice(box.open(first.content).replace(/\s+/g, ' ').trim(), 0, 60)
   if (title) run('UPDATE chats SET title = ?, updated_at = ? WHERE id = ?', box.seal(title), Date.now(), chatId)
 }
 
