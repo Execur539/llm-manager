@@ -33,7 +33,8 @@ const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.
   optimistic: path.join(R, 'lib/optimistic.ts'),
   downloads: path.join(R, 'lib/downloads.ts'),
   dragdrop: path.join(R, 'lib/dragdrop.ts'),
-  modal: path.join(R, 'lib/useModal.ts')
+  modal: path.join(R, 'lib/useModal.ts'),
+  store: path.join(R, 'lib/store.ts')
 }
 await build({
   entryPoints: entries,
@@ -43,6 +44,7 @@ await build({
   format: 'esm',
   logLevel: 'error'
 })
+
 const load = (name) => import(pathToFileURL(path.join(work, `${name}.js`)).href)
 const keys = await load('keys')
 const api = await load('api')
@@ -50,6 +52,13 @@ const opt = await load('optimistic')
 const dl = await load('downloads')
 const dd = await load('dragdrop')
 const modal = await load('modal')
+
+// The store wires itself to `window.api` when it is imported, so the fake has to exist first.
+const emitted = {}
+globalThis.window = {
+  api: { isDesktop: true, invoke: async () => undefined, send: () => undefined, on: (channel, cb) => ((emitted[channel] = cb), () => undefined) }
+}
+const store = await load('store')
 
 try {
   // ---- keys: Enter-to-send and Enter/Space activation
@@ -203,6 +212,24 @@ try {
     ])
     check('split model is one row with its parts counted', split.length === 1 && split[0].parts === 2 && split[0].partsDone === 1)
     check('a finished model has no row', dl.groupDownloads([item({ status: 'done' })]).length === 0)
+  }
+
+  // ---- store: a turn that has ended leaves no prompt behind
+  console.log('store')
+  {
+    emitted['agent:question']({ id: 'q1', question: 'Which file?', options: [] })
+    emitted['agent:permission-request']({ id: 'p1', tool: 'write_file', tier: 'write', args: {}, resolved: 'write x', hardBlocked: false })
+    let seen = store.streamSnapshot()
+    check('a question and a permission request queue up', seen.questionQueue.length === 1 && seen.permissionQueue.length === 1)
+    emitted['agent:done']({ sessionId: 's1' })
+    seen = store.streamSnapshot()
+    check('the end of the turn clears both queues', seen.questionQueue.length === 0 && seen.permissionQueue.length === 0)
+    emitted['agent:question']({ id: 'q2', question: 'Again?', options: ['a'] })
+    emitted['agent:permission-request']({ id: 'p2', tool: 'run_command', tier: 'exec', args: {}, resolved: 'run y', hardBlocked: false })
+    emitted['agent:error']({ sessionId: 's1', message: 'boom' })
+    seen = store.streamSnapshot()
+    check('a failed turn clears both queues too', seen.questionQueue.length === 0 && seen.permissionQueue.length === 0)
+    check('and records the error', seen.errors.s1 === 'boom')
   }
 } finally {
   fs.rmSync(work, { recursive: true, force: true })

@@ -133,6 +133,7 @@ export default function ConversationList({
               <input
                 ref={inputRef}
                 className="rename-input"
+                aria-label="Conversation name"
                 value={draft}
                 onChange={(e) => setDraft(e.target.value)}
                 onClick={(e) => e.stopPropagation()}

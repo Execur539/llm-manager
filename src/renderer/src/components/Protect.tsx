@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { invoke } from '../lib/api'
 import { toast } from '../lib/store'
+import { useModal } from '../lib/useModal'
 import Icon from './Icon'
 
 export type ProtectKind = 'chat' | 'collection'
@@ -95,6 +96,9 @@ function ProtectDialog({
   const [recoveryKey, setRecoveryKey] = useState('')
   const [saved, setSaved] = useState(false)
   const firstField = useRef<HTMLInputElement>(null)
+  const modalRef = useRef<HTMLDivElement>(null)
+  // Tab stays inside the dialog and focus returns to the button that opened it on close.
+  useModal(modalRef, true)
 
   useEffect(() => {
     if (view === 'password') firstField.current?.focus()
@@ -351,7 +355,7 @@ function ProtectDialog({
 
   return (
     <div className="overlay" onClick={() => view !== 'recovery' && !working && onClose()} data-testid="protect-dialog">
-      <div className="modal confirm-modal" role="dialog" aria-modal="true" aria-label={`Protect this ${noun}`} onClick={(e) => e.stopPropagation()}>
+      <div className="modal confirm-modal" ref={modalRef} role="dialog" aria-modal="true" aria-label={`Protect this ${noun}`} onClick={(e) => e.stopPropagation()}>
         {body}
       </div>
     </div>

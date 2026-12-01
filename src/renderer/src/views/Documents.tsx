@@ -70,7 +70,6 @@ export default function Documents(): JSX.Element {
         void refresh()
         if (d.id === activeId) void loadDocs(d.id)
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [activeId]
   )
 
