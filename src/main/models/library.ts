@@ -13,7 +13,7 @@ import { detectReasoning, NO_REASONING } from './reasoning'
 import { draftModuleInfo, pickDraftModule, type DraftModuleInfo } from './draft-module'
 import { APPDATA_DIR } from '../storage/paths'
 import { logger } from '../log'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 const INDEX_FILE = path.join(APPDATA_DIR, 'model-index.json')
 

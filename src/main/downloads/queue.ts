@@ -17,7 +17,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { all, get, run } from '../storage/db'
 import { logger } from '../log'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 export type DownloadStatus =
   | 'queued'

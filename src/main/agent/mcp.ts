@@ -22,7 +22,7 @@ import type { Tool, ToolContext } from './tools/base'
 import { app } from 'electron'
 import { all, run } from '../storage/db'
 import { killTree } from './tools/exec'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 const PROTOCOL_VERSION = '2025-06-18'
 /** Most pages of tools/list followed, so a server that never stops paging cannot hold a connect forever. */

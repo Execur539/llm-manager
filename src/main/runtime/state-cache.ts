@@ -29,7 +29,7 @@ import crypto from 'node:crypto'
 import type { ToolDefinition } from '@shared/types'
 import type { ChatMessage } from './llama'
 import { isSealedFile, openFile, sealFile } from '../protect/cipher'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 /** What decides how a conversation renders: its messages and everything else the template sees. */
 export interface StateRequest {

@@ -28,7 +28,7 @@ import type {
   PlanDevice,
   VramSegments
 } from '@shared/types'
-import { formatBytes } from '@shared/format'
+import { formatBytes } from '../../shared/format'
 
 const MB = 1024 * 1024
 const GB = 1024 * MB

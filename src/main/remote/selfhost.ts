@@ -29,7 +29,7 @@ import { getFreednsToken } from './auth'
 import { logger } from '../log'
 import { createLock, writeFileAtomic } from './lock'
 import { remoteWeb } from './web'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 const CERT_DIR = path.join(APPDATA_DIR, 'certs')
 const ACCOUNT_KEY_FILE = path.join(CERT_DIR, 'account.key')

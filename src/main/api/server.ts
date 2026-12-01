@@ -30,7 +30,7 @@ import { run } from '../storage/db'
 import { logger } from '../log'
 import { readBodyLimited, closeServer } from './http-util'
 import { PriorityQueue, corsVerdict, dialectOf, errorBody, mapFinish, streamErrorFrame, type Dialect } from './protocol'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 export interface ApiServerOptions {
   port: number

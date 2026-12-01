@@ -15,7 +15,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool, ToolContext } from './base'
 import { schema, str, int, bool, asBool, clampInt } from './base'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../../shared/format'
 
 const exec = promisify(execFile)
 

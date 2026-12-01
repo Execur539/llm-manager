@@ -28,7 +28,7 @@ import {
   revokeSessions
 } from './auth'
 import { readBodyLimited, closeServer } from '../api/http-util'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 /**
  * Where a bridge call came from.

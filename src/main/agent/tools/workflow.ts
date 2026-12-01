@@ -11,7 +11,7 @@ import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { Tool, ToolContext } from './base'
 import { schema, str, int, asBool, readTextStrict, matchLineEndings, clampInt } from './base'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../../shared/format'
 
 function resolve(cwd: string, p: string): string {
   return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd, p)

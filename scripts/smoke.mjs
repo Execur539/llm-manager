@@ -83,6 +83,28 @@ function section(title) {
   console.log(`\n${title}`)
 }
 
+section('The main and preload bundles use no @shared alias at run time')
+{
+  // electron-vite gives only the renderer that alias; a value import of it from src/main or
+  // src/preload fails the production build. Type-only imports are erased, so they are fine.
+  const offenders = []
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) walk(p)
+      else if (/\.tsx?$/.test(e.name)) {
+        const text = fs.readFileSync(p, 'utf8')
+        for (const m of text.matchAll(/^(import|export)\s+(?!type\b)[^'"]*?from\s+'@shared\//gm)) {
+          offenders.push(`${path.relative(ROOT, p)}: ${m[0].replace(/\s+/g, ' ').slice(0, 80)}`)
+        }
+      }
+    }
+  }
+  walk(path.join(ROOT, 'src/main'))
+  walk(path.join(ROOT, 'src/preload'))
+  check('no value import of @shared from the main process or preload', offenders.length === 0, offenders.join('; '))
+}
+
 // ---------------------------------------------------------------- fixtures
 
 // Qwen3.8-27B-shaped: dense 27B, 62 layers, GQA with 8 KV heads, 262K trained context.

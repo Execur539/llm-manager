@@ -24,7 +24,7 @@ import {
 } from '../storage/paths'
 import { loadSettings } from '../storage/settings'
 import { logger } from '../log'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 export interface RelocationProposal {
   /** where the models are now */

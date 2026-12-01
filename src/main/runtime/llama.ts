@@ -34,7 +34,7 @@ import { DEFAULT_TEMPERATURE, DEFAULT_TOP_P, SAMPLING_FIELDS, type SamplingOptio
 import { draftModuleArgs, SIDECAR_MAX_DRAFT } from '../models/draft-module'
 import { MEDIA_MARKER } from './state-cache'
 import { missingComponentMessage } from '../../shared/vendor'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 import { sleep } from '../util/sleep'
 
 /**

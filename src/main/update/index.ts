@@ -45,7 +45,7 @@ import {
   validateRelease,
   type PendingUpdate
 } from './install'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 import { sleep } from '../util/sleep'
 
 /** Where the portable launcher unpacks the app. */

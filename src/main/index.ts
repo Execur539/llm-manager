@@ -27,7 +27,7 @@ import { installCrashHandlers, logger } from './log'
 import { TRAY_ICON } from './tray-icon'
 import { isAppUrl, isSafeExternalUrl } from './storage/inputs'
 import { pathToFileURL } from 'node:url'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../shared/format'
 import { sleep } from './util/sleep'
 
 let mainWindow: BrowserWindow | null = null

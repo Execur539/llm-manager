@@ -25,7 +25,7 @@ import vm from 'node:vm'
 import type { AgentMessage, ToolDefinition } from '@shared/types'
 import type { ContentPart } from '../runtime/llama'
 import { callDetail, safeSlice } from './quick-compact'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 // The same shapes agent/tools/base builds; written out here so this file imports nothing of the app.
 const schema = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required })

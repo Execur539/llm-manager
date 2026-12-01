@@ -25,7 +25,7 @@
 
 import { llama, estimateTokens, type ChatMessage, type CompletionOptions } from '../runtime/llama'
 import { logger } from '../log'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 export interface UltraConfig {
   samples: number

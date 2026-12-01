@@ -23,7 +23,7 @@ import fs from 'node:fs'
 import { safeStorage } from 'electron'
 import { APPDATA_DIR, SECRETS_FILE } from '../storage/paths'
 import { logger } from '../log'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 interface Secrets {
   passwordHash?: string

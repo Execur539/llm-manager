@@ -28,7 +28,7 @@ import { TOOL_OUTPUT_DIR } from '../storage/paths'
 import { classifyAttachment, toDataUrl } from './repo'
 import { readOpen } from '../protect/keys'
 import { extractText } from '../rag/index'
-import { errorMessage } from '@shared/format'
+import { errorMessage } from '../../shared/format'
 
 /**
  * How much of a document to inline.
