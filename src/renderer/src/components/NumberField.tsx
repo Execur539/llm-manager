@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 /**
  * A number input that only ever hands its caller a number.
@@ -15,6 +15,9 @@ import { useEffect, useState } from 'react'
  *
  * Typing stays free-form in local state. The value is clamped and committed on blur — or on
  * Enter, which blurs — so the stored setting is never an intermediate keystroke.
+ *
+ * `onCommit` may report that the value was not kept by resolving to `false`; the field then goes
+ * back to the stored value, since a failed save changes no prop and nothing else would put it back.
  */
 export default function NumberField({
   value,
@@ -29,7 +32,7 @@ export default function NumberField({
   value: number
   min: number
   max: number
-  onCommit: (n: number) => void
+  onCommit: (n: number) => void | boolean | Promise<void | boolean>
   hint?: string
   /** The field's accessible name, for a screen reader; the visible label sits outside this component. */
   label?: string
@@ -41,11 +44,16 @@ export default function NumberField({
   // Follow the stored value when it changes underneath us — a reset, or another window.
   useEffect(() => setText(String(value)), [value])
 
-  const commit = (): void => {
+  // What is stored now, for a save that finishes after the value has moved on.
+  const stored = useRef(value)
+  stored.current = value
+
+  const commit = async (): Promise<void> => {
     const parsed = Number(text)
     const next = Number.isFinite(parsed) ? Math.min(max, Math.max(min, Math.round(parsed))) : value
     setText(String(next))
-    if (next !== value) onCommit(next)
+    if (next === value) return
+    if ((await onCommit(next)) === false) setText(String(stored.current))
   }
 
   return (
@@ -59,7 +67,7 @@ export default function NumberField({
         disabled={disabled}
         data-testid={testId}
         onChange={(e) => setText(e.target.value)}
-        onBlur={commit}
+        onBlur={() => void commit()}
         onKeyDown={(e) => {
           if (e.key === 'Enter') e.currentTarget.blur()
         }}
