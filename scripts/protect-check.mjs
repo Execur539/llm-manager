@@ -105,6 +105,27 @@ try {
       (await throws(() => c.openBuffer(key, fs.readFileSync(rekeyed))))
   )
 
+  console.log('a conversion that fails leaves nothing behind')
+  {
+    const src = path.join(work, 'p3145728')
+    const missing = path.join(work, 'no-such-folder', 'out')
+    check('sealing into a folder that does not exist fails', await throws(() => c.sealFile(key, src, missing)))
+    const notSealed = path.join(work, 'plain-in')
+    const plainOut = path.join(work, 'plain-out')
+    fs.writeFileSync(notSealed, 'just text, not ours')
+    check('opening a file that is not encrypted fails', await throws(() => c.openFile(key, notSealed, plainOut)))
+    check('without creating the destination', !fs.existsSync(plainOut))
+
+    // Cut at a chunk boundary: the first chunks decrypt, the last is missing.
+    const cutIn = path.join(work, 'cut')
+    const cutOut = path.join(work, 'cut-out')
+    check('a damaged file fails partway', await throws(() => c.openFile(key, cutIn, cutOut)))
+    check('and its half-written copy is removed', !fs.existsSync(cutOut))
+    const resealOut = path.join(work, 'cut-reseal')
+    check('re-keying a damaged file fails too', await throws(() => c.resealFile(key, other, cutIn, resealOut)))
+    check('and leaves no copy', !fs.existsSync(resealOut))
+  }
+
   console.log('passwords and recovery keys')
   const t0 = Date.now()
   const wrap = await c.wrapKey('correct horse battery', key, c.PASSWORD_COST)

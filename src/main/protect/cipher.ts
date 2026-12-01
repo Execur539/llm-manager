@@ -138,6 +138,38 @@ export function openBuffer(key: Buffer, sealed: Buffer): Buffer {
   return Buffer.concat(parts)
 }
 
+/**
+ * Run `body` with `src` open for reading, and close it however `body` ends.
+ *
+ * Opening the source and the destination one after the other, outside the `try`, leaked the
+ * source's handle whenever the destination could not be opened, and on Windows an open handle
+ * keeps the attachment from being renamed or deleted until the app is closed.
+ */
+async function withInput<T>(src: string, body: (input: fsp.FileHandle) => Promise<T>): Promise<T> {
+  const input = await fsp.open(src, 'r')
+  try {
+    return await body(input)
+  } finally {
+    await input.close()
+  }
+}
+
+/**
+ * Open `dst` for writing and run `body`; if it fails, close the handle and take the half-written
+ * file away, so a failed conversion leaves nothing behind that looks like a finished one.
+ */
+async function withOutput(dst: string, body: (output: fsp.FileHandle) => Promise<void>): Promise<void> {
+  const output = await fsp.open(dst, 'w')
+  let failed = true
+  try {
+    await body(output)
+    failed = false
+  } finally {
+    await output.close().catch(() => undefined)
+    if (failed) await fsp.rm(dst, { force: true }).catch(() => undefined)
+  }
+}
+
 /** Encrypt `src` into `dst`, a chunk at a time, so a file of several gigabytes never sits in memory. */
 export async function sealFile(
   key: Buffer,
@@ -145,70 +177,62 @@ export async function sealFile(
   dst: string,
   onProgress?: (done: number, total: number) => void
 ): Promise<void> {
-  const input = await fsp.open(src, 'r')
-  const output = await fsp.open(dst, 'w')
-  try {
-    const prefix = crypto.randomBytes(8)
-    await output.write(Buffer.concat([FILE_MAGIC, prefix]))
-    const size = (await input.stat()).size
-    const count = chunksFor(size)
-    const buf = Buffer.allocUnsafe(CHUNK)
-    for (let i = 0; i < count; i++) {
-      const { bytesRead } = await input.read(buf, 0, CHUNK, i * CHUNK)
-      await output.write(sealChunk(key, prefix, i, i === count - 1, buf.subarray(0, bytesRead)))
-      onProgress?.(Math.min(size, (i + 1) * CHUNK), size)
-    }
-  } finally {
-    await input.close()
-    await output.close()
-  }
+  await withInput(src, (input) =>
+    withOutput(dst, async (output) => {
+      const prefix = crypto.randomBytes(8)
+      await output.write(Buffer.concat([FILE_MAGIC, prefix]))
+      const size = (await input.stat()).size
+      const count = chunksFor(size)
+      const buf = Buffer.allocUnsafe(CHUNK)
+      for (let i = 0; i < count; i++) {
+        const { bytesRead } = await input.read(buf, 0, CHUNK, i * CHUNK)
+        await output.write(sealChunk(key, prefix, i, i === count - 1, buf.subarray(0, bytesRead)))
+        onProgress?.(Math.min(size, (i + 1) * CHUNK), size)
+      }
+    })
+  )
 }
 
 /** Decrypt `src` into `dst`, a chunk at a time. */
 export async function openFile(key: Buffer, src: string, dst: string): Promise<void> {
-  const input = await fsp.open(src, 'r')
-  const output = await fsp.open(dst, 'w')
-  try {
+  await withInput(src, async (input) => {
     const size = (await input.stat()).size
     const head = Buffer.alloc(HEADER)
     await input.read(head, 0, HEADER, 0)
+    // Checked before `dst` exists, so a file that is not ours creates nothing.
     if (!isSealedFileHead(head)) throw new Error('Not an encrypted file')
     const prefix = head.subarray(FILE_MAGIC.length)
     const count = sealedChunksFor(size)
     const buf = Buffer.allocUnsafe(CHUNK + TAG)
-    for (let i = 0; i < count; i++) {
-      const { bytesRead } = await input.read(buf, 0, CHUNK + TAG, HEADER + i * (CHUNK + TAG))
-      await output.write(openChunk(key, prefix, i, i === count - 1, buf.subarray(0, bytesRead)))
-    }
-  } finally {
-    await input.close()
-    await output.close()
-  }
+    await withOutput(dst, async (output) => {
+      for (let i = 0; i < count; i++) {
+        const { bytesRead } = await input.read(buf, 0, CHUNK + TAG, HEADER + i * (CHUNK + TAG))
+        await output.write(openChunk(key, prefix, i, i === count - 1, buf.subarray(0, bytesRead)))
+      }
+    })
+  })
 }
 
 /** Re-encrypt `src` from one key to another into `dst`, a chunk at a time, never writing it out plain. */
 export async function resealFile(from: Buffer, to: Buffer, src: string, dst: string): Promise<void> {
-  const input = await fsp.open(src, 'r')
-  const output = await fsp.open(dst, 'w')
-  try {
+  await withInput(src, async (input) => {
     const size = (await input.stat()).size
     const head = Buffer.alloc(HEADER)
     await input.read(head, 0, HEADER, 0)
     if (!isSealedFileHead(head)) throw new Error('Not an encrypted file')
     const oldPrefix = head.subarray(FILE_MAGIC.length)
     const newPrefix = crypto.randomBytes(8)
-    await output.write(Buffer.concat([FILE_MAGIC, newPrefix]))
     const count = sealedChunksFor(size)
     const buf = Buffer.allocUnsafe(CHUNK + TAG)
-    for (let i = 0; i < count; i++) {
-      const last = i === count - 1
-      const { bytesRead } = await input.read(buf, 0, CHUNK + TAG, HEADER + i * (CHUNK + TAG))
-      await output.write(sealChunk(to, newPrefix, i, last, openChunk(from, oldPrefix, i, last, buf.subarray(0, bytesRead))))
-    }
-  } finally {
-    await input.close()
-    await output.close()
-  }
+    await withOutput(dst, async (output) => {
+      await output.write(Buffer.concat([FILE_MAGIC, newPrefix]))
+      for (let i = 0; i < count; i++) {
+        const last = i === count - 1
+        const { bytesRead } = await input.read(buf, 0, CHUNK + TAG, HEADER + i * (CHUNK + TAG))
+        await output.write(sealChunk(to, newPrefix, i, last, openChunk(from, oldPrefix, i, last, buf.subarray(0, bytesRead))))
+      }
+    })
+  })
 }
 
 // ------------------------------------------------------------------ passwords and recovery keys
