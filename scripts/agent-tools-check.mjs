@@ -21,9 +21,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
+import v8 from 'node:v8'
+import vm from 'node:vm'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
+
+v8.setFlagsFromString('--expose_gc')
+const gc = vm.runInNewContext('gc')
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const WORK = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-agent-tools-'))
@@ -393,6 +398,14 @@ try {
     setTimeout(() => ac.abort(), 300)
     const e = await rejects(request.run({ url: `http://127.0.0.1:${silent.address().port}/` }, ctxFor({ signal: ac.signal, timeoutMs: 60000 })))
     check('Stop still ends it at once', e !== null)
+
+    // The limit must survive garbage collection: Node holds AbortSignal.any's inputs weakly, so a
+    // timeout signal nothing else refers to can be collected mid-wait and never fire.
+    const gcTimer = setInterval(() => gc(), 50)
+    const gcStarted = Date.now()
+    const gcErr = await rejects(request.run({ url: `http://127.0.0.1:${silent.address().port}/` }, ctxFor({ timeoutMs: 400 })))
+    clearInterval(gcTimer)
+    check('a silent server is still given up on at the timeout while garbage collection runs', Date.now() - gcStarted < 4000 && /No complete response/.test(gcErr ?? ''), `${Date.now() - gcStarted} ms ${gcErr}`)
     silent.closeAllConnections()
     trickle.closeAllConnections()
     silent.close()

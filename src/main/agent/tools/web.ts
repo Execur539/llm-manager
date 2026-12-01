@@ -11,6 +11,7 @@
 
 import type { Tool } from './base'
 import { schema, str, int } from './base'
+import { stopOrTimeoutScope } from '../../stop-or-timeout'
 
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36'
@@ -38,7 +39,30 @@ function stripTags(html: string): string {
  */
 function requestSignal(ctx: { signal: AbortSignal; timeoutMs: number }): AbortSignal {
   const ms = Number.isFinite(ctx.timeoutMs) && ctx.timeoutMs > 0 ? ctx.timeoutMs : 120_000
-  return AbortSignal.any([ctx.signal, AbortSignal.timeout(ms)])
+  const scope = stopOrTimeoutScope(ctx.signal, ms)
+  const held = scopes.get(ctx)
+  if (held) held.push(scope.release)
+  else scopes.set(ctx, [scope.release])
+  return scope.signal
+}
+
+/** What each call's requests must let go of when the call ends (timers, listeners on Stop). */
+const scopes = new WeakMap<object, (() => void)[]>()
+
+/** Runs a web tool, then releases the timers and stop listeners its requests took. */
+function scoped(tool: Tool): Tool {
+  const run = tool.run
+  return {
+    ...tool,
+    async run(args, ctx) {
+      try {
+        return await run(args, ctx)
+      } finally {
+        for (const release of scopes.get(ctx) ?? []) release()
+        scopes.delete(ctx)
+      }
+    }
+  }
 }
 
 /** What a failed request says; a timeout is named as one rather than as "operation was aborted". */
@@ -322,4 +346,4 @@ const httpRequest: Tool = {
   }
 }
 
-export const webTools: Tool[] = [webSearch, fetchUrl, httpRequest]
+export const webTools: Tool[] = [webSearch, fetchUrl, httpRequest].map(scoped)

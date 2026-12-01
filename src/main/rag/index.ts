@@ -20,6 +20,7 @@ import { spawn, ChildProcess } from 'node:child_process'
 import net from 'node:net'
 import zlib from 'node:zlib'
 import { safeSlice } from '../chat/quick-compact'
+import { stopOrTimeoutScope } from '../stop-or-timeout'
 import { all, get, run, transaction } from '../storage/db'
 import {
   LockedError,
@@ -214,15 +215,20 @@ class EmbeddingService {
     for (let i = 0; i < texts.length; i += EMBED_BATCH) {
       opts.signal?.throwIfAborted()
       const slice = texts.slice(i, i + EMBED_BATCH)
-      const limit = AbortSignal.timeout(EMBED_REQUEST_TIMEOUT_MS)
-      const res = await fetch(`http://127.0.0.1:${port}/v1/embeddings`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: slice }),
-        signal: opts.signal ? AbortSignal.any([opts.signal, limit]) : limit
-      })
-      if (!res.ok) throw new Error(`Embedding request failed: HTTP ${res.status}`)
-      const json = (await res.json()) as { data: { embedding: number[] }[] }
+      const request = stopOrTimeoutScope(opts.signal, EMBED_REQUEST_TIMEOUT_MS)
+      let json: { data: { embedding: number[] }[] }
+      try {
+        const res = await fetch(`http://127.0.0.1:${port}/v1/embeddings`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: slice }),
+          signal: request.signal
+        })
+        if (!res.ok) throw new Error(`Embedding request failed: HTTP ${res.status}`)
+        json = (await res.json()) as { data: { embedding: number[] }[] }
+      } finally {
+        request.release()
+      }
       out.push(...json.data.map((d) => d.embedding))
       opts.onProgress?.(Math.min(i + slice.length, texts.length), texts.length)
     }

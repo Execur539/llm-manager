@@ -202,6 +202,13 @@ export class ApiServer {
   private opts: ApiServerOptions | null = null
   /** True when network exposure was asked for but refused for want of an API key. */
   private networkBlocked = false
+  /** What the last start asked for, before the missing-key check turned it down. */
+  private exposeAsked = false
+
+  /** Whether the running server was started to be reachable from the network (refused or not). */
+  get exposeRequested(): boolean {
+    return this.exposeAsked
+  }
 
   /** Why the server is loopback-only despite remote access being on, if it is. */
   get exposureRefused(): boolean {
@@ -220,6 +227,7 @@ export class ApiServer {
   async start(opts: ApiServerOptions): Promise<number> {
     await this.stop()
     this.opts = opts
+    this.exposeAsked = opts.exposeToNetwork
 
     const server = http.createServer((req, res) => {
       void this.handle(req, res).catch((err) => {

@@ -2109,6 +2109,9 @@ async function rescanLibrary(): Promise<ModelRecord[]> {
  */
 async function refreshApiExposure(): Promise<void> {
   if (!apiServer.running) return
+  // Restarting cuts any reply still streaming to an editor or SDK client, so only do it when what
+  // the server listens on would actually change.
+  if (exposeApiToNetwork(loadSettings().remote, remoteWeb.running) === apiServer.exposeRequested) return
   await (handlers['server:start'] as () => Promise<unknown>)()
 }
 
