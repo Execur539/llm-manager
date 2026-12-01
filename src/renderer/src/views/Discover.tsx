@@ -5,6 +5,7 @@ import { DOWNLOAD_ACTIONS, groupDownloads, variantInQueue, type DownloadGroup, t
 import Icon from '../components/Icon'
 import { Skeleton, Spinner } from '../components/Spinner'
 import EmptyState from '../components/EmptyState'
+import Meter from '../components/Meter'
 import { Toolbar } from '../lib/shell'
 import { toast } from '../lib/store'
 
@@ -262,9 +263,7 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
                       {g.speed > 0 && ` · ${fmtBytes(g.speed)}/s`}
                     </span>
                   </div>
-                  <div className="meter">
-                    <span style={{ width: `${pct}%` }} />
-                  </div>
+                  <Meter percent={pct} label={`Download of ${g.label}`} />
                   <div className="download-foot">
                     <span className="download-status">
                       {statusText(g)}

@@ -4,6 +4,7 @@ import { RECOMMENDED_SUMMARIZER } from '@shared/summarizer'
 import { errorMessage, invoke, on, fmtBytes } from '../lib/api'
 import ConfirmDialog from '../components/ConfirmDialog'
 import NumberField from '../components/NumberField'
+import Meter from '../components/Meter'
 import { Toolbar } from '../lib/shell'
 
 interface McpStatus {
@@ -1313,9 +1314,12 @@ export default function Settings({
                         {downloading.total > 0 ? `${Math.round((downloading.done / downloading.total) * 100)}%` : fmtBytes(downloading.done)}
                       </span>
                     </div>
-                    <div className="meter" style={{ marginTop: 6 }}>
-                      <span style={{ width: downloading.total > 0 ? `${(downloading.done / downloading.total) * 100}%` : '100%' }} />
-                    </div>
+                    <Meter
+                      percent={downloading.total > 0 ? (downloading.done / downloading.total) * 100 : null}
+                      label={`Downloading version ${update.latestVersion}`}
+                      unknownFill
+                      style={{ marginTop: 6 }}
+                    />
                     <div className="faint" style={{ fontSize: 11, marginTop: 6 }}>
                       {fmtBytes(downloading.done)}
                       {downloading.total > 0 && ` of ${fmtBytes(downloading.total)}`} · this version stays installed until the new one is running

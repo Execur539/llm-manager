@@ -10,6 +10,7 @@
  * tokens actually ingested. A prefix already in the KV cache counts as done, which is why a
  * follow-up in a long conversation can legitimately open at a high number instead of at zero.
  */
+import Meter from './Meter'
 
 interface Props {
   percent: number
@@ -26,9 +27,7 @@ export default function PromptProgress({ percent, processed, total, cached }: Pr
         <span>Processing your prompt…</span>
         <span className="mono">{percent}%</span>
       </div>
-      <div className="meter" style={{ marginTop: 5 }}>
-        <span style={{ width: `${percent}%` }} />
-      </div>
+      <Meter percent={percent} label="Processing your prompt" style={{ marginTop: 5 }} />
       <div className="faint" style={{ fontSize: 11, marginTop: 5 }}>
         {processed.toLocaleString()} of {total.toLocaleString()} tokens read
         {cached > 0 && ` · ${cached.toLocaleString()} reused from cache`}
