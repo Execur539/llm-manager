@@ -107,7 +107,12 @@ class EmbeddingService {
           // Embedding models are tiny; keep them off the GPU so they never compete with
           // the chat model for VRAM.
           '--n-gpu-layers', '0',
-          '--ctx-size', '8192'
+          '--ctx-size', '8192',
+          // The server's default micro-batch is 512 tokens, and it refuses a single input that does
+          // not fit one. A chunk of dense text (CJK, Cyrillic, minified code) can pass that, which
+          // failed the whole document. 2048 is what the embedding model is trained for.
+          '--batch-size', '2048',
+          '--ubatch-size', '2048'
         ],
         {
           windowsHide: true,
@@ -224,7 +229,11 @@ class EmbeddingService {
           body: JSON.stringify({ input: slice }),
           signal: request.signal
         })
-        if (!res.ok) throw new Error(`Embedding request failed: HTTP ${res.status}`)
+        if (!res.ok) {
+          // The server says why in the body (an input too large, a bad request); a bare status hides it.
+          const why = (await res.text().catch(() => '')).replace(/\s+/g, ' ').trim()
+          throw new Error(`Embedding request failed: HTTP ${res.status}${why ? ` (${safeSlice(why, 0, 300)})` : ''}`)
+        }
         json = (await res.json()) as { data: { embedding: number[] }[] }
       } finally {
         request.release()
@@ -337,10 +346,48 @@ export function decodeTextFile(buf: Buffer, name = 'the file'): string {
   // Reject binaries rather than embedding garbage.
   const sample = buf.subarray(0, 4096)
   const nullBytes = sample.filter((b) => b === 0).length
-  if (nullBytes > sample.length * 0.01) {
+  if (nullBytes > sample.length * 0.01 || looksBinary(buf.subarray(0, 8192))) {
     throw new Error(`${name} looks like a binary file, not text.`)
   }
   return buf.toString('utf8')
+}
+
+/** The first bytes of the formats most often dropped in by mistake: archives, office files, images, programs. */
+/** A -1 matches any byte. */
+const BINARY_MAGICS: number[][] = [
+  [0x50, 0x4b, 0x03, 0x04], // zip, docx, xlsx, odt, epub, jar
+  [0x50, 0x4b, 0x05, 0x06],
+  [0x1f, 0x8b], // gzip
+  [0x37, 0x7a, 0xbc, 0xaf], // 7z
+  [0x52, 0x61, 0x72, 0x21], // Rar!
+  [0x42, 0x5a, 0x68, -1, 0x31, 0x41, 0x59], // bzip2 (BZh, a block size, then pi's digits)
+  [0xfd, 0x37, 0x7a, 0x58, 0x5a], // xz
+  [0x89, 0x50, 0x4e, 0x47], // PNG
+  [0xff, 0xd8, 0xff], // JPEG
+  [0x47, 0x49, 0x46, 0x38, -1, 0x61], // GIF (GIF87a, GIF89a)
+  [0xd0, 0xcf, 0x11, 0xe0], // old Office (doc, xls)
+  [0x4d, 0x5a, -1, 0x00], // MZ: exe, dll (the header's fourth byte is a NUL; plain text starting "MZ" is not)
+  [0x7f, 0x45, 0x4c, 0x46] // ELF
+]
+
+/**
+ * Compressed and other high-entropy files hold few NUL bytes, so the NUL test alone lets them
+ * through. A known file signature, a run of control bytes that text never holds, or a decode that
+ * is mostly replacement characters all mean the same thing: this is not text.
+ */
+function looksBinary(sample: Buffer): boolean {
+  if (!sample.length) return false
+  if (BINARY_MAGICS.some((m) => m.every((b, i) => b === -1 || sample[i] === b))) return true
+  let control = 0
+  for (const b of sample) {
+    // Tab, line feed, form feed, carriage return, backspace and escape (terminal colour codes) are text.
+    if (b < 0x20 && b !== 0x09 && b !== 0x0a && b !== 0x0c && b !== 0x0d && b !== 0x08 && b !== 0x1b) control++
+  }
+  if (control > sample.length * 0.02) return true
+  const decoded = sample.toString('utf8')
+  let bad = 0
+  for (let i = 0; i < decoded.length; i++) if (decoded.charCodeAt(i) === 0xfffd) bad++
+  return bad > decoded.length * 0.1
 }
 
 async function extractPdf(file: string): Promise<string> {
@@ -461,6 +508,48 @@ function unescapePdfString(body: string): string {
 
 const CHUNK_CHARS = 1600
 const OVERLAP_CHARS = 200
+/** The most a chunk may cost, in estimated tokens; the server is given room for 2048. */
+const CHUNK_TOKEN_CAP = 1500
+
+/**
+ * What a piece of text costs the embedding model, near enough to stay under its limit by.
+ * Plain ASCII takes about a token per three characters; everything else is counted at a whole
+ * token per character, which is what Chinese, Japanese and Korean take and is generous for the rest.
+ */
+export function embedCost(text: string): number {
+  let ascii = 0
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) < 128) ascii++
+  return ascii / 3 + (text.length - ascii)
+}
+
+/** A chunk cut into pieces that each fit the cap, overlapping a little; one that already fits is returned as it is. */
+function fitCost(chunk: string): string[] {
+  if (embedCost(chunk) <= CHUNK_TOKEN_CAP) return [chunk]
+  const out: string[] = []
+  let start = 0
+  while (start < chunk.length) {
+    let end = start
+    let cost = 0
+    while (end < chunk.length) {
+      const c = chunk.charCodeAt(end) < 128 ? 1 / 3 : 1
+      if (cost + c > CHUNK_TOKEN_CAP) break
+      cost += c
+      end++
+    }
+    const piece = safeSlice(chunk, start, end).trim()
+    if (piece) out.push(piece)
+    if (end >= chunk.length) break
+    // Step back by the overlap, but always move forward.
+    let back = end
+    let carried = 0
+    while (back > start + 1 && carried < OVERLAP_CHARS) {
+      back--
+      carried += chunk.charCodeAt(back) < 128 ? 1 / 3 : 1
+    }
+    start = Math.max(back, start + 1)
+  }
+  return out
+}
 
 /**
  * Split on paragraph boundaries where possible, with overlap so a fact spanning a boundary
@@ -468,7 +557,7 @@ const OVERLAP_CHARS = 200
  */
 export function chunkText(text: string): string[] {
   const normalised = text.replace(/\r\n/g, '\n').trim()
-  if (normalised.length <= CHUNK_CHARS) return normalised ? [normalised] : []
+  if (normalised.length <= CHUNK_CHARS) return normalised ? fitCost(normalised) : []
 
   const paragraphs = normalised.split(/\n\s*\n/)
   const chunks: string[] = []
@@ -502,7 +591,7 @@ export function chunkText(text: string): string[] {
     }
   }
   push()
-  return chunks.filter(Boolean)
+  return chunks.filter(Boolean).flatMap(fitCost)
 }
 
 // ---------------------------------------------------------------- storage

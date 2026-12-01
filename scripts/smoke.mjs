@@ -2645,6 +2645,56 @@ section('Ultra')
 }
 
 /*
+ * A forced continuation is an optional second request. When it fails the first answer is complete
+ * and has to survive; only the user's own stop may end the sample.
+ */
+section('Ultra: a continuation that fails')
+{
+  const { forcedSample, llama } = await import('./built/ultraLlama.js')
+  const realStream = llama.streamEvents
+  const cfg = { samples: 1, thinkingFactor: 3, maxContinuations: 3 }
+  const thought = 'Considering the question carefully, step by step. '.repeat(10)
+  let calls = 0
+  llama.streamEvents = async function* () {
+    calls++
+    if (calls === 1) {
+      yield { type: 'reasoning', text: thought }
+      yield { type: 'text', text: 'the first answer' }
+    } else {
+      throw new Error('prompt is longer than the context')
+    }
+  }
+  try {
+    const kept = await forcedSample({ messages: [{ role: 'user', content: 'q' }] }, cfg, 0.5, 0)
+    check('the finished first answer survives a failed continuation', kept.answer === 'the first answer', JSON.stringify(kept.answer))
+    check('with its reasoning and no continuation counted', kept.reasoning === thought && kept.continuations === 0, String(kept.continuations))
+    check('the second request was attempted', calls === 2, String(calls))
+
+    calls = 0
+    const stop = new AbortController()
+    llama.streamEvents = async function* () {
+      calls++
+      if (calls === 1) {
+        yield { type: 'reasoning', text: thought }
+        yield { type: 'text', text: 'the first answer' }
+      } else {
+        stop.abort()
+        throw new Error('aborted')
+      }
+    }
+    let rethrown = ''
+    try {
+      await forcedSample({ messages: [{ role: 'user', content: 'q' }], signal: stop.signal }, cfg, 0.5, 0)
+    } catch (err) {
+      rethrown = err instanceof Error ? err.message : String(err)
+    }
+    check('a stop by the user still ends the sample', rethrown === 'aborted', rethrown)
+  } finally {
+    llama.streamEvents = realStream
+  }
+}
+
+/*
  * The agent's variant answers a different question: these candidates are courses of action, and
  * the output has to be one coherent sequence rather than a merge. A plan assembled from parts of
  * several is one nobody checked end to end.

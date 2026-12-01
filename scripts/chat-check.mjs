@@ -66,7 +66,7 @@ try {
     alias: { '@shared': path.join(ROOT, 'src/shared'), electron: stub }
   })
   const load = (name) => import(pathToFileURL(path.join(work, `${name}.js`)).href)
-  const { fenceFor, fenced } = await load('fence')
+  const { fenceFor, fenced, closeFences } = await load('fence')
   const { exportChat, writeExport } = await load('exporter')
   const repo = await load('repo')
   const keys = await load('keys')
@@ -74,7 +74,7 @@ try {
   closeDb = db.closeDb
   const media = await load('media')
   const cache = await load('cache')
-  const { recallRead } = await load('recall')
+  const { recallRead, recallSearch } = await load('recall')
   const store = await load('store')
 
   // ------------------------------------------------------------------ fences
@@ -86,6 +86,16 @@ try {
   const block = fenced(doc, 'md')
   const fenceLines = block.split('\n').filter((l) => /^`{4,}/.test(l))
   check('a document that contains a fence sits inside exactly one outer fence', fenceLines.length === 2 && fenceLines[0] === '````md' && fenceLines[1] === '````', JSON.stringify(fenceLines))
+
+  console.log('closing a fence left open')
+  check('a balanced block is returned as it was', closeFences('a\n```js\nx\n```\nb') === 'a\n```js\nx\n```\nb')
+  check('text with no fence is unchanged', closeFences('plain\ntext\n') === 'plain\ntext\n')
+  check('a block left open is closed', closeFences('before\n```python\nprint(1)') === 'before\n```python\nprint(1)\n```')
+  check('with a closer as long as the opener', closeFences('````md\n```js\nx\n```') === '````md\n```js\nx\n```\n````')
+  check('a tilde fence is closed with tildes', closeFences('~~~\ncode') === '~~~\ncode\n~~~')
+  check('a trailing newline is not doubled', closeFences('```\ncode\n') === '```\ncode\n```')
+  check('three backticks inside a longer fence do not close it', closeFences('````\n```\nx') === '````\n```\nx\n````')
+  check('inline code after three backticks is not an opener', closeFences('```not a fence```\ntext') === '```not a fence```\ntext')
 
   // ------------------------------------------------------------------ export
   console.log('export')
@@ -104,6 +114,14 @@ try {
   const outer = md.split('\n').filter((l) => /^`{4,}/.test(l))
   check('tool output and arguments holding fences stay inside their own', outer.length === 4 && outer.every((l) => /^````(json)?$/.test(l)), JSON.stringify(outer))
   check('the inner fence is left as it was', md.includes('\n```\ninner\n```\n'))
+  repo.appendMessage(chat.id, { id: 'e-cut', role: 'assistant', content: 'Here is the script:\n```python\nprint(1)', reasoning: 'Thinking:\n```\nnotes', createdAt: now + 2 })
+  repo.appendMessage(chat.id, { id: 'e-after', role: 'user', content: 'and then?', createdAt: now + 3 })
+  const cutMd = exportChat(chat.id, 'md')
+  const section = cutMd.slice(cutMd.indexOf('### assistant'), cutMd.indexOf('### user', cutMd.indexOf('### assistant')))
+  const fenceCount = (t) => t.split('\n').filter((l) => /^```/.test(l)).length
+  check('a reply stopped inside a code block still exports balanced', fenceCount(section) % 2 === 0 && /print\(1\)\n```\n/.test(section), JSON.stringify(section))
+  check('and so does its reasoning', /notes\n```\n\n<\/details>/.test(section), JSON.stringify(section))
+  check('so the heading after it is outside any block', cutMd.includes('### user\n\nand then?'))
 
   const dir = path.join(work, 'exports')
   fs.mkdirSync(dir)
@@ -149,6 +167,33 @@ try {
   const past = recallRead(history, { id: 'r2', start_line: 50 }, {})
   check('a start past the end says so', typeof past === 'string' && /only 30 lines/.test(past))
   check('an unknown id is reported', /Nothing in this conversation has the id nope/.test(String(recallRead(history, { id: 'nope' }, {}))))
+
+  console.log('recall never cuts an emoji in two')
+  const emojiLine = `${'a'.repeat(479)}😀${'b'.repeat(100)}`
+  const longHistory = [
+    { id: 'w1', role: 'user', content: `${'a'.repeat(109)}😀${'c'.repeat(300)}`, createdAt: 1 },
+    { id: 'w2', role: 'assistant', content: emojiLine, createdAt: 2 },
+    { id: 'w3', role: 'user', content: 'later', createdAt: 3 }
+  ]
+  const readCut = recallRead(longHistory, { id: 'w2' }, {})
+  check('a long line is cut on a whole character in recall_read', typeof readCut === 'string' && readCut.isWellFormed() && readCut.includes('…'), String(readCut).slice(0, 60))
+  const turns = await recallSearch(longHistory, {}, { visibleFrom: 3 })
+  check('the turn list is well formed', turns.isWellFormed() && turns.includes('turn 1:'), turns.slice(0, 80))
+  for (const lead of ['', 'a']) {
+    const text = `${lead}${'😀'.repeat(200)} needle ${'😀'.repeat(200)}`
+    const found = await recallSearch([{ id: 's1', role: 'assistant', content: text, createdAt: 1 }, { id: 's2', role: 'user', content: 'now', createdAt: 2 }], { query: 'needle' }, { visibleFrom: 2 })
+    check(`a search snippet is well formed${lead ? ' at the other alignment' : ''}`, found.isWellFormed() && found.includes('needle'), found.slice(0, 80))
+  }
+
+  console.log('the list of conversations')
+  const heavy = repo.createChat({ title: 'Heavy agent', kind: 'agent', cwd: 'C:/work' })
+  repo.setPromptState(heavy.id, JSON.stringify({ system: 'x'.repeat(300_000) }))
+  const listed = repo.listChats('agent').find((c) => c.id === heavy.id)
+  check('a conversation with a large stored prompt still lists with its own fields', !!listed && listed.title === 'Heavy agent' && listed.kind === 'agent' && listed.cwd === 'C:/work' && listed.messageCount === 0, JSON.stringify(listed))
+  check('and carries none of it', JSON.stringify(repo.listChats()).length < 5000)
+  const repoSrc = fs.readFileSync(path.join(ROOT, 'src/main/chat/repo.ts'), 'utf8')
+  const listFn = repoSrc.slice(repoSrc.indexOf('export function listChats'), repoSrc.indexOf('return rows.map', repoSrc.indexOf('export function listChats')))
+  check('the query names its columns instead of taking them all', listFn.includes('SELECT ${LIST_COLUMNS}') && !/SELECT c\.\*/.test(listFn))
 
   // ------------------------------------------------------------------ what messages sent
   console.log('the record of what each message sent')

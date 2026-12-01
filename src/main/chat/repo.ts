@@ -96,7 +96,7 @@ export function setQuick(chatId: string, spec: QuickSpec | null): void {
 const lockedTitle = (kind: string): string => (kind === 'agent' ? 'Locked session' : 'Locked chat')
 
 /** The chat's box, from a row that already says whether it is protected. */
-function boxOfRow(r: ChatRow): Box {
+function boxOfRow(r: Pick<ChatRow, 'id' | 'protection'>): Box {
   primeRecord({ kind: 'chat', id: r.id }, r.protection)
   return chatBox(r.id)
 }
@@ -169,15 +169,19 @@ export function createChat(opts: {
   }
 }
 
+/**
+ * Only the columns the list shows. `SELECT c.*` also carried the stored system prompt and the
+ * prompt state (the whole prompt and tool list of an agent session, tens of kilobytes each) for
+ * every conversation on every refresh of the list, to be dropped unread.
+ */
+const LIST_COLUMNS = 'c.id, c.title, c.model_id, c.kind, c.cwd, c.created_at, c.updated_at, c.protection'
+type ListRow = Pick<ChatRow, 'id' | 'title' | 'model_id' | 'kind' | 'cwd' | 'created_at' | 'updated_at' | 'protection'> & { n: number }
+
 export function listChats(kind?: 'chat' | 'agent'): ChatSummary[] {
+  const count = '(SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS n'
   const rows = kind
-    ? all<ChatRow & { n: number }>(
-        'SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS n FROM chats c WHERE kind = ? ORDER BY updated_at DESC',
-        kind
-      )
-    : all<ChatRow & { n: number }>(
-        'SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS n FROM chats c ORDER BY updated_at DESC'
-      )
+    ? all<ListRow>(`SELECT ${LIST_COLUMNS}, ${count} FROM chats c WHERE kind = ? ORDER BY updated_at DESC`, kind)
+    : all<ListRow>(`SELECT ${LIST_COLUMNS}, ${count} FROM chats c ORDER BY updated_at DESC`)
 
   return rows.map((r) => {
     const box = boxOfRow(r)

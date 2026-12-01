@@ -24,7 +24,7 @@
 import vm from 'node:vm'
 import type { AgentMessage, ToolDefinition } from '@shared/types'
 import type { ContentPart } from '../runtime/llama'
-import { callDetail } from './quick-compact'
+import { callDetail, safeSlice } from './quick-compact'
 
 // The same shapes agent/tools/base builds; written out here so this file imports nothing of the app.
 const schema = (properties: Record<string, unknown>, required: string[] = []): Record<string, unknown> => ({ type: 'object', properties, required })
@@ -139,7 +139,7 @@ function clip(line: string, at = 0): string {
   const t = line.trim()
   if (t.length <= SNIPPET_CHARS) return t
   const start = Math.max(0, Math.min(at - 60, t.length - SNIPPET_CHARS))
-  return `${start > 0 ? '…' : ''}${t.slice(start, start + SNIPPET_CHARS)}${start + SNIPPET_CHARS < t.length ? '…' : ''}`
+  return `${start > 0 ? '…' : ''}${safeSlice(t, start, start + SNIPPET_CHARS)}${start + SNIPPET_CHARS < t.length ? '…' : ''}`
 }
 
 export interface RecallOptions {
@@ -301,7 +301,7 @@ function chunksOf(text: string): { text: string; line: number }[] {
       size = 0
       start = i + 1
     }
-    buf.push(l.length > 1200 ? l.slice(0, 1200) : l)
+    buf.push(l.length > 1200 ? safeSlice(l, 0, 1200) : l)
     size += l.length + 1
   })
   if (buf.join('').trim()) out.push({ text: buf.join('\n'), line: start })
@@ -405,7 +405,7 @@ export async function recallSearch(messages: AgentMessage[], args: Record<string
       const lines = rows.map(([n, us]) => {
         const ask = us.find((u) => u.message.role === 'user')
         const calls = us.filter((u) => u.message.role === 'tool').length
-        return `turn ${n}: ${ask ? `"${clip(ask.message.content.replace(/\s+/g, ' ')).slice(0, 110)}"` : '(continues an earlier request)'} · ${calls} tool call${calls === 1 ? '' : 's'}`
+        return `turn ${n}: ${ask ? `"${safeSlice(clip(ask.message.content.replace(/\s+/g, ' ')), 0, 110)}"` : '(continues an earlier request)'} · ${calls} tool call${calls === 1 ? '' : 's'}`
       })
       return `${turns.size} earlier turn${turns.size === 1 ? '' : 's'}:\n${lines.join('\n')}${tail}\nList one with from_turn and to_turn, or search with a query.`
     }
@@ -490,7 +490,7 @@ export function recallRead(
   let used = 0
   let last = start - 1
   for (let i = start; i <= end; i++) {
-    const line = lines[i - 1].length > 500 ? `${lines[i - 1].slice(0, 480)}… (${lines[i - 1].length} characters)` : lines[i - 1]
+    const line = lines[i - 1].length > 500 ? `${safeSlice(lines[i - 1], 0, 480)}… (${lines[i - 1].length} characters)` : lines[i - 1]
     const row = `${i}: ${line}`
     if (used + row.length > READ_MAX_CHARS && out.length) break
     out.push(row)
