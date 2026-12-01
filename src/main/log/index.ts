@@ -82,6 +82,12 @@ function ensureStream(): fs.WriteStream | null {
   }
 
   if (!stream || currentFile !== target) {
+    // The date rolled over: the previous day's handle is finished, not left open for the session.
+    if (stream) {
+      const previous = stream
+      stream = null
+      previous.end()
+    }
     fs.mkdirSync(LOGS_DIR, { recursive: true })
     try {
       bytesInFile = fs.statSync(target).size
@@ -139,9 +145,26 @@ export function log(level: LogLevel, scope: string, message: string, extra?: unk
   if (level === 'error' || level === 'warn') process.stderr.write(line)
 }
 
+/**
+ * An Error has no enumerable fields, so plain JSON.stringify writes it as `{}` — and the callers
+ * that pass a caught error as the extra argument would log nothing about why it failed. Turned
+ * into its name, message, code and the top of its stack instead, wherever it sits in the value.
+ */
+function errorReplacer(_key: string, value: unknown): unknown {
+  if (!(value instanceof Error)) return value
+  const code = (value as NodeJS.ErrnoException).code
+  return {
+    name: value.name,
+    message: value.message,
+    ...(code !== undefined ? { code } : {}),
+    ...(value.stack ? { stack: value.stack.split('\n').slice(0, 5).join('\n') } : {}),
+    ...(value.cause !== undefined ? { cause: value.cause } : {})
+  }
+}
+
 function safeJson(v: unknown): string {
   try {
-    return JSON.stringify(v)
+    return JSON.stringify(v, errorReplacer)
   } catch {
     return String(v)
   }
