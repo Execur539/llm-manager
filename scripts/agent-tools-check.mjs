@@ -82,7 +82,9 @@ fs.writeFileSync(
     `export { run, get, all, closeDb } from ${JSON.stringify(path.join(ROOT, 'src/main/storage/db.ts').replace(/\\/g, '/'))}\n` +
     `export { allMemory, addMemory } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/memory.ts').replace(/\\/g, '/'))}\n` +
     `export { summariseTranscript, COMPACTION_FAILED } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/summarise.ts').replace(/\\/g, '/'))}\n` +
-    `export { llama } from ${JSON.stringify(path.join(ROOT, 'src/main/runtime/llama.ts').replace(/\\/g, '/'))}\n`
+    `export { llama } from ${JSON.stringify(path.join(ROOT, 'src/main/runtime/llama.ts').replace(/\\/g, '/'))}\n` +
+    `export { Agent } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/loop.ts').replace(/\\/g, '/'))}\n` +
+    `export { listCheckpoints, rewindTo } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/checkpoints.ts').replace(/\\/g, '/'))}\n`
 )
 
 await build({
@@ -660,6 +662,39 @@ process.stdin.on('data', (d) => {
     } finally {
       llama.complete = realComplete
     }
+  }
+
+  // ------------------------------------------------------------ sub-agent checkpoints
+  section('A sub-agent\'s edits are checkpointed under the conversation it works for')
+  {
+    const agent = new data.Agent({
+      cwd: WORK,
+      planMode: false,
+      maxToolCallsPerTurn: 10,
+      commandTimeoutMs: 5000,
+      hardBlocksDisabled: false,
+      compaction: 'auto-compact',
+      hfToken: null,
+      requestPermission: async () => 'allow-once'
+    })
+    const file = path.join(WORK, 'delegated.txt')
+    fs.writeFileSync(file, 'before')
+    // What runSubAgent does for its child before running it.
+    agent.checkpointSessionId = 'parent-chat'
+    const r = await agent.executeCall({ id: 'c1', name: 'write_file', args: { path: file, content: 'after' } }, 'sub-1a2b3c4d')
+    check('the delegated write ran', r.result.ok && fs.readFileSync(file, 'utf8') === 'after', JSON.stringify(r.result))
+    const list = await data.listCheckpoints('parent-chat')
+    check('and is in the parent conversation\'s checkpoints', list.length === 1, JSON.stringify(list))
+    check('none is filed under the throwaway id', (await data.listCheckpoints('sub-1a2b3c4d')).length === 0 && !fs.existsSync(path.join(APPDATA, 'checkpoints', 'sub-1a2b3c4d')))
+    await data.rewindTo('parent-chat', list[0].id)
+    check('rewinding the conversation undoes it', fs.readFileSync(file, 'utf8') === 'before')
+
+    // A main-conversation write still uses its own id.
+    const plain = new data.Agent({ ...agent.opts })
+    const file2 = path.join(WORK, 'direct.txt')
+    fs.writeFileSync(file2, 'one')
+    await plain.executeCall({ id: 'c2', name: 'write_file', args: { path: file2, content: 'two' } }, 'chat-direct')
+    check('an ordinary turn is checkpointed under its own conversation', (await data.listCheckpoints('chat-direct')).length === 1)
   }
 } catch (err) {
   fail++
