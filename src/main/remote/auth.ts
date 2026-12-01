@@ -265,6 +265,28 @@ export function trackedAttempts(): number {
   return attempts.size
 }
 
+/**
+ * The key a client is locked out under.
+ *
+ * An IPv6 client is given a whole /64 and can use any address in it, so counting full addresses
+ * would let it rotate to a fresh one on every guess and never lock out. IPv4-mapped IPv6
+ * (`::ffff:1.2.3.4`) is the same client as its plain IPv4 form.
+ */
+export function normaliseClientKey(ip: string): string {
+  const addr = ip.trim().toLowerCase().replace(/%.*$/, '')
+  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(addr)
+  if (mapped) return mapped[1]
+  if (!addr.includes(':')) return addr
+  // Expand "::" so the first four groups are the network part, whatever the notation.
+  const [head, tail] = addr.split('::')
+  const headGroups = head ? head.split(':') : []
+  const tailGroups = tail !== undefined && tail ? tail.split(':') : []
+  const missing = Math.max(0, 8 - headGroups.length - tailGroups.length)
+  const groups = addr.includes('::') ? [...headGroups, ...Array(missing).fill('0'), ...tailGroups] : headGroups
+  if (groups.length !== 8) return addr
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':') + '::/64'
+}
+
 export function isLockedOut(ip: string): number {
   pruneAttempts(Date.now())
   const a = attempts.get(ip)

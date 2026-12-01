@@ -153,6 +153,12 @@ const { setPassword } = auth
     t += 5 * 60 * 1000
     auth.isLockedOut('10.0.0.4')
     check('and is kept while the lockout lasts', auth.trackedAttempts() === 1 && auth.isLockedOut('10.0.0.9') > 0)
+    const nk = auth.normaliseClientKey
+    check('addresses in one IPv6 /64 share a lockout key',
+      nk('2001:db8:1:2:aaaa:bbbb:cccc:dddd') === nk('2001:0db8:0001:0002::1') && nk('2001:db8:1:2::1') !== nk('2001:db8:1:3::1'))
+    check('and IPv4, plain or mapped into IPv6, is one key', nk('::ffff:10.1.2.3') === '10.1.2.3' && nk('10.1.2.3') === '10.1.2.3')
+    for (let i = 0; i < 6; i++) auth.recordFailure(nk(`2001:db8:5:6:${i}:${i}:${i}:${i}`))
+    check('rotating addresses inside a /64 still locks the client out', auth.isLockedOut(nk('2001:db8:5:6::abcd')) > 0)
     t += 20 * 60 * 1000
     check('then dropped once it is over', auth.isLockedOut('10.0.0.9') === 0 && auth.trackedAttempts() === 0)
   } finally {
@@ -375,6 +381,12 @@ try {
     check('the page\'s own request goes through', same.status === 200)
     check('bridge replies are not cacheable', same.headers['cache-control'] === 'no-store')
     const hf = await call('settings:set-hf-token', ['hf_x'])
+    const reach = await call('settings:patch', [{ remote: { enabled: true, mode: 'own-domain', domain: null } }])
+    check('a remote session cannot change how the app is reached', reach.status === 403 && /remote\.(enabled|mode)/.test(reach.body), reach.body)
+    const key = await call('settings:patch', [{ server: { enabled: true } }])
+    check('nor turn the API server on through settings', key.status === 403)
+    const unchanged = await call('settings:patch', [{ remote: { enabled: false, mode: 'tunnel', domain: null } }])
+    check('a patch that carries the section unchanged still goes through', unchanged.status === 200, unchanged.body)
     check('saved tokens cannot be replaced from a remote session', hf.status === 403)
   }
 
