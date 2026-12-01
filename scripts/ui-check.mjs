@@ -30,7 +30,8 @@ const check = (name, cond, extra = '') => {
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-ui-'))
 const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.ts'),
-  optimistic: path.join(R, 'lib/optimistic.ts')
+  optimistic: path.join(R, 'lib/optimistic.ts'),
+  downloads: path.join(R, 'lib/downloads.ts')
 }
 await build({
   entryPoints: entries,
@@ -44,6 +45,7 @@ const load = (name) => import(pathToFileURL(path.join(work, `${name}.js`)).href)
 const keys = await load('keys')
 const api = await load('api')
 const opt = await load('optimistic')
+const dl = await load('downloads')
 
 try {
   // ---- keys: Enter-to-send and Enter/Space activation
@@ -140,6 +142,23 @@ try {
     check('an older request is no longer current', !guard.isCurrent(first) && guard.isCurrent(second))
     guard.cancel()
     check('cancel invalidates the one in flight', !guard.isCurrent(second))
+  }
+
+  // ---- downloads: a failed row can be dismissed
+  console.log('downloads')
+  {
+    const item = (over) => ({ id: 'a', repo: 'o/r', filename: 'm.gguf', bytesTotal: 100, bytesDone: 10, status: 'failed', error: 'boom', speed: 0, ...over })
+    const groups = dl.groupDownloads([item({})])
+    check('a failed download keeps its row', groups.length === 1 && groups[0].status === 'failed')
+    check('Cancel acts on a failed entry', groups[0].items.every((d) => dl.DOWNLOAD_ACTIONS.cancel.includes(d.status)))
+    check('Resume still acts on a failed entry', dl.DOWNLOAD_ACTIONS.resume.includes('failed'))
+    check('Cancel does not touch finished entries', !dl.DOWNLOAD_ACTIONS.cancel.includes('done'))
+    const split = dl.groupDownloads([
+      item({ id: 'p1', filename: 'm-00001-of-00002.gguf', status: 'done' }),
+      item({ id: 'p2', filename: 'm-00002-of-00002.gguf', status: 'failed' })
+    ])
+    check('split model is one row with its parts counted', split.length === 1 && split[0].parts === 2 && split[0].partsDone === 1)
+    check('a finished model has no row', dl.groupDownloads([item({ status: 'done' })]).length === 0)
   }
 } finally {
   fs.rmSync(work, { recursive: true, force: true })
