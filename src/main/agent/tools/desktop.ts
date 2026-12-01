@@ -38,6 +38,11 @@ function resolve(cwd: string, p: string): string {
 
 // ---------------------------------------------------------------- archives
 
+/** Where extract_archive puts an archive's contents when no destination is given: beside it, named for it. */
+export function defaultExtractDir(file: string): string {
+  return path.join(path.dirname(file), path.basename(file).replace(/\.(zip|tar|tar\.gz|tgz|gz)$/i, ''))
+}
+
 const extractArchive: Tool = {
   name: 'extract_archive',
   description:
@@ -53,9 +58,7 @@ const extractArchive: Tool = {
     if (!fs.existsSync(file)) throw new Error(`${file} does not exist.`)
 
     const lower = file.toLowerCase()
-    const dest = args.dest
-      ? resolve(ctx.cwd, String(args.dest))
-      : path.join(path.dirname(file), path.basename(file).replace(/\.(zip|tar|tar\.gz|tgz|gz)$/i, ''))
+    const dest = args.dest ? resolve(ctx.cwd, String(args.dest)) : defaultExtractDir(file)
     await fsp.mkdir(dest, { recursive: true })
 
     if (lower.endsWith('.zip')) {

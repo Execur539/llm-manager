@@ -16,6 +16,7 @@
  */
 
 import crypto from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import type {
@@ -64,9 +65,9 @@ import { costOf, quickView, standing, withPreface } from '../chat/quick-compact'
 import { RECALL_TOOLS } from '../chat/recall'
 import { gitTools } from './tools/git'
 import { workflowTools, resetWaitEscalation } from './tools/workflow'
-import { desktopTools } from './tools/desktop'
+import { desktopTools, defaultExtractDir } from './tools/desktop'
 import { makeAgentTools } from './tools/agentic'
-import { checkpointFiles } from './checkpoints'
+import { checkpointFiles, discardCheckpointIfUnchanged } from './checkpoints'
 import { mcpManager } from './mcp'
 import { readMemory } from './memory'
 import * as chats from '../chat/repo'
@@ -219,6 +220,8 @@ export class Agent extends EventEmitter {
   private sampling: PlanHooks | null = null
   /** Per-sample temperature; null uses the loop's own. */
   private samplingTemperature: number | null = null
+  /** A plan-mode change made while a sample ran, applied when it ends. */
+  private planModeAfterSample: boolean | undefined
 
   /**
    * Events go to the caller's hooks while a planning sample runs, and nowhere else.
@@ -294,6 +297,14 @@ export class Agent extends EventEmitter {
   }
 
   updateOptions(patch: Partial<AgentOptions>): void {
+    // A planning sample is read-only because planMode is forced on for it. A settings change that
+    // arrives meanwhile would have switched it off under the sample (and planOnce then put back the
+    // stale value it saved), so the new value waits for the sample to end and is applied then.
+    if (this.sampling && patch.planMode !== undefined) {
+      this.planModeAfterSample = patch.planMode
+      patch = { ...patch }
+      delete patch.planMode
+    }
     this.opts = { ...this.opts, ...patch }
   }
 
@@ -581,9 +592,10 @@ export class Agent extends EventEmitter {
     const runArgs = filled?.args ?? call.args
     const secrets = filled?.secrets ?? []
 
+    let checkpointId: string | null = null
     if (tool.tier === 'write') {
       try {
-        await checkpointFiles(this.checkpointSessionId ?? sessionId, collectPaths(call.args, this.opts.cwd))
+        checkpointId = await checkpointFiles(this.checkpointSessionId ?? sessionId, collectPaths(call.args, this.opts.cwd, call.name))
       } catch (err) {
         // A change that cannot be undone is not made: the snapshot is the only way back.
         const why = err instanceof Error ? err.message : String(err)
@@ -627,6 +639,9 @@ export class Agent extends EventEmitter {
       const { text, media } = splitOutput(await tool.run(runArgs, ctx))
       return { result: makeResult(call.id, redactSecrets(text, secrets), call.name, started), media }
     } catch (err) {
+      // A call that failed before changing anything leaves nothing to rewind; without this every
+      // failed edit kept a snapshot for as long as the conversation lived.
+      if (checkpointId) await discardCheckpointIfUnchanged(this.checkpointSessionId ?? sessionId, checkpointId).catch(() => undefined)
       const message = redactSecrets(err instanceof Error ? err.message : String(err), secrets)
       // Errors go back into the conversation so the model can react — the deliberate
       // substitute for a dedicated repair loop.
@@ -855,6 +870,7 @@ export class Agent extends EventEmitter {
     const savedHistory = this.history
 
     this.opts = { ...this.opts, planMode: true }
+    this.planModeAfterSample = undefined
     this.sampling = hooks
     this.samplingTemperature = temperature
     // Force a rebuild: this sample starts from the session as it stands, not from whatever the
@@ -870,7 +886,8 @@ export class Agent extends EventEmitter {
         .find((m) => m.role === 'assistant' && m.content.trim())
       return answered?.content.trim() ?? ''
     } finally {
-      this.opts = { ...this.opts, planMode: wasPlanMode }
+      this.opts = { ...this.opts, planMode: this.planModeAfterSample ?? wasPlanMode }
+      this.planModeAfterSample = undefined
       this.sampling = null
       this.samplingTemperature = null
       this.history = savedHistory
@@ -1545,6 +1562,11 @@ export class Agent extends EventEmitter {
      * stepped around by delegating the work instead of doing it, and a planning sample that was
      * documented as safe to run three times could write files three times.
      */
+    // Stop was pressed before the child began: stop() on an agent that has not started does nothing, so
+    // it would have run to the end with nobody watching.
+    const parentSignal = this.abort?.signal
+    if (parentSignal?.aborted) return '(the sub-agent was not started: the user pressed Stop)'
+
     const child = new Agent(
       { ...this.opts, cwd: cwd ?? this.opts.cwd, planMode: this.opts.planMode },
       this.depth + 1
@@ -1555,10 +1577,8 @@ export class Agent extends EventEmitter {
     // Stop stops the whole tree. The child builds its own controller, so aborting the parent
     // ended the call this loop was awaiting and left the sub-agent running its remaining
     // iterations unattended.
-    const parentSignal = this.abort?.signal
     const stopChild = (): void => child.stop()
-    if (parentSignal?.aborted) stopChild()
-    else parentSignal?.addEventListener('abort', stopChild, { once: true })
+    parentSignal?.addEventListener('abort', stopChild, { once: true })
 
     const session: AgentSessionState = {
       id: `sub-${crypto.randomBytes(4).toString('hex')}`,
@@ -1572,26 +1592,50 @@ export class Agent extends EventEmitter {
     }
 
     child.on('toolCall', (c) => this.emit('subToolCall', c))
+    // An agent that emits 'error' with nobody listening throws, so a child whose model server failed
+    // (a full context window, a lost connection) made delegate itself fail with a message that said
+    // nothing and threw away what the child had already found. The reason goes back with its work.
+    let childError: string | null = null
+    child.on('error', (message) => {
+      childError = String(message)
+    })
     try {
       await child.run(session, prompt)
     } finally {
       parentSignal?.removeEventListener('abort', stopChild)
+      // What the user chose to remember while the child was running (Always allow) belongs to the
+      // conversation, not to a throwaway engine that is gone once the child is.
+      this.permissions.merge(child.exportPermissionRules())
     }
 
-    const last = [...session.messages].reverse().find((m) => m.role === 'assistant')
+    const last = [...session.messages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
+    if (childError !== null) {
+      const note = `(sub-agent stopped: ${childError})`
+      return last ? `${last.content}\n\n${note}` : note
+    }
     return last?.content ?? '(sub-agent produced no answer)'
   }
 }
 
 /** Every filesystem path a call will touch, resolved against the working directory. */
-function collectPaths(args: Record<string, unknown>, cwd: string): string[] {
-  const keys = ['path', 'to', 'from', 'file', 'dest']
+export function collectPaths(args: Record<string, unknown>, cwd: string, tool?: string): string[] {
+  const keys = ['path', 'to', 'from', 'file', 'dest', 'database']
   const out: string[] = []
   for (const k of keys) {
     const v = args[k]
     if (typeof v === 'string' && v.trim()) {
       out.push(path.isAbsolute(v) ? path.normalize(v) : path.resolve(cwd, v))
     }
+  }
+  // A database is changed with its journal files beside it; put back alone, the file would disagree with them.
+  const database = args.database
+  if (typeof database === 'string' && database.trim()) {
+    const db = path.isAbsolute(database) ? path.normalize(database) : path.resolve(cwd, database)
+    for (const suffix of ['-wal', '-shm', '-journal']) if (fs.existsSync(db + suffix)) out.push(db + suffix)
+  }
+  // With no destination, the archive is extracted into a folder named for it.
+  if (tool === 'extract_archive' && !(typeof args.dest === 'string' && args.dest.trim()) && typeof args.path === 'string' && args.path.trim()) {
+    out.push(defaultExtractDir(path.isAbsolute(args.path) ? path.normalize(args.path) : path.resolve(cwd, args.path)))
   }
   return out
 }
