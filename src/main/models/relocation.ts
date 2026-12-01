@@ -188,10 +188,50 @@ export async function performMove(
     }
   }
 
+  /*
+   * Everything that could make the move unsafe is looked for before the first byte is copied,
+   * not found 90 GB in: a file already at the destination (the copy would have overwritten it, and
+   * a cancel afterwards would have deleted it), and anything that is neither a file nor a folder
+   * (a link: it is not copied, and removing the source afterwards would destroy it).
+   */
+  async function preflight(srcDir: string, dstDir: string): Promise<void> {
+    for (const e of await fsp.readdir(srcDir, { withFileTypes: true })) {
+      const src = path.join(srcDir, e.name)
+      const dst = path.join(dstDir, e.name)
+      if (e.isDirectory()) {
+        await preflight(src, dst)
+      } else if (e.isFile()) {
+        if (fs.existsSync(dst)) throw new Error(`${dst} already exists; the move will not overwrite it.`)
+      } else {
+        throw new Error(`${src} is not a plain file or folder (a link, for one); the move would lose it, so nothing was moved.`)
+      }
+    }
+  }
+
   let copied = 0
+  // Only what this run created, so cleaning up after a cancel or a failure never touches anything else.
   const copiedFiles: string[] = []
+  const createdDirs: string[] = []
+
+  async function cleanUp(): Promise<void> {
+    for (const f of copiedFiles.reverse()) {
+      try {
+        await fsp.rm(f, { force: true })
+      } catch {
+        /* best effort */
+      }
+    }
+    for (const d of createdDirs.reverse()) {
+      try {
+        await fsp.rmdir(d) // only if it is empty by now
+      } catch {
+        /* not empty, or already gone */
+      }
+    }
+  }
 
   async function copyDir(srcDir: string, dstDir: string): Promise<boolean> {
+    if (!fs.existsSync(dstDir)) createdDirs.push(dstDir)
     await fsp.mkdir(dstDir, { recursive: true })
     const entries = await fsp.readdir(srcDir, { withFileTypes: true })
     for (const e of entries) {
@@ -202,7 +242,9 @@ export async function performMove(
         if (!(await copyDir(src, dst))) return false
       } else if (e.isFile()) {
         onProgress({ copiedBytes: copied, totalBytes, currentFile: e.name, done: false, cancelled: false })
-        await fsp.copyFile(src, dst)
+        // COPYFILE_EXCL: a file that appeared since the preflight is refused, never overwritten.
+        await fsp.copyFile(src, dst, fs.constants.COPYFILE_EXCL)
+        copiedFiles.push(dst)
         const st = await fsp.stat(dst)
         const srcSt = await fsp.stat(src)
         // Verify before the source is ever considered removable.
@@ -210,23 +252,20 @@ export async function performMove(
           throw new Error(`Copy verification failed for ${e.name} (${st.size} != ${srcSt.size})`)
         }
         copied += st.size
-        copiedFiles.push(dst)
+      } else {
+        // Appeared after the preflight; refuse rather than let the source removal take it.
+        throw new Error(`${src} is not a plain file or folder; nothing was removed from the original folder.`)
       }
     }
     return true
   }
 
   try {
+    await preflight(from, to)
     const completed = await copyDir(from, to)
     if (!completed) {
       // Cancelled: remove what we copied so the destination isn't a partial library.
-      for (const f of copiedFiles.reverse()) {
-        try {
-          await fsp.rm(f, { force: true })
-        } catch {
-          /* best effort */
-        }
-      }
+      await cleanUp()
       const cancelled: MoveProgress = { copiedBytes: copied, totalBytes, currentFile: '', done: false, cancelled: true }
       onProgress(cancelled)
       return cancelled
@@ -239,6 +278,8 @@ export async function performMove(
     onProgress(done)
     return done
   } catch (err) {
+    // A half-written library at the destination would be refused by the next attempt's preflight.
+    await cleanUp()
     const failed: MoveProgress = {
       copiedBytes: copied,
       totalBytes,
