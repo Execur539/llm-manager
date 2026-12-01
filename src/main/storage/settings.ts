@@ -326,11 +326,23 @@ export function loadSettings(): AppSettings {
 }
 
 export function saveSettings(next: AppSettings): void {
-  cache = next
   fs.mkdirSync(APPDATA_DIR, { recursive: true })
   const tmp = path.join(APPDATA_DIR, `.settings.${process.pid}.tmp`)
-  fs.writeFileSync(tmp, JSON.stringify(next, null, 2))
-  fs.renameSync(tmp, SETTINGS_FILE) // atomic-ish; avoids a truncated file on crash
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2))
+    fs.renameSync(tmp, SETTINGS_FILE) // atomic-ish; avoids a truncated file on crash
+  } catch (err) {
+    // A failed save leaves no half-written temp file, and the live settings stay what is on disk:
+    // the caller sees the error and rolls its form back, so the main process must not keep
+    // running on a value the person was told did not save.
+    try {
+      fs.rmSync(tmp, { force: true, recursive: true })
+    } catch {
+      /* best effort */
+    }
+    throw err
+  }
+  cache = next
 }
 
 export function patchSettings(patch: Partial<AppSettings>): AppSettings {

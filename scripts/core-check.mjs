@@ -120,6 +120,36 @@ try {
   check('a missing source throws', threw)
   check('and leaves nothing in the folder', fs.readdirSync(dstDir).join() === 'm.gguf', fs.readdirSync(dstDir).join())
 
+  console.log('\nsettings: a save that fails')
+  const settingsMod = await bundle('src/main/storage/settings.ts', 'settings')
+  const before = settingsMod.loadSettings()
+  const beforeConns = before.downloads.connections
+  const tmpPath = path.join(process.env.LLMM_APPDATA_DIR, `.settings.${process.pid}.tmp`)
+  fs.mkdirSync(tmpPath, { recursive: true })
+  fs.writeFileSync(path.join(tmpPath, 'blocker'), 'x') // the temp path is a non-empty directory, so the write cannot succeed
+  let saveError = null
+  try {
+    settingsMod.patchSettings({ downloads: { ...before.downloads, connections: beforeConns === 4 ? 6 : 4 } })
+  } catch (err) {
+    saveError = err
+  }
+  check('a failed save throws to its caller', saveError !== null)
+  check('the live settings are unchanged after it', settingsMod.loadSettings().downloads.connections === beforeConns, String(settingsMod.loadSettings().downloads.connections))
+  check('no temp file is left behind', !fs.existsSync(tmpPath))
+  const ok = settingsMod.patchSettings({ downloads: { ...before.downloads, connections: beforeConns === 4 ? 6 : 4 } })
+  check('the next save works and is what is live', settingsMod.loadSettings().downloads.connections === ok.downloads.connections && ok.downloads.connections !== beforeConns)
+
+  console.log('\nexport filenames: device names')
+  const names = await bundle('src/main/storage/filenames.ts', 'filenames')
+  const DEVICE = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i
+  for (const title of ['con', 'CON', 'con.v2', 'NUL.txt', 'COM1.log', 'LPT¹', 'aux .x', 'Con.tar.gz']) {
+    const stem = names.exportFilename(title, 'fallback')
+    // What the file is called on disk is `${stem}.md`; Windows judges the part before the first dot.
+    const device = `${stem}.md`.split('.')[0].replace(/ +$/, '')
+    check(`"${title}" does not become a device name`, !DEVICE.test(device), `${stem}.md`)
+  }
+  check('an ordinary name is untouched', names.exportFilename('console.log notes', 'fallback') === 'console.log notes')
+
   console.log('\ndatabase')
   const db = await bundle('src/main/storage/db.ts', 'db')
   dbModule = db
