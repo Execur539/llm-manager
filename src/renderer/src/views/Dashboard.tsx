@@ -283,9 +283,10 @@ export default function Dashboard({
                 {history.totalTokensOut >= 1e6
                   ? `${(history.totalTokensOut / 1e6).toFixed(1)}M`
                   : history.totalTokensOut.toLocaleString()}
-                <span className="stat-unit">tokens</span>
+                <span className="stat-unit">chat tokens</span>
               </div>
               <div className="stat-sub">
+                {/* Tokens and active hours are counted from replies in the Chat view only; the request count is the API's. */}
                 {history.totalRequests.toLocaleString()} API requests · {history.activeHours.toFixed(1)} h active
               </div>
             </div>

@@ -90,6 +90,48 @@ try {
   check('the tail reaches into the rotated file', tail.includes('OLDER-ROTATED-LINE'))
   check('the older file comes first', tail.indexOf('OLDER-ROTATED-LINE') < tail.indexOf('after the failure'))
   check('the tail is bounded', (await readLogTail(30)).length <= 30)
+
+  // A caught error passed as the extra argument must say why, not write "{}".
+  const caught = Object.assign(new Error('boom: disk said no'), { code: 'ENOSPC' })
+  logger.warn('test', 'error as extra', caught)
+  logger.warn('test', 'error nested', { step: 'save', e: new Error('nested-reason') })
+  logger.warn('test', 'error with cause', new Error('outer-reason', { cause: new Error('inner-cause') }))
+  const circular = {}
+  circular.self = circular
+  logger.warn('test', 'circular extra', circular)
+  await until(() => readToday().includes('circular extra'))
+  const logged = readToday()
+  const lineOf = (needle) => logged.split('\n').find((l) => l.includes(needle)) ?? ''
+  check('an Error passed as the extra argument logs its message', lineOf('error as extra').includes('boom: disk said no'), lineOf('error as extra'))
+  check('and its name and code', lineOf('error as extra').includes('"name":"Error"') && lineOf('error as extra').includes('ENOSPC'))
+  check('and the top of its stack', lineOf('error as extra').includes('"stack":"Error: boom'))
+  check('an Error inside an object is logged too', lineOf('error nested').includes('nested-reason'), lineOf('error nested'))
+  check('an Error cause is logged', lineOf('error with cause').includes('inner-cause'), lineOf('error with cause'))
+  check('a circular value still logs, as text', lineOf('circular extra').includes('[object Object]'), lineOf('circular extra'))
+
+  // The date rolling over opens a new file; the previous day's handle must be finished, not leaked.
+  const RealDate = Date
+  let shiftDays = 0
+  globalThis.Date = class extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) super(RealDate.now() + shiftDays * 86_400_000)
+      else super(...args)
+    }
+    static now() {
+      return RealDate.now() + shiftDays * 86_400_000
+    }
+  }
+  try {
+    const yesterdays = currentLogStreamForTests()
+    shiftDays = 2
+    logger.info('test', 'after midnight')
+    await until(() => todays().length === 2)
+    check('a line on the next day goes to a new file', todays().length === 2, todays().join(','))
+    check('the previous stream was ended', yesterdays.writableEnded === true)
+    check('and the new one is a different stream', currentLogStreamForTests() !== yesterdays && !currentLogStreamForTests().writableEnded)
+  } finally {
+    globalThis.Date = RealDate
+  }
 } finally {
   process.stderr.write = realStderr
   currentLogStreamForTests()?.destroy()

@@ -2087,10 +2087,15 @@ It could not be read as a video.`
   }
 }
 
-/** Rescan every library folder, then re-apply what the user set on each model and the DB keeps. */
-async function rescanLibrary(): Promise<ModelRecord[]> {
-  library = await scanLibrary(libraryFolders())
-  for (const m of library) {
+/**
+ * Re-apply what the user set on each model and the DB keeps (favourite, last used).
+ *
+ * A fresh scan knows only what is on disk, so every record it returns starts un-starred. Anything
+ * that puts scan output into the library goes through here, or the stars vanish until the next
+ * manual rescan.
+ */
+function applyModelMeta(models: ModelRecord[]): ModelRecord[] {
+  for (const m of models) {
     const meta = all<{ favourite: number; tags: string | null; last_used_at: number | null }>(
       'SELECT favourite, tags, last_used_at FROM model_meta WHERE model_id = ?',
       m.id
@@ -2100,6 +2105,12 @@ async function rescanLibrary(): Promise<ModelRecord[]> {
       m.lastUsedAt = meta.last_used_at
     }
   }
+  return models
+}
+
+/** Rescan every library folder, then re-apply what the user set on each model and the DB keeps. */
+async function rescanLibrary(): Promise<ModelRecord[]> {
+  library = applyModelMeta(await scanLibrary(libraryFolders()))
   return library
 }
 
@@ -2230,7 +2241,11 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     if (llama.loaded?.model.id === modelId) await llama.unload()
     // Every part of a split model, not only the one llama.cpp is pointed at.
     for (const part of m.parts ?? [m.path]) await fsp.rm(part, { force: true })
-    if (m.caps.mmprojPath) await fsp.rm(m.caps.mmprojPath, { force: true }).catch(() => undefined)
+    // Several quants of one repo share a projector; it goes only with the last model that uses it.
+    const projector = m.caps.mmprojPath
+    if (projector && !library.some((x) => x.id !== modelId && x.caps.mmprojPath === projector)) {
+      await fsp.rm(projector, { force: true }).catch(() => undefined)
+    }
     library = library.filter((x) => x.id !== modelId)
     return true
   },
@@ -2274,7 +2289,6 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
         }
 
         const target = uniquePath(dest, path.parse(name).name, 'gguf', (candidate: string) => fs.existsSync(candidate))
-        emit('library:import-progress', { file: name, phase: 'copying' })
 
         try {
           // Same volume: instantaneous, and the bytes are not duplicated.
@@ -2293,7 +2307,6 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     }
 
     await rescanLibrary()
-    emit('library:import-progress', { file: '', phase: 'done' })
     return { imported, skipped, failed, linked }
   },
   /**
@@ -2584,6 +2597,8 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     return true
   },
   'chat:delete': async (id: string) => {
+    // A turn still writing into this conversation would otherwise write into a deleted one.
+    refuseWhileBusy({ kind: 'chat', id })
     chats.deleteChat(id)
     // Its saved state is gigabytes nothing will ever load again.
     const stateDir = llama.stateStore?.dir ?? stateCacheFolder()
@@ -3894,6 +3909,13 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
   }),
 
   'agent:rewind': withAgentTurn(async (_turn, sessionId: string, checkpointId: string, messageId?: string) => {
+    /*
+     * Restoring or deleting files on this machine is a write, so a remote session needs the same
+     * grant as one that runs a write tool. Checked before anything is touched.
+     */
+    if (isRemoteCall() && !loadSettings().agent.remoteToolsEnabled) {
+      throw new Error('Rewinding files from a remote session is turned off. Do this on the desktop app.')
+    }
     await llama.preemptIdle()
     const result = await rewindTo(sessionId, checkpointId)
     if (messageId) chats.truncateFrom(sessionId, messageId)
@@ -4280,7 +4302,9 @@ export async function shutdown(): Promise<void> {
 }
 
 export function setLibrary(models: ModelRecord[]): void {
-  library = models
+  // The caller holds raw scan output (a finished download, the startup scan); it gets the same
+  // favourites and last-used times a manual rescan would give it.
+  library = applyModelMeta(models)
 }
 
 export function getLibrary(): ModelRecord[] {

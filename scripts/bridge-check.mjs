@@ -136,8 +136,47 @@ try {
   check('a remote approval is refused while remote tools are off', !!refused, 'accepted')
   check('the desktop can answer', (await rejects(invokeBridge('agent:permission-response', ['x', 'deny']))) === null)
   const settings = await invokeBridge('settings:get', [])
+
+  // ---- rewinding restores or deletes files on this machine, so it needs the same grant as a write tool
+  const remoteRewind = await rejects(invokeBridge('agent:rewind', [sessionId, 'no-such-checkpoint'], remote))
+  check('a remote rewind is refused while remote tools are off', /turned off/.test(remoteRewind ?? ''), String(remoteRewind))
+  const afterRefusal = await rejects(invokeBridge('agent:continue', [sessionId]))
+  check('the turn claim is released after that refusal', !/busy/i.test(afterRefusal ?? ''), String(afterRefusal))
+
   await invokeBridge('settings:patch', [{ agent: { ...settings.agent, remoteToolsEnabled: true } }])
+  const remoteRewindOn = await rejects(invokeBridge('agent:rewind', [sessionId, 'no-such-checkpoint'], remote))
+  check('a remote rewind passes the gate once remote tools are on', !/turned off/.test(remoteRewindOn ?? ''), String(remoteRewindOn))
   check('a remote approval is accepted once remote tools are on', (await rejects(invokeBridge('agent:permission-response', ['x', 'deny'], remote))) === null)
+
+  // ---- the library: the user's stars survive raw scan output, and a shared projector outlives one quant
+  const record = (id, file, projector) => ({
+    id, filename: path.basename(file), path: file, bytes: 1, favourite: false, lastUsedAt: null, tags: [], caps: projector ? { mmprojPath: projector } : {}
+  })
+  await invokeBridge('library:set-favourite', ['starred-model', true])
+  bridge.setLibrary([record('starred-model', path.join(work, 'x.gguf')), record('plain-model', path.join(work, 'y.gguf'))])
+  const lib = bridge.getLibrary()
+  check('a record handed to setLibrary carries its favourite', lib.find((m) => m.id === 'starred-model')?.favourite === true)
+  check('an unstarred one stays unstarred', lib.find((m) => m.id === 'plain-model')?.favourite === false)
+
+  const shared = path.join(work, 'mmproj-shared.gguf')
+  const quantA = path.join(work, 'repo-Q4.gguf')
+  const quantB = path.join(work, 'repo-Q8.gguf')
+  for (const f of [shared, quantA, quantB]) fs.writeFileSync(f, 'x')
+  bridge.setLibrary([record('qa', quantA, shared), record('qb', quantB, shared)])
+  await invokeBridge('library:delete-model', ['qa'])
+  check('deleting one quant removes its weights', !fs.existsSync(quantA))
+  check('and leaves the projector the other quant still uses', fs.existsSync(shared))
+  await invokeBridge('library:delete-model', ['qb'])
+  check('deleting the last user of a projector removes it too', !fs.existsSync(shared))
+
+  // ---- source-level: a reply cannot be deleted from under itself, and no emit goes to a channel nobody hears
+  // (a turn cannot be held mid-reply here without a model, so the guard's position is read from the source)
+  const bridgeSource = fs.readFileSync(path.join(ROOT, 'src/main/bridge.ts'), 'utf8')
+  const deleteAt = bridgeSource.indexOf("'chat:delete': async (id: string) => {")
+  const guardAt = bridgeSource.indexOf("refuseWhileBusy({ kind: 'chat', id })", deleteAt)
+  const deletesAt = bridgeSource.indexOf('chats.deleteChat(id)', deleteAt)
+  check('chat:delete refuses while a reply is running, before it deletes anything', deleteAt > 0 && guardAt > deleteAt && guardAt < deletesAt)
+  check('import progress is not emitted on a channel nothing listens to', !bridgeSource.includes('import-progress'))
 
   // ---- relocation moves only what its own check found
   const victim = path.join(work, 'victim')

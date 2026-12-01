@@ -12,7 +12,7 @@ import path from 'node:path'
  * Windows refuses these as filenames regardless of extension: "con.v2" and "NUL.txt" are as
  * unusable as "con", so the device name is matched up to the first dot, not against the whole stem.
  */
-const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(\..*)?$/i
+const RESERVED_NAMES = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *(\..*)?$/i
 
 /** Characters Windows forbids outright, plus the C0 control range. */
 // eslint-disable-next-line no-control-regex
@@ -37,7 +37,9 @@ export function exportFilename(title: string, fallback: string): string {
 
   // Nothing usable survived — a title of "???" or "..." leaves no stem behind.
   if (!safe || /^[-.]+$/.test(safe)) safe = fallback
-  if (RESERVED_NAMES.test(safe)) safe = `${safe}-file`
+  // A prefix, not a suffix: the device name is the part before the first dot, so "con.v2-file"
+  // is still the console, where "_con.v2" is an ordinary file.
+  if (RESERVED_NAMES.test(safe)) safe = `_${safe}`
   return safe
 }
 
