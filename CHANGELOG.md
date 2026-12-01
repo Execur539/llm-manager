@@ -3,6 +3,36 @@
 All notable changes to LLM Manager, condensed from the [GitHub release notes](https://github.com/Execur539/llm-manager/releases).
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+### Changed
+- Approvals you saved with "allow exactly this" in earlier versions are cleared once, and the agent asks again. They were matched on the description of a call rather than the whole call.
+- Agent turns started from the remote web UI can only use read-level tools unless "Allow remote sessions to use write and execute tools" is on. Before, that gate never applied. Turning that setting on now asks you to type a phrase.
+- Unlocking protected conversations, changing protection settings, generating or clearing the API key, and saving the Hugging Face or FreeDNS token can only be done in the desktop window, not from a remote browser.
+- Only one copy of the app runs at a time; opening a second one brings the first to the front. During an update the new version waits for the old one to close, ends it if it is stuck, and shows a message if it still cannot start.
+- The API server listens beyond this computer only while remote access over your own domain is actually running and an API key is set. A saved "remote access on" no longer counts after a restart. With no key, requests from other websites and from rebinding hostnames are refused.
+- The agent's `fetch_url` no longer opens this computer's own addresses, local-network addresses or `.local` names (`http_request` still can, and asks first). `git_commit` with "all" stages tracked files only, so untracked files such as `.env` are left out. `forget` asks first, and `remember` refuses in a read-only turn.
+- Remote web sessions: logout is POST-only and signs every browser out; the session cookie is Secure behind the tunnel; pages are sent with a content security policy and no-store.
+- The server port can be at most 65534, because the remote web UI uses the next port.
+- Hugging Face downloads of a repo that holds two files of the same name in different folders keep the chosen variant's folder instead of overwriting each other.
+- Protected conversations cover the conversation, not every file an agent tool writes: long command output, screenshots and scratch scripts are plain files, swept after a week. The Protect dialog and README now say so.
+
+### Fixed
+- Chats and agent sessions: a failed create, open, rename, delete or stop is reported instead of being silently dropped; a message you could not send keeps or gets back its draft; a message is never moved into another chat that happened to reuse its id.
+- Documents: compressed PDFs, UTF-16 text and PDF text order are read correctly; embedding shows progress and can be stopped, and survives a missing embedding server; deleting a chat deletes its documents.
+- Compaction and Quick compact no longer cut an emoji in half or leave a silent hole where a chunk could not be summarised; video sampling covers the whole clip and says when ffmpeg is missing or produced no frames.
+- Agent tools: a timeout or Stop ends the whole process tree; edit tools keep `$` in new text and refuse files that are not UTF-8; a grep pattern can no longer be read as an option; searching from your home folder works, and the secrets file stays out of the results; elevated scripts travel on the command line instead of through a file other programs could replace; background jobs hide saved passwords from later reads; sub-agent edits are checkpointed under the conversation they belong to; PowerShell quoting covers every quote character it recognises.
+- MCP: `npx` and other `.cmd` launchers start on Windows, a server that fails to start fails the connect at once with its reason, and a failed connect closes the process it started.
+- Browser and video tools: Stop ends `browser_wait` and a video decode; failed browser sessions close their socket and tab.
+- Remote access: a failed read of the secrets file no longer turns into an empty file (writes are atomic with a `.bak`); the password check no longer blocks the app; a burst of guesses cannot outrun the lockout; renewed certificates are served without a restart; the tunnel is not mistaken for working when only an error address was printed; failed enable steps are undone.
+- Updates: pre-release versions sort the way semver says, a malformed release feed gives a message instead of an error, download progress is throttled, and one install runs at a time.
+- Downloads: Pause and Cancel are honoured while waiting to retry, a Range-ignoring server no longer fills memory, a 401 on a listing is said plainly, and file names containing `#` or `?` download. Failed downloads can be dismissed.
+- Models: malformed GGUF headers are rejected; stray split shards and the wrong projector are no longer paired up; a failed save of the model index no longer stops the scan; moving the models folder refuses to overwrite files or move links, and cleans up its own partial copies; hybrid models count their attention layers the way the engine does.
+- Auto-fit: saved dry-run corrections apply only to the llama.cpp build and backend they were measured on, `--flash-attn off` is passed when the plan assumed it, an integrated GPU is recognised the same way everywhere, and one dry run is shared by simultaneous requests.
+- Runtime: unloading during a load cancels it, a replaced server cannot clear its successor, a stuck summariser or server that ignores a stop is ended, and requests to the model server no longer wait forever.
+- Settings and window: an unreadable `settings.json` is kept aside instead of being overwritten; settings that cannot be saved say so and roll back; the window cannot be navigated away by a dropped file or a link, and a crashed page reloads.
+- Interface: dialogs take focus, trap Tab and give it back; sidebar rows work from the keyboard; Enter does not send while an input method is composing; Settings controls have accessible names; link destinations show on hover; the API key can be copied and asks before it is replaced; Discover confirms an added download.
+- The app no longer waits forever on a locked database, and the log survives a failed write.
+
 ## [1.8.8] - 2026-11-14
 ### Fixed
 - Quick compact could not be clicked: the card slid back up as the pointer moved down to it.
