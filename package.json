@@ -18,7 +18,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
-    "test": "node scripts/smoke.mjs && node scripts/paths-check.mjs && node scripts/update-install-check.mjs && node scripts/scratchpad-check.mjs && node scripts/video-plan-check.mjs && node scripts/storage-check.mjs && node scripts/log-check.mjs && node scripts/remote-check.mjs && node scripts/bridge-check.mjs && node scripts/quick-compact-check.mjs && node scripts/media-check.mjs && node scripts/rag-check.mjs && node scripts/agent-safety-check.mjs && node scripts/net-check.mjs && node scripts/downloads-check.mjs && node scripts/update-apply-check.mjs && node scripts/runtime-check.mjs && node scripts/ui-check.mjs",
+    "test": "node scripts/smoke.mjs && node scripts/paths-check.mjs && node scripts/update-install-check.mjs && node scripts/scratchpad-check.mjs && node scripts/video-plan-check.mjs && node scripts/storage-check.mjs && node scripts/log-check.mjs && node scripts/remote-check.mjs && node scripts/bridge-check.mjs && node scripts/quick-compact-check.mjs && node scripts/media-check.mjs && node scripts/rag-check.mjs && node scripts/agent-safety-check.mjs && node scripts/net-check.mjs && node scripts/downloads-check.mjs && node scripts/update-apply-check.mjs && node scripts/runtime-check.mjs && node scripts/ui-check.mjs && node scripts/api-check.mjs",
     "start": "electron-vite preview",
     "fetch-vendor": "node scripts/fetch-vendor.mjs",
     "pack:dir": "electron-vite build && electron-builder --win --dir",

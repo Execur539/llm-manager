@@ -63,7 +63,7 @@ await build({
   logLevel: 'error',
   alias: { '@shared': path.join(ROOT, 'src/shared'), electron: path.join(ROOT, 'scripts/electron-stub.mjs') }
 })
-const { RemoteWebServer, DESKTOP_ONLY, auth, certificates, parseTunnelUrl, parseCookies, crossSiteRefusal, createLock, writeFileAtomic } =
+const { RemoteWebServer, remoteWeb, DESKTOP_ONLY, auth, certificates, parseTunnelUrl, parseCookies, crossSiteRefusal, createLock, writeFileAtomic } =
   await import(pathToFileURL(out).href)
 const { setPassword } = auth
 
@@ -286,7 +286,8 @@ setPassword('correct horse battery')
     })
   issue('before.example')
   const tlsPort = await freePort()
-  const tlsServer = new RemoteWebServer()
+  // The singleton: selfhost.ts reloads the one the app uses when a certificate is issued.
+  const tlsServer = remoteWeb
   await tlsServer.start({ port: tlsPort, mode: 'tunnel', invoke: async () => 'ok', tls: { certPath, keyPath } })
   try {
     check('the server starts presenting the certificate on disk', (await served(tlsPort)) === 'before.example')
@@ -300,7 +301,13 @@ setPassword('correct horse battery')
     await tlsServer.stop()
     issue('stopped.example')
     certificates.emit('issued', { certPath, keyPath })
-    check('a stopped server stops listening for renewals', certificates.listenerCount('issued') === 0)
+    let threw = false
+    try {
+      certificates.emit('issued', { certPath, keyPath, domain: 'x' })
+    } catch {
+      threw = true
+    }
+    check('an issued certificate with no server running is harmless', !threw)
   } finally {
     await tlsServer.stop()
   }

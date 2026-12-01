@@ -27,8 +27,6 @@ import {
   revokeSessions
 } from './auth'
 import { readBodyLimited, closeServer } from '../api/http-util'
-import { logger } from '../log'
-import { certificates } from './selfhost'
 
 /**
  * Where a bridge call came from.
@@ -360,25 +358,9 @@ export class RemoteWebServer {
     })
     this.server = server
 
-    // A renewed certificate is written over the files this server read at start. Swap it in as
-    // soon as it is issued, so the site does not keep presenting the one that is about to expire.
-    if (opts.tls) {
-      const tls = opts.tls
-      this.onIssued = (info: { certPath: string }): void => {
-        if (info.certPath !== tls.certPath) return
-        try {
-          this.reloadTls()
-          logger.info('remote', 'serving the renewed certificate')
-        } catch (err) {
-          logger.warn('remote', 'could not load the renewed certificate', { message: err instanceof Error ? err.message : String(err) })
-        }
-      }
-      certificates.on('issued', this.onIssued)
-    }
     return opts.port
   }
 
-  private onIssued: ((info: { certPath: string }) => void) | null = null
 
   /**
    * Make the running HTTPS server serve the certificate now on disk.
@@ -386,10 +368,14 @@ export class RemoteWebServer {
    * A renewed certificate is written over the old files, but createServer read them once, so the
    * server went on presenting the expiring one until the app was restarted. New connections get
    * the new context; ones already open keep what they negotiated.
+   *
+   * selfhost.ts calls this when a certificate is issued. `certPath`, when given, says which file
+   * was renewed, so a certificate for some other name does not replace the one being served.
    */
-  reloadTls(): void {
+  reloadTls(certPath?: string): void {
     const tls = this.opts?.tls
     if (!tls || !this.server || !('setSecureContext' in this.server)) return
+    if (certPath && path.resolve(certPath) !== path.resolve(tls.certPath)) return
     this.server.setSecureContext({ cert: fs.readFileSync(tls.certPath), key: fs.readFileSync(tls.keyPath) })
   }
 
@@ -401,8 +387,6 @@ export class RemoteWebServer {
    * stayed there. The streams are ended first, then closeServer drops idle sockets and cuts any still busy after a short grace.
    */
   async stop(): Promise<void> {
-    if (this.onIssued) certificates.off('issued', this.onIssued)
-    this.onIssued = null
     const server = this.server
     this.server = null
     for (const client of this.clients) {

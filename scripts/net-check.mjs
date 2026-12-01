@@ -63,7 +63,11 @@ const web = await bundle(
   `export { RemoteWebServer } from './src/main/remote/web'
    export { setPassword, issueSession } from './src/main/remote/auth'`
 )
-const api = await bundle('api', `export { ApiServer } from './src/main/api/server'`)
+const api = await bundle(
+  'api',
+  `export { ApiServer } from './src/main/api/server'
+   export { closeDb } from './src/main/storage/db'`
+)
 const util = await bundle('util', `export { readBodyLimited, closeServer } from './src/main/api/http-util'`)
 
 const freePort = () =>
@@ -214,7 +218,7 @@ try {
     const sock = net.connect(port, '127.0.0.1')
     await new Promise((r) => sock.once('connect', r))
     sock.on('error', () => undefined)
-    sock.write('POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"model":')
+    sock.write('POST /v1/chat/completions HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 1000\r\n\r\n{"model":')
     await new Promise((r) => setTimeout(r, 150))
 
     const ms = await timed(() => server.stop())
@@ -223,6 +227,8 @@ try {
     sock.destroy()
   }
 } finally {
+  // A request that failed is logged, which opens the database; it is closed before its folder goes.
+  api.closeDb()
   fs.rmSync(work, { recursive: true, force: true })
 }
 

@@ -12,16 +12,24 @@
  *
  * Anthropic support exists because llama.cpp now speaks that API too, which means a
  * Claude-compatible client can point at LLM Manager as its backend.
+ *
+ * What the Messages endpoint does NOT do, so a client is not left to find out: it carries text only.
+ * `tools` / `tool_use` / `tool_result` blocks and images in a request are not mapped to the model
+ * (a tool_result is flattened to its text, an image is dropped), there is no
+ * `/v1/messages/count_tokens`, and `input_tokens` is reported in the final `message_delta` and in
+ * a non-streaming reply, not in `message_start`, because the prompt has not been read by then.
+ * Errors on that endpoint use Anthropic's `{type:'error', error:{type, message}}` envelope.
  */
 
 import http from 'node:http'
 import crypto from 'node:crypto'
 import type { AddressInfo } from 'node:net'
-import { llama, type ChatMessage } from '../runtime/llama'
+import { llama, type ChatMessage, type StreamedToolCall } from '../runtime/llama'
 import { reasoningRequestFields } from '../models/reasoning'
 import { run } from '../storage/db'
 import { logger } from '../log'
 import { readBodyLimited, closeServer } from './http-util'
+import { PriorityQueue, corsVerdict, dialectOf, errorBody, mapFinish, streamErrorFrame, type Dialect } from './protocol'
 
 export interface ApiServerOptions {
   port: number
@@ -35,53 +43,6 @@ export interface ApiServerOptions {
 }
 
 export type ClientKind = 'local' | 'remote'
-
-interface QueuedRequest<T> {
-  priority: number
-  run: () => Promise<T>
-}
-
-/**
- * Priority queue: local (0) before remote (1). Within a priority, first come first served.
- * One in flight at a time, matching the one-model-at-a-time decision.
- */
-class PriorityQueue {
-  private items: (QueuedRequest<unknown> & { resolve: (v: unknown) => void; reject: (e: unknown) => void })[] = []
-  private running = false
-
-  enqueue<T>(priority: number, fn: () => Promise<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      this.items.push({
-        priority,
-        run: fn as () => Promise<unknown>,
-        resolve: resolve as (v: unknown) => void,
-        reject
-      })
-      // Stable insert by priority so local work overtakes queued remote work.
-      this.items.sort((a, b) => a.priority - b.priority)
-      void this.drain()
-    })
-  }
-
-  get depth(): number {
-    return this.items.length + (this.running ? 1 : 0)
-  }
-
-  private async drain(): Promise<void> {
-    if (this.running) return
-    const next = this.items.shift()
-    if (!next) return
-    this.running = true
-    try {
-      next.resolve(await next.run())
-    } catch (err) {
-      next.reject(err)
-    } finally {
-      this.running = false
-      void this.drain()
-    }
-  }
-}
 
 export const requestQueue = new PriorityQueue()
 
@@ -165,14 +126,35 @@ function anthropicUsage(t: { promptTokens?: number; completionTokens?: number } 
   return { input_tokens: u.prompt_tokens, output_tokens: u.completion_tokens }
 }
 
+/**
+ * The CORS headers for a request are put on the response by `handle` before anything is written
+ * (res.setHeader), and writeHead keeps them, so every reply below carries them without each one
+ * having to remember.
+ */
 function json(res: http.ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body)
   res.writeHead(status, {
     'Content-Type': 'application/json',
-    'Content-Length': Buffer.byteLength(text),
-    'Access-Control-Allow-Origin': '*'
+    'Content-Length': Buffer.byteLength(text)
   })
   res.end(text)
+}
+
+/** What a model run produced, with the reason it stopped. `completeFull` does not report the reason. */
+async function collectReply(
+  opts: Parameters<typeof llama.streamEvents>[0]
+): Promise<{ text: string; reasoning: string; toolCalls: StreamedToolCall[]; finishReason: string | null }> {
+  let text = ''
+  let reasoning = ''
+  let finishReason: string | null = null
+  const toolCalls: StreamedToolCall[] = []
+  for await (const ev of llama.streamEvents(opts)) {
+    if (ev.type === 'text') text += ev.text
+    else if (ev.type === 'reasoning') reasoning += ev.text
+    else if (ev.type === 'tool_call') toolCalls.push(ev.call)
+    else if (ev.type === 'finish') finishReason = ev.reason
+  }
+  return { text, reasoning, toolCalls, finishReason }
 }
 
 /** A request body, or a 413 when it is larger than 64 MB. See readBodyLimited. */
@@ -254,9 +236,9 @@ export class ApiServer {
         }
         const status = err instanceof BadRequest ? err.status : 500
         const type = err instanceof BadRequest ? err.type : 'api_error'
-        json(res, status, {
-          error: { message: err instanceof Error ? err.message : String(err), type }
-        })
+        // Failures that never reached the queue (a malformed body, an oversized one) are still requests somebody made.
+        logRequest(req.url?.split('?')[0] ?? '', null, 0, 0, 0, this.clientKind(req), req.socket.remoteAddress ?? 'unknown', status)
+        json(res, status, errorBody(dialectOf(req.url?.split('?')[0] ?? ''), err instanceof Error ? err.message : String(err), type))
       })
     })
 
@@ -321,12 +303,26 @@ export class ApiServer {
     const ip = req.socket.remoteAddress ?? 'unknown'
     const client = this.clientKind(req)
 
+    // Which browser pages may call this at all; see corsVerdict. A client that is not a browser sends none of these headers.
+    const verdict = corsVerdict(
+      {
+        host: req.headers.host,
+        origin: req.headers.origin,
+        'sec-fetch-site': req.headers['sec-fetch-site'] as string | undefined,
+        'access-control-request-headers': req.headers['access-control-request-headers'] as string | undefined,
+        'access-control-request-private-network': req.headers['access-control-request-private-network'] as string | undefined
+      },
+      !!this.opts?.apiKey
+    )
+    if (!verdict.ok) {
+      logRequest(url.pathname, null, 0, 0, 0, client, ip, 403)
+      json(res, 403, errorBody(dialectOf(url.pathname), verdict.message, 'permission_error'))
+      return
+    }
+    for (const [name, value] of Object.entries(verdict.headers)) res.setHeader(name, value)
+
     if (req.method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization, x-api-key, anthropic-version',
-        'Access-Control-Allow-Methods': 'GET, POST, OPTIONS'
-      })
+      res.writeHead(204)
       res.end()
       return
     }
@@ -338,7 +334,7 @@ export class ApiServer {
 
     if (!this.authorised(req)) {
       logRequest(url.pathname, null, 0, 0, 0, client, ip, 401)
-      json(res, 401, { error: { message: 'Invalid or missing API key', type: 'authentication_error' } })
+      json(res, 401, errorBody(dialectOf(url.pathname), 'Invalid or missing API key', 'authentication_error'))
       return
     }
 
@@ -384,7 +380,7 @@ export class ApiServer {
       return
     }
 
-    json(res, 404, { error: { message: `Unknown endpoint ${url.pathname}` } })
+    json(res, 404, errorBody(dialectOf(url.pathname), `Unknown endpoint ${url.pathname}`, 'not_found_error'))
   }
 
   /** Load the requested model if it is not the resident one. */
@@ -427,19 +423,7 @@ export class ApiServer {
     }
 
     const priority = client === 'local' ? 0 : 1
-
-    /*
-     * A JIT model swap takes the queue slot like any other work.
-     *
-     * Loading tears llama-server down and starts a new one, so running it outside the queue
-     * meant a second client naming a different model could kill a generation that was already
-     * streaming to somebody else. Queued at this request's own priority, the swap waits its turn.
-     */
-    await requestQueue.enqueue(priority, () => this.ensureModel(body.model))
-    if (!llama.loaded) {
-      json(res, 503, { error: { message: 'No model is loaded and JIT loading did not resolve one.' } })
-      return
-    }
+    const signal = abortOnDisconnect(res)
 
     const tools = body.tools?.map((t) => ({
       name: t.function.name,
@@ -457,7 +441,7 @@ export class ApiServer {
       tools,
       // A client that hangs up stops the generation. Without this the model kept writing into a
       // closed socket, holding the one inference slot against everything queued behind it.
-      signal: abortOnDisconnect(res),
+      signal,
       /*
        * Reasoning controls are forwarded rather than interpreted.
        *
@@ -473,15 +457,38 @@ export class ApiServer {
       reasoningBudget: body.reasoning_budget_tokens ?? body.thinking_budget_tokens ?? body.reasoning_budget ?? body.thinking_budget
     }
 
+    /*
+     * The model swap and the generation are ONE queue entry.
+     *
+     * Loading tears llama-server down and starts a new one, so it has to take its turn like any
+     * other work. As an entry of its own it did, but another client's swap could then be queued
+     * between this request's swap and its generation, and this request was answered (and labelled)
+     * by the wrong model. `waitForTurn` runs the swap and then hands control to `generate` with
+     * nothing able to run in between.
+     */
+    const waitForTurn = async (): Promise<string | null> => {
+      await this.ensureModel(body.model)
+      // A client that gave up while it waited should not cost anybody a model swap, nor a generation.
+      if (signal.aborted) return null
+      if (!llama.loaded) throw new BadRequest('No model is loaded and JIT loading did not resolve one.', 503, 'overloaded_error')
+      return llama.loaded.model.filename
+    }
+
     if (!body.stream) {
-      const result = await requestQueue.enqueue(priority, () => llama.completeFull(opts))
-      const t = llama.timings
-      logRequest('/v1/chat/completions', llama.loaded.model.filename, t?.promptTokens ?? 0, t?.completionTokens ?? 0, Date.now() - started, client, ip, 200)
+      const turn = await requestQueue.enqueue(priority, async () => {
+        const model = await waitForTurn()
+        if (model === null) return null
+        const reply = await collectReply(opts)
+        return { model, reply, timings: llama.timings }
+      })
+      if (!turn) return
+      const { model, reply: result, timings: t } = turn
+      logRequest('/v1/chat/completions', model, t?.promptTokens ?? 0, t?.completionTokens ?? 0, Date.now() - started, client, ip, 200)
       json(res, 200, {
         id: `chatcmpl-${crypto.randomBytes(8).toString('hex')}`,
         object: 'chat.completion',
         created: Math.floor(Date.now() / 1000),
-        model: llama.loaded.model.filename,
+        model,
         choices: [
           {
             index: 0,
@@ -508,7 +515,7 @@ export class ApiServer {
                   }
                 : {})
             },
-            finish_reason: result.toolCalls.length ? 'tool_calls' : 'stop'
+            finish_reason: mapFinish(result.finishReason, result.toolCalls.length > 0, 'openai')
           }
         ],
         usage: usageBlock(t)
@@ -516,88 +523,128 @@ export class ApiServer {
       return
     }
 
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'Access-Control-Allow-Origin': '*'
-    })
-
     const id = `chatcmpl-${crypto.randomBytes(8).toString('hex')}`
-    let sawToolCall = false
     await requestQueue.enqueue(priority, async () => {
-      let callIndex = 0
-      for await (const ev of llama.streamEvents(opts)) {
-        if (ev.type === 'text') {
-          res.write(
-            `data: ${JSON.stringify({
-              id,
-              object: 'chat.completion.chunk',
-              created: Math.floor(Date.now() / 1000),
-              model: llama.loaded?.model.filename,
-              choices: [{ index: 0, delta: { content: ev.text }, finish_reason: null }]
-            })}\n\n`
-          )
-        } else if (ev.type === 'reasoning') {
-          /*
-           * Thinking, in the field DeepSeek-style servers put it in.
-           *
-           * llama.cpp runs with `--reasoning-format deepseek`, which separates the chain of
-           * thought from the answer and returns it as `reasoning_content`. The desktop UI reads
-           * that and renders a thinking block; this loop handled text and tool calls and silently
-           * dropped everything else, so an HTTP client had no way to see the model was reasoning
-           * at all — and no way to tell a long think from a hung request.
-           *
-           * It stays in its own delta field rather than being merged into `content`. A client
-           * that does not know the field ignores it and receives exactly the answer it did
-           * before; one that does can render the thinking apart from the reply, which is the
-           * whole point of the server having separated them.
-           */
-          res.write(
-            `data: ${JSON.stringify({
-              id,
-              object: 'chat.completion.chunk',
-              created: Math.floor(Date.now() / 1000),
-              model: llama.loaded?.model.filename,
-              choices: [{ index: 0, delta: { reasoning_content: ev.text }, finish_reason: null }]
-            })}\n\n`
-          )
-        } else if (ev.type === 'tool_call') {
-          sawToolCall = true
-          res.write(
-            `data: ${JSON.stringify({
-              id,
-              object: 'chat.completion.chunk',
-              created: Math.floor(Date.now() / 1000),
-              model: llama.loaded?.model.filename,
-              choices: [
-                {
-                  index: 0,
-                  delta: {
-                    tool_calls: [
-                      {
-                        index: callIndex++,
-                        id: ev.call.id,
-                        type: 'function',
-                        function: { name: ev.call.name, arguments: JSON.stringify(ev.call.args) }
-                      }
-                    ]
-                  },
-                  finish_reason: null
-                }
-              ]
-            })}\n\n`
-          )
+      let model: string | null = null
+      let status = 200
+      try {
+        model = await waitForTurn()
+        if (model === null) return
+        // Headers go out only now, so a swap that failed or found nothing to run can still be a
+        // proper 4xx/5xx with a JSON body rather than a 200 that then breaks.
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive'
+        })
+        let callIndex = 0
+        let sawToolCall = false
+        let finishReason: string | null = null
+        for await (const ev of llama.streamEvents(opts)) {
+          if (ev.type === 'text') {
+            res.write(
+              `data: ${JSON.stringify({
+                id,
+                object: 'chat.completion.chunk',
+                created: Math.floor(Date.now() / 1000),
+                model,
+                choices: [{ index: 0, delta: { content: ev.text }, finish_reason: null }]
+              })}\n\n`
+            )
+          } else if (ev.type === 'reasoning') {
+            /*
+             * Thinking, in the field DeepSeek-style servers put it in.
+             *
+             * llama.cpp runs with `--reasoning-format deepseek`, which separates the chain of
+             * thought from the answer and returns it as `reasoning_content`. The desktop UI reads
+             * that and renders a thinking block; this loop handled text and tool calls and silently
+             * dropped everything else, so an HTTP client had no way to see the model was reasoning
+             * at all — and no way to tell a long think from a hung request.
+             *
+             * It stays in its own delta field rather than being merged into `content`. A client
+             * that does not know the field ignores it and receives exactly the answer it did
+             * before; one that does can render the thinking apart from the reply, which is the
+             * whole point of the server having separated them.
+             */
+            res.write(
+              `data: ${JSON.stringify({
+                id,
+                object: 'chat.completion.chunk',
+                created: Math.floor(Date.now() / 1000),
+                model,
+                choices: [{ index: 0, delta: { reasoning_content: ev.text }, finish_reason: null }]
+              })}\n\n`
+            )
+          } else if (ev.type === 'tool_call') {
+            sawToolCall = true
+            res.write(
+              `data: ${JSON.stringify({
+                id,
+                object: 'chat.completion.chunk',
+                created: Math.floor(Date.now() / 1000),
+                model,
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      tool_calls: [
+                        {
+                          index: callIndex++,
+                          id: ev.call.id,
+                          type: 'function',
+                          function: { name: ev.call.name, arguments: JSON.stringify(ev.call.args) }
+                        }
+                      ]
+                    },
+                    finish_reason: null
+                  }
+                ]
+              })}\n\n`
+            )
+          } else if (ev.type === 'finish') {
+            finishReason = ev.reason
+          }
         }
+        res.write(
+          `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: mapFinish(finishReason, sawToolCall, 'openai') }] })}\n\n`
+        )
+        res.write('data: [DONE]\n\n')
+        res.end()
+      } catch (err) {
+        status = this.failStream(res, err, 'openai', signal)
       }
-      res.write(
-        `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: sawToolCall ? 'tool_calls' : 'stop' }] })}\n\n`
-      )
-      res.write('data: [DONE]\n\n')
-      res.end()
+      logRequest('/v1/chat/completions', model, 0, llama.timings?.completionTokens ?? 0, Date.now() - started, client, ip, status)
     })
+  }
 
-    logRequest('/v1/chat/completions', llama.loaded.model.filename, 0, llama.timings?.completionTokens ?? 0, Date.now() - started, client, ip, 200)
+  /**
+   * Ends a request that failed inside the queue, and says what status it should be logged with.
+   *
+   * Before any byte went out it is an ordinary JSON error. After the event stream began, the status
+   * line is gone, so the failure is written into the stream where the client's SDK looks for one
+   * and the stream is closed properly; ending it silently showed the client a 200 and a reply that
+   * simply stopped. A client that hung up needs nothing written to it.
+   */
+  private failStream(res: http.ServerResponse, err: unknown, dialect: Dialect, signal: AbortSignal): number {
+    const status = err instanceof BadRequest ? err.status : 500
+    const type = err instanceof BadRequest ? err.type : 'api_error'
+    const message = err instanceof Error ? err.message : String(err)
+    if (signal.aborted || res.destroyed || res.writableEnded) {
+      if (!res.writableEnded) res.end()
+      return 499
+    }
+    if (res.headersSent) {
+      try {
+        res.write(streamErrorFrame(dialect, message, type))
+      } catch {
+        /* the socket went between the check and the write */
+      }
+      res.end()
+    } else {
+      json(res, status, errorBody(dialect, message, type))
+    }
+    logger.warn('api', 'a request failed', { status, message })
+    return status
   }
 
   /** Anthropic Messages API, so Claude-compatible clients can use a local model. */
@@ -624,14 +671,7 @@ export class ApiServer {
     }
 
     const priority = client === 'local' ? 0 : 1
-
-    // Queued for the same reason as the OpenAI path: a swap restarts llama-server, and doing
-    // that outside the queue kills whatever is streaming at the time.
-    await requestQueue.enqueue(priority, () => this.ensureModel(body.model))
-    if (!llama.loaded) {
-      json(res, 503, { error: { type: 'overloaded_error', message: 'No model is loaded.' } })
-      return
-    }
+    const signal = abortOnDisconnect(res)
 
     const messages: ChatMessage[] = []
     if (body.system) {
@@ -644,12 +684,17 @@ export class ApiServer {
       messages.push({ role: m.role, content: flattenAnthropicContent(m.content) })
     }
 
-    const opts = {
+    /*
+     * Built once the requested model is the loaded one, because turning thinking off depends on
+     * what the loaded model's template supports (see below), and with a swap pending the model
+     * that is loaded now is not the one that will answer.
+     */
+    const buildOpts = (loadedReasoning: Parameters<typeof reasoningRequestFields>[0]) => ({
       messages,
       temperature: body.temperature,
       maxTokens: body.max_tokens,
       // As above: a disconnected client should not leave the model generating.
-      signal: abortOnDisconnect(res),
+      signal,
       /*
        * Anthropic expresses thinking as a token budget, and llama.cpp has one too, so the two
        * now line up exactly rather than being approximated through a named level.
@@ -659,136 +704,161 @@ export class ApiServer {
        * not disable anything, it raises and fails the request. That is what this used to do.
        */
       ...(body.thinking?.type === 'disabled'
-        ? reasoningRequestFields(llama.loaded.model.caps.reasoning, 'off')
+        ? reasoningRequestFields(loadedReasoning, 'off')
         : body.thinking?.type === 'enabled' && typeof body.thinking.budget_tokens === 'number'
           ? { reasoningBudget: Math.max(0, body.thinking.budget_tokens) }
           : {})
-    }
+    })
     const id = `msg_${crypto.randomBytes(10).toString('hex')}`
+
+    // One queue entry for the swap and the generation, as in chatCompletions.
+    const waitForTurn = async (): Promise<{ model: string; opts: ReturnType<typeof buildOpts> } | null> => {
+      await this.ensureModel(body.model)
+      if (signal.aborted) return null
+      if (!llama.loaded) throw new BadRequest('No model is loaded.', 503, 'overloaded_error')
+      return { model: llama.loaded.model.filename, opts: buildOpts(llama.loaded.model.caps.reasoning) }
+    }
 
     if (!body.stream) {
       /*
-       * `completeFull`, because `complete` returns text alone.
+       * A collected reply, because `complete` returns text alone.
        *
        * This endpoint accepts a thinking budget and then threw away everything the model
        * produced under it — a client could ask for reasoning, pay for the tokens, and receive
        * no trace of them. A thinking block precedes the text, which is the order Anthropic's
        * own responses use, and is omitted when the model did not think.
        */
-      const result = await requestQueue.enqueue(priority, () => llama.completeFull(opts))
-      const t = llama.timings
-      logRequest('/v1/messages', llama.loaded.model.filename, 0, t?.completionTokens ?? 0, Date.now() - started, client, ip, 200)
+      const turn = await requestQueue.enqueue(priority, async () => {
+        const ready = await waitForTurn()
+        if (!ready) return null
+        const reply = await collectReply(ready.opts)
+        return { model: ready.model, reply, timings: llama.timings }
+      })
+      if (!turn) return
+      const { model, reply: result, timings: t } = turn
+      logRequest('/v1/messages', model, t?.promptTokens ?? 0, t?.completionTokens ?? 0, Date.now() - started, client, ip, 200)
       json(res, 200, {
         id,
         type: 'message',
         role: 'assistant',
-        model: llama.loaded.model.filename,
+        model,
         content: [
           ...(result.reasoning ? [{ type: 'thinking', thinking: result.reasoning }] : []),
           { type: 'text', text: result.text }
         ],
-        stop_reason: 'end_turn',
+        stop_reason: mapFinish(result.finishReason, false, 'anthropic'),
         usage: anthropicUsage(t)
       })
       return
     }
-
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache',
-      Connection: 'keep-alive',
-      'Access-Control-Allow-Origin': '*'
-    })
 
     const sse = (event: string, data: unknown): void => {
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
     }
 
     await requestQueue.enqueue(priority, async () => {
-      sse('message_start', {
-        type: 'message_start',
-        message: { id, type: 'message', role: 'assistant', model: llama.loaded?.model.filename, content: [], usage: { input_tokens: 0, output_tokens: 0 } }
-      })
-      /*
-       * Blocks are opened as content arrives, rather than a text block up front.
-       *
-       * Anthropic carries thinking as its own content block ahead of the answer, each with its
-       * own index — so which blocks exist cannot be decided before seeing what the model
-       * produces. Opening a text block at index 0 unconditionally, as this did, left nowhere
-       * for thinking to go, and `if (ev.type !== 'text') continue` then discarded it.
-       *
-       * Reasoning that somehow arrived after the answer had begun is dropped rather than
-       * reopening a closed block or interleaving two open ones, either of which would produce a
-       * stream no client could reassemble. llama.cpp does not do this, but the loop should not
-       * depend on that to stay well-formed.
-       */
-      let nextIndex = 0
-      let thinkingIndex = -1
-      let textIndex = -1
-
-      for await (const ev of llama.streamEvents(opts)) {
-        if (ev.type === 'reasoning') {
-          if (textIndex !== -1) continue
-          if (thinkingIndex === -1) {
-            thinkingIndex = nextIndex++
-            sse('content_block_start', {
-              type: 'content_block_start',
-              index: thinkingIndex,
-              content_block: { type: 'thinking', thinking: '' }
-            })
-          }
-          sse('content_block_delta', {
-            type: 'content_block_delta',
-            index: thinkingIndex,
-            delta: { type: 'thinking_delta', thinking: ev.text }
-          })
-        } else if (ev.type === 'text') {
-          if (thinkingIndex !== -1 && textIndex === -1) {
-            sse('content_block_stop', { type: 'content_block_stop', index: thinkingIndex })
-          }
-          if (textIndex === -1) {
-            textIndex = nextIndex++
-            sse('content_block_start', {
-              type: 'content_block_start',
-              index: textIndex,
-              content_block: { type: 'text', text: '' }
-            })
-          }
-          sse('content_block_delta', {
-            type: 'content_block_delta',
-            index: textIndex,
-            delta: { type: 'text_delta', text: ev.text }
-          })
-        }
-      }
-
-      /*
-       * A turn that produced nothing still gets an empty text block.
-       *
-       * An immediate abort or a refusal can end a stream before any event arrives, and a message
-       * with no content blocks at all is a shape clients are not obliged to handle. This is what
-       * the previous version emitted in that case, so nothing downstream sees a change.
-       */
-      if (textIndex === -1 && thinkingIndex === -1) {
-        sse('content_block_start', {
-          type: 'content_block_start',
-          index: 0,
-          content_block: { type: 'text', text: '' }
+      let model: string | null = null
+      let status = 200
+      try {
+        const ready = await waitForTurn()
+        if (!ready) return
+        model = ready.model
+        // Headers go out only now, so a failed swap can still be a proper JSON error (see chatCompletions).
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream',
+          'Cache-Control': 'no-cache',
+          Connection: 'keep-alive'
         })
-        textIndex = 0
-      }
-      // Whichever block is still open — thinking only if the model never got as far as answering.
-      sse('content_block_stop', { type: 'content_block_stop', index: textIndex !== -1 ? textIndex : thinkingIndex })
-      sse('message_delta', {
-        type: 'message_delta',
-        delta: { stop_reason: 'end_turn' },
-        usage: anthropicUsage(llama.timings)
-      })
-      sse('message_stop', { type: 'message_stop' })
-      res.end()
-    })
+        // input_tokens is not known until the prompt has been read; the message_delta below carries it.
+        sse('message_start', {
+          type: 'message_start',
+          message: { id, type: 'message', role: 'assistant', model, content: [], usage: { input_tokens: 0, output_tokens: 0 } }
+        })
+        /*
+         * Blocks are opened as content arrives, rather than a text block up front.
+         *
+         * Anthropic carries thinking as its own content block ahead of the answer, each with its
+         * own index — so which blocks exist cannot be decided before seeing what the model
+         * produces. Opening a text block at index 0 unconditionally, as this did, left nowhere
+         * for thinking to go, and `if (ev.type !== 'text') continue` then discarded it.
+         *
+         * Reasoning that somehow arrived after the answer had begun is dropped rather than
+         * reopening a closed block or interleaving two open ones, either of which would produce a
+         * stream no client could reassemble. llama.cpp does not do this, but the loop should not
+         * depend on that to stay well-formed.
+         */
+        let nextIndex = 0
+        let thinkingIndex = -1
+        let textIndex = -1
+        let finishReason: string | null = null
 
-    logRequest('/v1/messages', llama.loaded.model.filename, llama.timings?.promptTokens ?? 0, llama.timings?.completionTokens ?? 0, Date.now() - started, client, ip, 200)
+        for await (const ev of llama.streamEvents(ready.opts)) {
+          if (ev.type === 'reasoning') {
+            if (textIndex !== -1) continue
+            if (thinkingIndex === -1) {
+              thinkingIndex = nextIndex++
+              sse('content_block_start', {
+                type: 'content_block_start',
+                index: thinkingIndex,
+                content_block: { type: 'thinking', thinking: '' }
+              })
+            }
+            sse('content_block_delta', {
+              type: 'content_block_delta',
+              index: thinkingIndex,
+              delta: { type: 'thinking_delta', thinking: ev.text }
+            })
+          } else if (ev.type === 'text') {
+            if (thinkingIndex !== -1 && textIndex === -1) {
+              sse('content_block_stop', { type: 'content_block_stop', index: thinkingIndex })
+            }
+            if (textIndex === -1) {
+              textIndex = nextIndex++
+              sse('content_block_start', {
+                type: 'content_block_start',
+                index: textIndex,
+                content_block: { type: 'text', text: '' }
+              })
+            }
+            sse('content_block_delta', {
+              type: 'content_block_delta',
+              index: textIndex,
+              delta: { type: 'text_delta', text: ev.text }
+            })
+          } else if (ev.type === 'finish') {
+            finishReason = ev.reason
+          }
+        }
+
+        /*
+         * A turn that produced nothing still gets an empty text block.
+         *
+         * An immediate abort or a refusal can end a stream before any event arrives, and a message
+         * with no content blocks at all is a shape clients are not obliged to handle. This is what
+         * the previous version emitted in that case, so nothing downstream sees a change.
+         */
+        if (textIndex === -1 && thinkingIndex === -1) {
+          sse('content_block_start', {
+            type: 'content_block_start',
+            index: 0,
+            content_block: { type: 'text', text: '' }
+          })
+          textIndex = 0
+        }
+        // Whichever block is still open — thinking only if the model never got as far as answering.
+        sse('content_block_stop', { type: 'content_block_stop', index: textIndex !== -1 ? textIndex : thinkingIndex })
+        sse('message_delta', {
+          type: 'message_delta',
+          delta: { stop_reason: mapFinish(finishReason, false, 'anthropic') },
+          usage: anthropicUsage(llama.timings)
+        })
+        sse('message_stop', { type: 'message_stop' })
+        res.end()
+      } catch (err) {
+        status = this.failStream(res, err, 'anthropic', signal)
+      }
+      logRequest('/v1/messages', model, llama.timings?.promptTokens ?? 0, llama.timings?.completionTokens ?? 0, Date.now() - started, client, ip, status)
+    })
   }
 }
 

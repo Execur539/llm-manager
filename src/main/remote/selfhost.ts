@@ -28,6 +28,7 @@ import { APPDATA_DIR } from '../storage/paths'
 import { getFreednsToken } from './auth'
 import { logger } from '../log'
 import { createLock, writeFileAtomic } from './lock'
+import { remoteWeb } from './web'
 
 const CERT_DIR = path.join(APPDATA_DIR, 'certs')
 const ACCOUNT_KEY_FILE = path.join(CERT_DIR, 'account.key')
@@ -309,6 +310,21 @@ class CertificateManager extends EventEmitter {
 }
 
 export const certificates = new CertificateManager()
+
+/*
+ * A renewed certificate is written over the files the web server read when it started. Swapping it
+ * in as soon as it is issued keeps the site from presenting the one that is about to expire until
+ * the app is next restarted. Lives here, not in web.ts, so the web server does not need to load
+ * the ACME client just to be tested or started behind a tunnel.
+ */
+certificates.on('issued', (info: CertificateInfo) => {
+  try {
+    remoteWeb.reloadTls(info.certPath)
+    logger.info('remote', 'serving the renewed certificate', { domain: info.domain })
+  } catch (err) {
+    logger.warn('remote', 'could not load the renewed certificate', { message: err instanceof Error ? err.message : String(err) })
+  }
+})
 
 /** Keep the DDNS record fresh while the app runs. */
 let ddnsTimer: NodeJS.Timeout | null = null
