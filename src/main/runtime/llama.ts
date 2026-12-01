@@ -332,6 +332,14 @@ export class LlamaRuntime extends EventEmitter {
   private child: ChildProcess | null = null
   private current: LoadedModel | null = null
   private starting: Promise<LoadedModel> | null = null
+  /**
+   * Bumped by every public unload. A load remembers the value it was asked under and gives up when
+   * it has changed, so an unload (or a quit) that arrives while a load is still queued, or between
+   * its steps before the server exists, cancels it instead of being silently outrun by it.
+   */
+  private generation = 0
+  /** Children this class stopped on purpose, so their exit is not reported as a crash. */
+  private stoppedOnPurpose = new WeakSet<ChildProcess>()
   private lastTimings: Timings | null = null
   /** What the last request sent, which is what the server's cache now holds. */
   private lastShape: SentShape | null = null
@@ -388,7 +396,11 @@ export class LlamaRuntime extends EventEmitter {
     this.lastShape = null
     this.lastWasReadAhead = false
     if (!loaded) return
-    await fetch(`http://127.0.0.1:${loaded.port}/slots/0?action=erase`, { method: 'POST' }).catch(() => undefined)
+    // Bounded: a wedged server would otherwise hold up locking the conversation for good.
+    await fetch(`http://127.0.0.1:${loaded.port}/slots/0?action=erase`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(15_000)
+    }).catch(() => undefined)
   }
 
   /** Where and under what identity states are saved, when the running server can save them. */
@@ -665,9 +677,10 @@ export class LlamaRuntime extends EventEmitter {
    */
   async load(model: ModelRecord, plan: FitPlan, backend: Backend): Promise<LoadedModel> {
     const previous = this.starting
+    const generation = this.generation
     const attempt = (async () => {
       await previous?.catch(() => undefined)
-      return this.doLoad(model, plan, backend)
+      return this.doLoad(model, plan, backend, generation)
     })()
     this.starting = attempt
 
@@ -678,10 +691,15 @@ export class LlamaRuntime extends EventEmitter {
     }
   }
 
-  private async doLoad(model: ModelRecord, plan: FitPlan, backend: Backend): Promise<LoadedModel> {
-    await this.unload()
+  private async doLoad(model: ModelRecord, plan: FitPlan, backend: Backend, generation: number): Promise<LoadedModel> {
+    const cancelled = (): Error => new Error('The model was unloaded while it was still starting.')
+    if (generation !== this.generation) throw cancelled()
+    await this.stopChild()
+    if (generation !== this.generation) throw cancelled()
 
     const port = await freePort()
+    // The last wait before a server exists: past this point an unload finds the child and kills it.
+    if (generation !== this.generation) throw cancelled()
     const args = this.buildArgs(model, plan, port)
 
     /*
@@ -772,11 +790,23 @@ export class LlamaRuntime extends EventEmitter {
        * for a server that no longer existed — the app and the machine disagreeing about whether
        * anything was running.
        */
-      const wasLoaded = this.current?.port === port
+      /*
+       * Only while this child is still the current one.
+       *
+       * An unload that had to be forced resolves on its timer without waiting for the exit, so
+       * this event can arrive after a newer server has been started. It then described a process
+       * that was already replaced, and clearing the shared fields on its behalf dropped the new
+       * server's handle — leaving it running with nothing in the app able to stop it.
+       */
+      const isCurrent = this.child === child
+      const wasLoaded = isCurrent && this.current?.port === port
       if (wasLoaded) this.current = null
-      this.modalityCache = null
-      this.lastShape = null
-      this.child = null
+      if (isCurrent) {
+        this.modalityCache = null
+        this.lastShape = null
+        this.child = null
+      }
+      const onPurpose = this.stoppedOnPurpose.has(child)
 
       /*
        * A server that dies leaves a record.
@@ -786,7 +816,10 @@ export class LlamaRuntime extends EventEmitter {
        * out afterwards what had happened. The tail of stderr is where llama.cpp puts the reason,
        * an allocation failure above all.
        */
-      if (wasLoaded || code !== 0) {
+      if (onPurpose) {
+        // An unload kills the server, which reports no exit code at all; that is not a crash.
+        logger.info('model', `llama-server stopped (code ${code}, signal ${signal ?? 'none'})`, { model: model.filename })
+      } else if (wasLoaded || code !== 0) {
         logger.warn('model', `llama-server exited (code ${code}, signal ${signal ?? 'none'})`, {
           model: model.filename,
           contextLength: plan.contextLength,
@@ -803,8 +836,12 @@ export class LlamaRuntime extends EventEmitter {
       // A load that fails takes its child with it. Left running, a server that came up but never
       // reported healthy would sit on the model's VRAM until the next load happened to unload it
       // — or forever, if the user gave up and tried something else.
-      await this.unload()
+      await this.stopChild()
       throw err
+    }
+    if (generation !== this.generation) {
+      await this.stopChild()
+      throw cancelled()
     }
 
     /*
@@ -847,8 +884,11 @@ export class LlamaRuntime extends EventEmitter {
       if (failed) {
         throw new Error(`llama-server could not be started: ${failed.message}\n${stderr().slice(-2000)}`)
       }
-      if (child.exitCode !== null) {
-        throw new Error(`llama-server exited with code ${child.exitCode}.\n${stderr().slice(-2000)}`)
+      // A process ended by a signal (an unload's kill, above all) has a null exit code and only
+      // `signalCode` set, which `exitCode !== null` alone took for a server still starting.
+      if (child.exitCode !== null || child.signalCode !== null) {
+        const how = child.exitCode !== null ? `code ${child.exitCode}` : `signal ${child.signalCode}`
+        throw new Error(`llama-server exited with ${how}.\n${stderr().slice(-2000)}`)
       }
       try {
         const res = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) })
@@ -861,7 +901,22 @@ export class LlamaRuntime extends EventEmitter {
     throw new Error('llama-server did not become healthy within 10 minutes')
   }
 
+  /**
+   * Stop the server, and any load that has not got as far as having one.
+   *
+   * A load still queued or between its steps has no child to kill, so it is cancelled through the
+   * generation counter and waited for here: a quit that returned while it was in that window let
+   * it go on to start a server nobody would ever stop.
+   */
   async unload(): Promise<void> {
+    this.generation++
+    const pending = this.starting
+    await this.stopChild()
+    await pending?.catch(() => undefined)
+  }
+
+  /** Kill the running server, if there is one, and forget it. Does not cancel a load. */
+  private async stopChild(): Promise<void> {
     const child = this.child
     if (!child) {
       this.current = null
@@ -873,6 +928,8 @@ export class LlamaRuntime extends EventEmitter {
     this.current = null
     this.modalityCache = null
     this.lastShape = null
+    this.stoppedOnPurpose.add(child)
+    if (child.exitCode !== null || child.signalCode !== null) return
     await new Promise<void>((resolve) => {
       // Cleared when the child goes quietly, so a normal unload does not leave a four-second
       // timer holding the event loop open behind it — which on quit is four seconds of the
@@ -1463,7 +1520,9 @@ export class LlamaRuntime extends EventEmitter {
       const res = await fetch(`http://127.0.0.1:${loaded.port}/tokenize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: text })
+        body: JSON.stringify({ content: text }),
+        // Falls back to the estimate below, so a server that does not answer costs seconds, not the turn.
+        signal: AbortSignal.timeout(10_000)
       })
       if (!res.ok) return estimateTokens(text)
       const json = (await res.json()) as { tokens: number[] }
