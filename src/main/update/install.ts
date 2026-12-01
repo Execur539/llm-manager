@@ -20,7 +20,6 @@
  */
 
 import path from 'node:path'
-import { sleep } from '../util/sleep'
 
 /** Where a failed install is recorded, relative to the app's userData directory. */
 export const FAILURE_MARKER = 'update-failed.txt'
@@ -331,7 +330,8 @@ export async function replaceWithRetry(
       await opts.rename(staged, target)
       return true
     } catch {
-      if (attempt < tries - 1) await sleep(delay)
+      // Not util/sleep: this module imports only node: modules, so a test can load it on its own.
+      if (attempt < tries - 1) await new Promise((resolve) => setTimeout(resolve, delay))
     }
   }
   return false
