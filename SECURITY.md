@@ -15,7 +15,8 @@ best-effort; I will acknowledge a report as soon as I can and tell you what I de
 The parts of the app that face an untrusted party:
 
 - The remote access layer: authentication, sessions, rate limiting, the web server, and the
-  tunnel / DDNS / certificate handling.
+  tunnel / DDNS / certificate handling, including the port 80 listener that answers Let's Encrypt
+  challenge requests while a certificate is being issued.
 - The local API server (OpenAI and Anthropic endpoints). It is meant to be reachable beyond loopback
   only while remote access over your own domain is running and an API key is set. Reaching it beyond
   loopback without those conditions, reaching it without the key once it is exposed, or reaching it

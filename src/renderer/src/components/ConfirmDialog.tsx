@@ -19,6 +19,7 @@ export default function ConfirmDialog({
   cancelLabel = 'Cancel',
   requirePhrase,
   danger = false,
+  describe = true,
   onConfirm,
   onCancel
 }: {
@@ -30,6 +31,11 @@ export default function ConfirmDialog({
   /** When set, the confirm button stays disabled until this exact phrase is typed. */
   requirePhrase?: string
   danger?: boolean
+  /**
+   * Whether the body is the dialog's accessible description. Turn it off when the body holds controls
+   * or other structure (a radio group, say): read out as one flattened string it is more noise than help.
+   */
+  describe?: boolean
   onConfirm: () => void
   onCancel: () => void
 }): JSX.Element | null {
@@ -79,7 +85,7 @@ export default function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        aria-describedby={bodyId}
+        aria-describedby={describe ? bodyId : undefined}
         onClick={(e) => e.stopPropagation()}
       >
         <h2 id={titleId}>{title}</h2>

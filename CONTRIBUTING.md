@@ -36,7 +36,7 @@ runner does not have:
 | `npm run test:e2e` | Drives the real app through a harness with mock data; it launches windows. |
 | `node scripts/launcher-check.mjs` | Builds and runs the portable launcher against a scratch registry key; needs NSIS (`makensis`). |
 | `node scripts/manual/state-save-probe.mjs [model.gguf]` | Saves and reloads conversation state against a real `llama-server` and a small model; skips itself if either is missing. |
-| `node scripts/manual/*-probe.mjs`, `real-fit.mjs`, `quant-compare.mjs`, `dump-chat-template.mjs` | Inspection tools that read a real `.gguf` file or this machine's GPUs and print what they find. They assert nothing, so they are named probes rather than checks. |
+| `node scripts/manual/gguf-probe.mjs`, `hw-probe.mjs`, `reasoning-probe.mjs`, `real-fit.mjs`, `quant-compare.mjs`, `dump-chat-template.mjs` | Inspection tools that read a real `.gguf` file or this machine's GPUs and print what they find. They assert nothing, so they are not named checks. |
 
 ## Where to look
 

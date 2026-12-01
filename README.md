@@ -216,7 +216,9 @@ filesystem:
 - **llama-server always stays on loopback.** The process that actually runs the model binds to
   127.0.0.1 on an ephemeral port. The API server and the remote web server listen beyond loopback only
   when remote access over your own domain is running, and the API server additionally requires an API
-  key to do so. Everything from outside passes through authentication.
+  key to do so. Everything from outside passes through authentication, with one narrow
+  exception: while a certificate is being issued, port 80 also answers Let's Encrypt's challenge
+  requests and nothing else.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

@@ -126,10 +126,15 @@ export default function CompactMenu({
       className={`compact-menu${shown ? ' down' : ''}`}
       onMouseEnter={open}
       onMouseLeave={close}
-      onFocus={open}
-      onKeyDown={(e) => {
+      // The confirm dialog is portaled out of this span but is still its React child, so its focus and keys
+      // bubble here too. Only what happens inside the span's own DOM counts, or focusing the dialog would
+      // drop the card, and Escape in the dialog would be swallowed before it could cancel.
+      onFocus={(e) => {
+        if (e.currentTarget.contains(e.target as Node)) open()
+      }}      onKeyDown={(e) => {
         // Escape puts the card away. If focus was on its button, which goes with it, focus returns
         // to Compact rather than being dropped.
+        if (!e.currentTarget.contains(e.target as Node)) return
         if (e.key !== 'Escape' || !down) return
         e.stopPropagation()
         dismissed.current = true
@@ -168,6 +173,7 @@ export default function CompactMenu({
         open={!!plan}
         title="Quick compact"
         confirmLabel="Compact"
+        describe={false}
         body={
           plan && (
             <>

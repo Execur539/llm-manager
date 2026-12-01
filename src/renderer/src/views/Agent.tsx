@@ -720,6 +720,8 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
         <div className="messages" data-testid="agent-messages" ref={scrollRef}>
           {/* A live region so a finished reply is read out; aria-busy holds announcements while it streams, or every token would be. */}
           <div
+            // Remounted per conversation: a newly inserted live region announces nothing of what it starts with.
+            key={activeId ?? 'new'}
             className="messages-content"
             ref={contentRef}
             role="log"

@@ -132,11 +132,16 @@ try {
   // depends on the CPU. scrypt needs 128 * N * r bytes; 128 MiB per guess (N = 2^17, r = 8) is the floor.
   check('a password is stretched with at least 128 MiB of scrypt memory per guess', wrap.n >= 2 ** 17 && wrap.r >= 8 && wrap.p >= 1 && 128 * wrap.n * wrap.r >= 128 * 1024 * 1024, JSON.stringify({ n: wrap.n, r: wrap.r, p: wrap.p }))
   check('and the wrap records the cost it was made with, so it unwraps if the default changes', wrap.n === c.PASSWORD_COST)
-  check('the password unwraps the key', (await c.unwrapKey('correct horse battery', wrap))?.equals(key) === true)
+  // The stored parameters must be the ones that drive the derivation, not just fields copied into the record:
+  // change one and the same password no longer opens the wrap. Deterministic, no timing involved.
+  check('the stored cost drives the derivation: a halved N unwraps nothing', (await c.unwrapKey('correct horse battery', { ...wrap, n: wrap.n / 2 })) === null)
+  check('and so does a changed block size', (await c.unwrapKey('correct horse battery', { ...wrap, r: wrap.r / 2 })) === null)
+  check('the password unwraps the key',(await c.unwrapKey('correct horse battery', wrap))?.equals(key) === true)
   check('a wrong password unwraps nothing', (await c.unwrapKey('correct horse batterY', wrap)) === null)
   const rk = c.newRecoveryKey()
   check('a recovery key is five groups of five', /^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){4}$/.test(rk), rk)
   const rwrap = await c.wrapKey(rk, key, c.RECOVERY_COST)
+  check('a recovery wrap does not open at the password cost', (await c.unwrapKey(rk, { ...rwrap, n: c.PASSWORD_COST })) === null)
   const typed = rk.toLowerCase().replace(/-/g, ' ').replace(/0/g, 'o').replace(/1/g, 'l')
   check('a recovery key typed loosely still reads as itself', c.normaliseRecoveryKey(typed) === rk, `${typed} -> ${c.normaliseRecoveryKey(typed)}`)
   check('and unwraps the key', (await c.unwrapKey(c.normaliseRecoveryKey(typed), rwrap))?.equals(key) === true)

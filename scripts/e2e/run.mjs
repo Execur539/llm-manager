@@ -2821,6 +2821,17 @@ const scenarios = {
       // Once it has finished fading in.
       await page.waitForTimeout(700)
       await shot(page, 'quick-compact-confirm')
+      // One Escape cancels the dialog: the menu around it must not swallow the key.
+      await page.keyboard.press('Escape')
+      await page.waitForTimeout(300)
+      report.check('quick-compact', 'one Escape closes the confirmation', (await page.getByTestId('confirm-overlay').count()) === 0)
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2)
+      await page.waitForTimeout(100)
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height + 22, { steps: 25 })
+      await page.waitForTimeout(500)
+      await page.mouse.click(from.x + from.width / 2, from.y + from.height + 22)
+      await page.waitForSelector('[data-testid="confirm-overlay"]', { timeout: 5000 })
+      await page.waitForTimeout(700)
       await page.getByTestId('quick-level-5').click()
       await page.getByTestId('confirm-accept').click()
       await page.waitForTimeout(600)

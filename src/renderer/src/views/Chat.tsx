@@ -389,6 +389,8 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
         <div className="messages" data-testid="chat-messages" ref={scrollRef}>
           {/* A live region so a finished reply is read out; aria-busy holds announcements while it streams, or every token would be. */}
           <div
+            // Remounted per conversation: a newly inserted live region announces nothing of what it starts with.
+            key={activeId ?? 'new'}
             className="messages-content"
             ref={contentRef}
             role="log"
