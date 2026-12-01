@@ -184,10 +184,20 @@ export async function forcedSample(
      * starting a fresh reply. llama-server prefills an assistant message that ends the request
      * (`--prefill-assistant` is on by default), which is what makes this possible at all.
      */
-    const continued = await run([
-      ...base.messages,
-      { role: 'assistant', content: `<think>\n${reasoning}\n\n${nudge}` }
-    ])
+    let continued: { text: string; thought: string }
+    try {
+      continued = await run([
+        ...base.messages,
+        { role: 'assistant', content: `<think>\n${reasoning}\n\n${nudge}` }
+      ])
+    } catch (err) {
+      // A stop is the user's, and ends everything. Anything else is this optional second request
+      // failing (the prompt now holds the whole first thought and can outgrow the context), and a
+      // complete answer is already in hand.
+      if (base.signal?.aborted) throw err
+      logger.warn('ultra', `sample ${index + 1}: continuing the thinking failed (${err instanceof Error ? err.message : String(err)}), keeping what it had`)
+      break
+    }
 
     continuations++
 

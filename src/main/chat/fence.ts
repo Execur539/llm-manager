@@ -20,3 +20,25 @@ export function fenced(text: string, lang = ''): string {
   const fence = fenceFor(text)
   return `${fence}${lang}\n${text}\n${fence}`
 }
+
+/**
+ * `text` with any code fence left open closed at the end.
+ *
+ * A reply that was stopped, or cut at the token limit, inside a fenced block leaves the fence
+ * unclosed, and rendered as Markdown it swallows every heading and block that follows it. Text
+ * whose fences all close comes back unchanged.
+ */
+export function closeFences(text: string): string {
+  let open: { char: string; len: number } | null = null
+  for (const line of text.split(/\r?\n/)) {
+    if (open) {
+      const m = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)
+      if (m && m[1][0] === open.char && m[1].length >= open.len) open = null
+    } else {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
+      // An info string after a backtick fence may not hold a backtick, or it is inline code.
+      if (m && !(m[1][0] === '`' && m[2].includes('`'))) open = { char: m[1][0], len: m[1].length }
+    }
+  }
+  return open ? `${text}${text.endsWith('\n') ? '' : '\n'}${open.char.repeat(open.len)}` : text
+}

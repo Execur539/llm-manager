@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { exportFilename, uniquePath } from '../storage/filenames'
 import { chatHeader, loadMessages } from './repo'
-import { fenced } from './fence'
+import { closeFences, fenced } from './fence'
 
 export function exportChat(chatId: string, format: 'md' | 'json'): string {
   const chat = chatHeader(chatId)
@@ -39,8 +39,8 @@ export function exportChat(chatId: string, format: 'md' | 'json'): string {
       lines.push(`### ${m.role}`, '')
       // Reasoning is stored alongside the answer; an export that drops it loses the part of a
       // thinking model's transcript the user most often wanted to keep.
-      if (m.reasoning) lines.push('<details><summary>Reasoning</summary>', '', m.reasoning, '', '</details>', '')
-      lines.push(m.content, '')
+      if (m.reasoning) lines.push('<details><summary>Reasoning</summary>', '', closeFences(m.reasoning), '', '</details>', '')
+      lines.push(closeFences(m.content), '')
     }
   }
   return lines.join('\n')

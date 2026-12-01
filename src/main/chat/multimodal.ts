@@ -72,8 +72,6 @@ const LANGUAGE_BY_EXT: Record<string, string> = {
 export interface AttachmentPlan {
   parts: ContentPart[]
   notes: string[]
-  /** frames we extracted ourselves, when we did the sampling rather than llama.cpp */
-  extractedFrames: string[]
   /**
    * What became of each attachment, so the transcript can show it rather than name it.
    *
@@ -535,54 +533,6 @@ async function detectScenes(file: string, threshold = 0.3): Promise<number[]> {
 }
 
 /**
- * Pull specific moments out of a video in a single pass.
- *
- * One invocation with a `select` expression rather than one seek per frame: at a few hundred
- * frames the per-process overhead of seeking individually dominates everything else. The
- * tolerance is derived from the source frame rate so that each requested moment matches exactly
- * one frame — too tight and moments are missed, too loose and neighbours are duplicated.
- */
-async function extractAt(
-  file: string,
-  times: number[],
-  width: number,
-  crop?: LiveRegion | null
-): Promise<string[]> {
-  const exe = runtimeBinary('ffmpeg')
-  const dir = path.join(TOOL_OUTPUT_DIR, `frames-${crypto.randomBytes(4).toString('hex')}`)
-  await fsp.mkdir(dir, { recursive: true })
-
-  const probe = await probeVideo(file)
-  const tolerance = 0.5 / Math.max(1, probe?.fps ?? 30)
-  const expr = times.map((t) => `lt(abs(t-${t.toFixed(3)})\\,${tolerance.toFixed(4)})`).join('+')
-
-  await runTool(
-    exe,
-    [
-      '-hide_banner',
-      '-i', file,
-      // Crop before decimating and scaling: dropping the dead area first means the duplicate
-      // test compares only the part of the picture that was ever going to matter, and the
-      // scaler is not asked to resample pixels about to be discarded.
-      '-vf', `select='${expr}',${cropFilter(crop)}${MPDECIMATE},scale='min(${width},iw)':-2`,
-      /*
-       * Keep every selected frame rather than re-timing them to a constant rate.
-       *
-       * `-fps_mode passthrough`, not `-vsync 0`: ffmpeg 9 removed `-vsync`, and an unrecognised
-       * option is not a warning — the whole command fails and produces no frames at all. This
-       * path only runs when the sample is sparse, which is why it went unnoticed.
-       */
-      '-fps_mode', 'passthrough',
-      '-q:v', '3',
-      path.join(dir, 'frame-%04d.jpg')
-    ],
-    300_000
-  )
-  const files = (await fsp.readdir(dir)).filter((f) => f.endsWith('.jpg')).sort()
-  return files.map((f) => path.join(dir, f))
-}
-
-/**
  * Sample the video and take its stills in a single decode.
  *
  * These were two passes over the same file, and on anything expensive to decode that was the
@@ -696,37 +646,6 @@ function cropFilter(crop?: LiveRegion | null): string {
   return crop ? `crop=${crop.w}:${crop.h}:${crop.x}:${crop.y},` : ''
 }
 
-/** Evenly spaced frames, for when the sample is dense enough that scene detection adds nothing. */
-async function extractUniform(
-  file: string,
-  count: number,
-  duration: number,
-  width: number,
-  crop?: LiveRegion | null
-): Promise<string[]> {
-  const exe = runtimeBinary('ffmpeg')
-  const dir = path.join(TOOL_OUTPUT_DIR, `frames-${crypto.randomBytes(4).toString('hex')}`)
-  await fsp.mkdir(dir, { recursive: true })
-  const fps = duration > 0 ? count / duration : 1
-  await runTool(
-    exe,
-    [
-      '-hide_banner',
-      '-i', file,
-      '-vf', `fps=${fps.toFixed(5)},${cropFilter(crop)}${MPDECIMATE},scale='min(${width},iw)':-2`,
-      // No -frames:v ceiling: decimation decides how many survive, and capping here would cut
-      // the tail of the video rather than its redundancy. `-fps_mode` because ffmpeg 9 removed
-      // `-vsync`, and an unrecognised option fails the command outright.
-      '-fps_mode', 'passthrough',
-      '-q:v', '3',
-      path.join(dir, 'frame-%04d.jpg')
-    ],
-    300_000
-  )
-  const files = (await fsp.readdir(dir)).filter((f) => f.endsWith('.jpg')).sort()
-  return files.map((f) => path.join(dir, f))
-}
-
 /**
  * Re-encode chosen frames as a short video, so the server can treat them as one.
  *
@@ -767,6 +686,23 @@ async function encodeCondensed(frames: string[], dir: string): Promise<string | 
     300_000
   )
   return fs.existsSync(out) ? out : null
+}
+
+/**
+ * Every file the decode wrote that nothing will use: frames the trim dropped, the clip's frame list,
+ * and, once a clip exists, the frames it was built from; and stills beyond the ones kept.
+ */
+export function leftoverSampleFiles(sample: {
+  sampled: { frames: string[]; stills: string[] }
+  frames: string[]
+  condensed: string | null
+  keyframes: string[]
+}): string[] {
+  const { sampled, frames, condensed, keyframes } = sample
+  const keep = new Set<string>([...(condensed ? [] : frames), ...keyframes])
+  const out = [...sampled.frames, ...sampled.stills].filter((f) => !keep.has(f))
+  if (condensed && sampled.frames.length) out.push(path.join(path.dirname(sampled.frames[0]), 'frames.txt'))
+  return out
 }
 
 /**
@@ -950,11 +886,17 @@ export async function sampleVideo(
      * left behind, since the folder is only swept for what is a week old.
      */
     keyframes = pickSpread(sampled.stills, maxStills)
-    const keep = new Set(keyframes)
-    await Promise.all(
-      sampled.stills.filter((f) => !keep.has(f)).map((f) => fsp.rm(f, { force: true }).catch(() => undefined))
-    )
   }
+
+  /*
+   * Only what is sent or kept stays on disk.
+   *
+   * The folder is swept once a week, and until then everything left in it is a readable picture
+   * of the user's video: in a protected conversation that is exactly what the sealed copies are
+   * meant to prevent, and in any other it is disk spent on frames nothing will look at again.
+   */
+  const loose = leftoverSampleFiles({ sampled, frames, condensed, keyframes })
+  await Promise.all(loose.map((f) => fsp.rm(f, { force: true }).catch(() => undefined)))
 
   const mins = Math.floor(duration / 60)
   const secs = Math.round(duration % 60)
@@ -994,7 +936,8 @@ export async function sampleVideo(
         `Consecutive frames are ${(duration / frames.length).toFixed(2)} seconds apart in real time.`
       : null
 
-  return { frames, condensed, keyframes, note, guidance }
+  // With a clip built, the frames were only its material and are gone; the clip and the stills are what is left.
+  return { frames: condensed ? [] : frames, condensed, keyframes, note, guidance }
 }
 
 /**
@@ -1044,7 +987,6 @@ export async function buildContent(
 ): Promise<AttachmentPlan> {
   const parts: ContentPart[] = []
   const notes: string[] = []
-  const extractedFrames: string[] = []
   /*
    * Only what was actually sent gets an entry.
    *
@@ -1114,8 +1056,6 @@ export async function buildContent(
           cropStatic: video.cropStatic,
           onStage: (stage) => onStage?.({ file: path.basename(file), stage })
         })
-        extractedFrames.push(...sampled.frames)
-
         if (video.serverTakesVideo && sampled.condensed) {
           /*
            * One video part, not N image parts.
@@ -1129,7 +1069,6 @@ export async function buildContent(
           const data = await fsp.readFile(sampled.condensed)
           if (sampled.guidance) parts.push({ type: 'text', text: sampled.guidance })
           parts.push({ type: 'input_video', input_video: { data: data.toString('base64') } })
-          extractedFrames.push(sampled.condensed)
 
           /*
            * The stills follow the video, so the model reads them as detail on what it just saw.
@@ -1141,7 +1080,6 @@ export async function buildContent(
           for (const still of sampled.keyframes) {
             parts.push({ type: 'image_url', image_url: { url: await toDataUrl(still) } })
           }
-          extractedFrames.push(...sampled.keyframes)
           notes.push(`${path.basename(file)}: ${sampled.note}, sent as video so the model can follow the order.`)
           /*
            * The clip is kept, not just described.
@@ -1215,5 +1153,5 @@ export async function buildContent(
     }
   }
 
-  return { parts, notes, extractedFrames, media }
+  return { parts, notes, media }
 }

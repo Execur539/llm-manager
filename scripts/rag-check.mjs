@@ -13,6 +13,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import zlib from 'node:zlib'
+import crypto from 'node:crypto'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 
@@ -78,6 +79,26 @@ try {
     refused = /binary/.test(String(err))
   }
   check('a real binary is still refused', refused)
+  const refuses = (buf) => {
+    try {
+      rag.decodeTextFile(buf, 'thing')
+      return false
+    } catch (err) {
+      return /binary/.test(String(err))
+    }
+  }
+  console.log('archives and other high-entropy files are not text')
+  check('a gzip file is refused', refuses(zlib.gzipSync(Buffer.from('the quick brown fox '.repeat(500)))))
+  check('so is 100 KB of random bytes', refuses(crypto.randomBytes(100_000)))
+  check('so is a zip header', refuses(Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('word/document.xml'), crypto.randomBytes(2000)])))
+  check('so is a PNG', refuses(Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('IHDR'), Buffer.alloc(40)])))
+  check('and compressed data whatever its first bytes', refuses(Buffer.concat([Buffer.from('xx'), zlib.deflateRawSync(crypto.randomBytes(5000))])))
+  const accented = Array.from({ length: 800 }, (_, i) => (i % 50 === 0 ? 'é' : 'a')).join('')
+  check('UTF-8 with emoji is still text', rag.decodeTextFile(Buffer.from('log line 😀\n'.repeat(500))).startsWith('log line 😀'))
+  check('a Windows-1252 file with some accents is still text', rag.decodeTextFile(Buffer.from(accented, 'latin1')).length === 800)
+  check('a log with terminal colour codes is still text', rag.decodeTextFile(Buffer.from('\u001b[31mERROR\u001b[0m something failed\n'.repeat(200))).includes('ERROR'))
+  check('prose that happens to begin with MZ or GIF8 is still text', rag.decodeTextFile(Buffer.from('MZ-80K service manual, GIF8 notes')).startsWith('MZ-80K'))
+  check('a file with tabs and form feeds is still text', rag.decodeTextFile(Buffer.from('a\tb\f\nc\r\n'.repeat(100))).startsWith('a\tb'))
 
   // ------------------------------------------------------------------ PDFs
   console.log('PDFs')
@@ -138,6 +159,15 @@ try {
   check('and none of the text is lost', ['a', 'b', 'c', 'd', 'e', 'f', 'g'].every((ch) => mixedChunks.some((c) => c.includes(ch))))
   check('nothing at all gives no chunks', rag.chunkText('').length === 0 && rag.chunkText(' \n\n \t ').length === 0)
 
+  // Dense text costs the embedding model far more tokens per character than English does.
+  const cjk = Array.from({ length: 5000 }, (_, i) => String.fromCharCode(0x4e00 + ((i * 31) % 2000))).join('')
+  const cjkChunks = rag.chunkText(cjk)
+  check('CJK text is cut so no chunk passes the token cap', cjkChunks.length > 3 && cjkChunks.every((c) => rag.embedCost(c) <= 1500), cjkChunks.map((c) => c.length).join(','))
+  check('and the pieces overlap, so nothing falls between them', cjkChunks.every((c, i) => i === 0 || cjkChunks[i - 1].includes(c.slice(0, 10))) && cjkChunks.join('').length > cjk.length)
+  const emojiCjk = rag.chunkText('日本語😀'.repeat(1500))
+  check('the cut never splits an emoji', emojiCjk.length > 1 && emojiCjk.every(wellFormed))
+  check('ordinary English is cut exactly as before', rag.chunkText(`${'word '.repeat(300)}\n\n${'text '.repeat(300)}`).length === 2 && rag.embedCost('plain english words') < 7)
+
   // ------------------------------------------------------------------ the embedding server
   console.log('embedding server start-up')
   const started = Date.now()
@@ -197,6 +227,29 @@ try {
   check('aborting stops ingestion', aborted === 'AbortError', aborted)
   check('no batch is sent after the abort', requests - before === 1 && calls.length === 1, `${requests - before} requests, ${calls.length} progress calls`)
   check('nothing is stored for an abandoned document', rag.listDocuments({ collectionId: collection.id }).length === 1)
+
+  console.log('a refused request says why')
+  const refusing = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.statusCode = 500
+      res.end('{"error":{"message":"input (1200 tokens) is too large to process. increase the physical batch size"}}')
+    })
+  })
+  await new Promise((r) => refusing.listen(0, '127.0.0.1', r))
+  const realEnsure = rag.embeddings.ensure
+  rag.embeddings.ensure = async () => refusing.address().port
+  let refusal = ''
+  try {
+    await rag.embeddings.embed(['text'], 'cpu')
+  } catch (err) {
+    refusal = err instanceof Error ? err.message : String(err)
+  }
+  rag.embeddings.ensure = realEnsure
+  await new Promise((r) => refusing.close(r))
+  check('the error carries the server\'s own words', /HTTP 500/.test(refusal) && /too large to process/.test(refusal), refusal)
+  const ragSource = fs.readFileSync(path.join(ROOT, 'src/main/rag/index.ts'), 'utf8')
+  check('the embedding server is started with room for a full chunk', /'--batch-size', '2048'/.test(ragSource) && /'--ubatch-size', '2048'/.test(ragSource))
 
   console.log('retrieval')
   const hits = await rag.retrieve('Paragraph 3', 'cpu', { collectionId: collection.id }, 5)
