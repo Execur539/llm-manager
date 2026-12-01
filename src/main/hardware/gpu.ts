@@ -13,6 +13,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import os from 'node:os'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { Backend, GpuDevice, HardwareSnapshot } from '@shared/types'
 
 const exec = promisify(execFile)
@@ -28,12 +30,44 @@ async function run(cmd: string, args: string[], timeoutMs = 8000): Promise<strin
   }
 }
 
+/**
+ * A system tool by its full path where Windows keeps it, falling back to the bare name.
+ *
+ * A bare name is looked up through PATH, whose order the user (or an installer) controls and which
+ * can put the current directory first; these two are always in fixed places. `candidates` are tried
+ * in order and the first that exists wins.
+ */
+export function resolveSystemTool(name: string, candidates: string[]): string {
+  for (const file of candidates) {
+    try {
+      if (fs.existsSync(file)) return file
+    } catch {
+      /* try the next */
+    }
+  }
+  return name
+}
+
+function powershellPath(): string {
+  const root = process.env.SystemRoot || process.env.windir
+  if (process.platform !== 'win32' || !root) return 'powershell.exe'
+  return resolveSystemTool('powershell.exe', [path.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')])
+}
+
+function nvidiaSmiPath(): string {
+  if (process.platform !== 'win32') return 'nvidia-smi'
+  const candidates: string[] = []
+  // The driver installs it into System32; older packages put it under Program Files instead.
+  const root = process.env.SystemRoot || process.env.windir
+  if (root) candidates.push(path.join(root, 'System32', 'nvidia-smi.exe'))
+  const programFiles = process.env.ProgramFiles
+  if (programFiles) candidates.push(path.join(programFiles, 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe'))
+  return resolveSystemTool('nvidia-smi', candidates)
+}
+
 async function powershell(script: string, timeoutMs = 12000): Promise<string | null> {
-  return run(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script],
-    timeoutMs
-  )
+  // No execution-policy override: the policy governs script files, and this is a command string.
+  return run(powershellPath(), ['-NoProfile', '-NonInteractive', '-Command', script], timeoutMs)
 }
 
 /** What running a probe said: an answer, a missing tool, or a tool that did not answer. */
@@ -92,7 +126,7 @@ export function parseNvidiaCsv(out: string): GpuDevice[] {
 
 /** NVIDIA: exact free/total VRAM and utilisation, and whether nvidia-smi answered at all. */
 async function detectNvidia(): Promise<{ gpus: GpuDevice[]; outcome: ProbeOutcome }> {
-  const outcome = await probe('nvidia-smi', [
+  const outcome = await probe(nvidiaSmiPath(), [
     '--query-gpu=index,name,memory.total,memory.free,utilization.gpu',
     '--format=csv,noheader,nounits'
   ])
@@ -275,12 +309,28 @@ export async function detectHardware(): Promise<HardwareSnapshot> {
  */
 export async function refreshFreeVram(snapshot: HardwareSnapshot): Promise<HardwareSnapshot> {
   const { gpus: nvidia } = await detectNvidia()
-  if (!nvidia.length) return { ...snapshot, takenAt: Date.now() }
+  return applyFreshVram(snapshot, nvidia, os.freemem(), Date.now())
+}
+
+/**
+ * Lay a fresh nvidia-smi reading over a snapshot.
+ *
+ * System RAM is always current: it comes from the operating system, not from the probe. The
+ * snapshot's own `takenAt` is only advanced when the probe actually re-measured the cards — a
+ * failed probe returned the old figures stamped as new, which made stale VRAM look fresh.
+ */
+export function applyFreshVram(
+  snapshot: HardwareSnapshot,
+  nvidia: GpuDevice[],
+  freeRam: number,
+  now: number
+): HardwareSnapshot {
+  if (!nvidia.length) return { ...snapshot, freeRam }
 
   const byName = new Map(nvidia.map((g) => [`${g.index}:${g.name}`, g]))
   const gpus = snapshot.gpus.map((g) => {
     const fresh = byName.get(`${g.index}:${g.name}`)
     return fresh ? { ...g, freeVram: fresh.freeVram, utilisation: fresh.utilisation } : g
   })
-  return { ...snapshot, gpus, freeRam: os.freemem(), takenAt: Date.now() }
+  return { ...snapshot, gpus, freeRam, takenAt: now }
 }
