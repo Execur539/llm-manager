@@ -1723,7 +1723,21 @@ h6.md-heading {
 
 .quick-option-size {
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
+  max-width: 13em;
+  text-align: right;
+}
+
+.quick-option-size .faint {
+  display: block;
+}
+
+.quick-redo {
+  cursor: pointer;
+}
+
+.quick-problem {
+  color: var(--bad);
+  font-size: var(--fs-sm);
 }
 
 /*

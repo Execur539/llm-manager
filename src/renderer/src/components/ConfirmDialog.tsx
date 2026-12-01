@@ -20,6 +20,9 @@ export default function ConfirmDialog({
   requirePhrase,
   danger = false,
   describe = true,
+  busy = false,
+  confirmDisabled = false,
+  initialFocus,
   onConfirm,
   onCancel
 }: {
@@ -36,6 +39,15 @@ export default function ConfirmDialog({
    * or other structure (a radio group, say): read out as one flattened string it is more noise than help.
    */
   describe?: boolean
+  /**
+   * Whether what the dialog confirmed is being done. Nothing can then be pressed, and neither
+   * Escape nor the backdrop closes it: they would look like a cancel of work that carries on.
+   */
+  busy?: boolean
+  /** Keeps the confirm button off for a reason of the caller's, as a typed phrase does. */
+  confirmDisabled?: boolean
+  /** A selector, within the dialog, for the control to focus first when it is not the confirm button. */
+  initialFocus?: string
   onConfirm: () => void
   onCancel: () => void
 }): JSX.Element | null {
@@ -46,13 +58,15 @@ export default function ConfirmDialog({
   const confirmRef = useRef<HTMLButtonElement>(null)
   const modalRef = useRef<HTMLDivElement>(null)
   // Declared before the effect below so the element that had focus is noted before it moves.
-  useModal(modalRef, open)
+  useModal(modalRef, open, { initialFocus })
 
   // Callers pass an inline arrow, so its identity changes on every parent render. Held in a ref,
   // the effect below does not re-run (and re-grab focus onto the confirm button) when the parent
   // re-renders while the dialog is open.
   const onCancelRef = useRef(onCancel)
   onCancelRef.current = onCancel
+  const busyRef = useRef(busy)
+  busyRef.current = busy
 
   useEffect(() => {
     if (!open) {
@@ -60,25 +74,26 @@ export default function ConfirmDialog({
       return
     }
     // Focus the field that actually gates the action.
-    const target = requirePhrase ? inputRef.current : confirmRef.current
+    const first = initialFocus ? modalRef.current?.querySelector<HTMLElement>(initialFocus) : null
+    const target = requirePhrase ? inputRef.current : (first ?? confirmRef.current)
     target?.focus()
 
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        onCancelRef.current()
+        if (!busyRef.current) onCancelRef.current()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, requirePhrase])
+  }, [open, requirePhrase, initialFocus])
 
   if (!open) return null
 
-  const satisfied = !requirePhrase || typed === requirePhrase
+  const satisfied = !confirmDisabled && (!requirePhrase || typed === requirePhrase)
 
   return (
-    <div className="overlay" onClick={onCancel} data-testid="confirm-overlay">
+    <div className="overlay" onClick={busy ? undefined : onCancel} data-testid="confirm-overlay">
       <div
         ref={modalRef}
         className="modal confirm-modal"
@@ -109,13 +124,13 @@ export default function ConfirmDialog({
         )}
 
         <div className="actions">
-          <button onClick={onCancel} data-testid="confirm-cancel">
+          <button onClick={onCancel} disabled={busy} data-testid="confirm-cancel">
             {cancelLabel}
           </button>
           <button
             ref={confirmRef}
             className={danger ? 'danger' : 'primary'}
-            disabled={!satisfied}
+            disabled={!satisfied || busy}
             onClick={onConfirm}
             data-testid="confirm-accept"
           >
