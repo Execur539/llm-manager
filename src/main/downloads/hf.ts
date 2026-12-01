@@ -112,6 +112,17 @@ function encodeRepo(repo: string): string {
   return repo.split('/').map(encodeURIComponent).join('/')
 }
 
+/**
+ * The URL a file is fetched from. The repo is encoded per segment like every other URL here, and
+ * the file path keeps `encodeURI`'s output (so every name that worked keeps exactly the URL it had,
+ * which matters because a download in progress is matched to its saved record by URL) with the two
+ * characters `encodeURI` leaves alone that would end the path early: `#` starts a fragment and `?`
+ * a query, so a file named with either was requested as a different, shorter file.
+ */
+export function resolveUrl(repo: string, filename: string): string {
+  return `${HF_BASE}/${encodeRepo(repo)}/resolve/main/${encodeURI(filename).replace(/#/g, '%23').replace(/\?/g, '%3F')}`
+}
+
 function baseName(p: string): string {
   const i = p.lastIndexOf('/')
   return i === -1 ? p : p.slice(i + 1)
@@ -159,6 +170,9 @@ export async function listFiles(repo: string, token: string | null): Promise<HfF
     headers: authHeaders(token),
     signal: AbortSignal.timeout(HF_TIMEOUT_MS)
   })
+  if (res.status === 401) {
+    throw new Error(`HuggingFace rejected the token, or ${repo} is private. Check the token in Settings.`)
+  }
   if (res.status === 403) {
     throw new Error(`${repo} is gated. Accept its licence on huggingface.co and add a token in Settings.`)
   }
@@ -187,7 +201,7 @@ export async function listFiles(repo: string, token: string | null): Promise<HfF
         bytes: f.lfs?.size ?? f.size ?? 0,
         sha256,
         quant: base.match(QUANT_RE)?.[0]?.toUpperCase() ?? null,
-        url: `${HF_BASE}/${repo}/resolve/main/${encodeURI(filename)}`,
+        url: resolveUrl(repo, filename),
         isMmproj: /mmproj/i.test(base),
         shard: shardMatch ? { index: Number(shardMatch[1]), total: Number(shardMatch[2]) } : null
       }
@@ -425,7 +439,12 @@ export async function peekVariantArch(
       headers: { ...authHeaders(token), Range: `bytes=0-${peekBytes - 1}` },
       signal: AbortSignal.timeout(HF_TIMEOUT_MS)
     })
-    if (!res.ok && res.status !== 206) return null
+    // 206 only. A server that ignores the Range header answers 200 with the whole file, which for
+    // a model is gigabytes; the body is dropped unread rather than buffered.
+    if (res.status !== 206) {
+      await res.body?.cancel().catch(() => undefined)
+      return null
+    }
     const buf = Buffer.from(await res.arrayBuffer())
     if (buf.length < 8 || buf.readUInt32LE(0) !== 0x46554747) return null
 
