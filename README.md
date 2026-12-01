@@ -86,6 +86,11 @@ no rewind button yet, so putting a file back means taking the copy from the chec
 
 ![The agent's tool list, coloured by approval tier](docs/screenshots/agent-tools.png)
 
+**Images.** The agent edits pictures with an `image` tool: about 120 operations covering colour and
+tone, retouching, cropping and resizing, masks, layers and text, combining images and animation frames,
+with a preview and measurements after every step. A set of steps can be saved as a recipe and run on a
+folder of images or a video frame by frame. See [docs/IMAGE-TOOLKIT.md](docs/IMAGE-TOOLKIT.md).
+
 **Serve.** An OpenAI-compatible API with just-in-time model loading, plus an Anthropic Messages
 endpoint — so Claude-compatible clients can point at a local model. Local requests always take
 priority over remote ones. The Messages endpoint carries text only: tool-use blocks and images in a
