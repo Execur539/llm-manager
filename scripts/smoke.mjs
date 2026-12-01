@@ -105,6 +105,40 @@ section('The main and preload bundles use no @shared alias at run time')
   check('no value import of @shared from the main process or preload', offenders.length === 0, offenders.join('; '))
 }
 
+section('No time limit hangs on a timer that can be collected')
+{
+  // AbortSignal.any holds its inputs weakly. An AbortSignal.timeout that nothing else holds can be
+  // collected mid-request, and the request then has no bound. stop-or-timeout.ts is the way.
+  const offenders = []
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) walk(p)
+      else if (/\.ts$/.test(e.name)) {
+        // Code only: comments that explain the trap name it too.
+        const text = fs
+          .readFileSync(p, 'utf8')
+          .split(/\r?\n/)
+          .filter((l) => !/^\s*(\*|\/\/|\/\*)/.test(l))
+          .join('\n')
+        for (const m of text.matchAll(/AbortSignal\.any\(\[[^\]]*AbortSignal\.timeout\(/g)) offenders.push(`${path.relative(ROOT, p)}: ${m[0]}`)
+        // The same through a local, `const x = AbortSignal.timeout(...)`, that nothing after it reads
+        // but AbortSignal.any (the declaration, the any, and at most a ternary's fallback).
+        for (const m of text.matchAll(/const (\w+) = AbortSignal\.timeout\([^)]*\)/g)) {
+          const rest = text.slice(m.index)
+          const next = rest.slice(1).search(new RegExp(`const ${m[1]} =`))
+          const scope = next === -1 ? rest.slice(0, 1500) : rest.slice(0, next + 1)
+          const uses = scope.match(new RegExp(`\\b${m[1]}\\b`, 'g'))?.length ?? 0
+          const inAny = new RegExp(`AbortSignal\\.any\\(\\[[^\\]]*\\b${m[1]}\\b`).test(scope)
+          if (inAny && uses <= 3) offenders.push(`${path.relative(ROOT, p)}: ${m[0]} (only held by AbortSignal.any)`)
+        }
+      }
+    }
+  }
+  walk(path.join(ROOT, 'src/main'))
+  check('no AbortSignal.timeout held only by AbortSignal.any in src/main', offenders.length === 0, offenders.join('; '))
+}
+
 section("Every channel the renderer sends fire-and-forget reaches a handler")
 {
   // `send` in the renderer is ipcRenderer.send, which only an ipcMain.on listener hears; an

@@ -23,6 +23,7 @@ import { app } from 'electron'
 import { all, run } from '../storage/db'
 import { killTree } from './tools/exec'
 import { errorMessage } from '../../shared/format'
+import { stopOrTimeout } from '../stop-or-timeout'
 
 const PROTOCOL_VERSION = '2025-06-18'
 /** Most pages of tools/list followed, so a server that never stops paging cannot hold a connect forever. */
@@ -396,7 +397,10 @@ export class McpConnection {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
-      signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs)
+      // Not AbortSignal.any over AbortSignal.timeout, which holds the timer weakly: a collection could
+      // drop it and leave the call unbounded. The body (an event stream) is read after this returns and
+      // stays under the same bound, which clears itself when it fires or the call is stopped.
+      signal: stopOrTimeout(signal, timeoutMs)
     })
     const sid = res.headers.get('Mcp-Session-Id')
     if (sid) this.sessionId = sid

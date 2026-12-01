@@ -37,6 +37,7 @@ import { missingComponentMessage } from '../../shared/vendor'
 import { errorMessage } from '../../shared/format'
 import { sleep } from '../util/sleep'
 import { countRequest, countText, type CountableRequest, type RequestCount } from './request-count'
+import { stopOrTimeoutScope } from '../stop-or-timeout'
 
 /**
  * Environment for llama-server from the runtime settings.
@@ -1540,11 +1541,15 @@ export class LlamaRuntime extends EventEmitter {
   async countRequest(req: CountableRequest, signal?: AbortSignal): Promise<RequestCount | null> {
     const loaded = this.current
     if (!loaded) return null
+    // Not AbortSignal.any with AbortSignal.timeout: it holds the timer weakly, so a collection could
+    // drop it and leave the count with no bound (see stop-or-timeout.ts).
+    const scope = stopOrTimeoutScope(signal, COUNT_TIMEOUT_MS)
     try {
-      const bound = AbortSignal.timeout(COUNT_TIMEOUT_MS)
-      return await countRequest(`http://127.0.0.1:${loaded.port}`, req, signal ? AbortSignal.any([signal, bound]) : bound)
+      return await countRequest(`http://127.0.0.1:${loaded.port}`, req, scope.signal)
     } catch {
       return null
+    } finally {
+      scope.release()
     }
   }
 
@@ -1552,11 +1557,13 @@ export class LlamaRuntime extends EventEmitter {
   async countText(text: string, signal?: AbortSignal): Promise<number | null> {
     const loaded = this.current
     if (!loaded) return null
+    const scope = stopOrTimeoutScope(signal, COUNT_TIMEOUT_MS)
     try {
-      const bound = AbortSignal.timeout(COUNT_TIMEOUT_MS)
-      return await countText(`http://127.0.0.1:${loaded.port}`, text, signal ? AbortSignal.any([signal, bound]) : bound)
+      return await countText(`http://127.0.0.1:${loaded.port}`, text, scope.signal)
     } catch {
       return null
+    } finally {
+      scope.release()
     }
   }
 
