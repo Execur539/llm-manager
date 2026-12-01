@@ -74,9 +74,22 @@ export default { app, safeStorage }
 `
 )
 
+// One bundle for the pieces that must share a database connection.
+const dataEntry = path.join(WORK, 'data-entry.ts')
+fs.writeFileSync(
+  dataEntry,
+  `export * from ${JSON.stringify(path.join(ROOT, 'src/main/agent/tools/agentic.ts').replace(/\\/g, '/'))}\n` +
+    `export { run, get, all, closeDb } from ${JSON.stringify(path.join(ROOT, 'src/main/storage/db.ts').replace(/\\/g, '/'))}\n` +
+    `export { allMemory, addMemory } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/memory.ts').replace(/\\/g, '/'))}\n`
+)
+
 await build({
   entryPoints: {
+    data: dataEntry,
+    git: path.join(ROOT, 'src/main/agent/tools/git.ts'),
     exec: path.join(ROOT, 'src/main/agent/tools/exec.ts'),
+    filesystem: path.join(ROOT, 'src/main/agent/tools/filesystem.ts'),
+    workflow: path.join(ROOT, 'src/main/agent/tools/workflow.ts'),
     base: path.join(ROOT, 'src/main/agent/tools/base.ts')
   },
   outdir: path.join(WORK, 'built'),
@@ -92,6 +105,10 @@ const load = (name) => import(pathToFileURL(path.join(WORK, 'built', `${name}.js
 
 const { execTools, buildElevatedLauncher, ELEVATED_MAX_CHARS } = await load('exec')
 const { asBool } = await load('base')
+const data = await load('data')
+const { gitTools } = await load('git')
+const { filesystemTools } = await load('filesystem')
+const { workflowTools } = await load('workflow')
 const tool = (list, name) => list.find((t) => t.name === name)
 const ctxFor = (over = {}) => ({
   cwd: WORK,
@@ -213,6 +230,117 @@ try {
   {
     check('true, "true", 1 and "1" are true', [true, 'true', 'TRUE', 1, '1'].every(asBool))
     check('false, "false", 0, "0", "", null and undefined are false', [false, 'false', 0, '0', '', null, undefined, 'no'].every((v) => !asBool(v)))
+  }
+
+  // ------------------------------------------------------------ file tools
+  section('edit_file and multi_edit')
+  {
+    const edit = tool(filesystemTools, 'edit_file')
+    const multi = tool(workflowTools, 'multi_edit')
+    const f = path.join(WORK, 'edit.txt')
+    for (const repl of ['$$', '$&', "$'", '$`', 'cost: $1 and $<x>']) {
+      fs.writeFileSync(f, 'one TARGET two')
+      await edit.run({ path: f, old_string: 'TARGET', new_string: repl }, ctxFor())
+      check(`edit_file writes ${JSON.stringify(repl)} as typed`, fs.readFileSync(f, 'utf8') === `one ${repl} two`, fs.readFileSync(f, 'utf8'))
+      fs.writeFileSync(f, 'one TARGET two')
+      await multi.run({ path: f, edits: [{ old_string: 'TARGET', new_string: repl }] }, ctxFor())
+      check(`multi_edit writes ${JSON.stringify(repl)} as typed`, fs.readFileSync(f, 'utf8') === `one ${repl} two`, fs.readFileSync(f, 'utf8'))
+    }
+
+    // A Windows-1252 file: 0xE9 is not valid UTF-8, and an edit must not turn it into U+FFFD.
+    const latin = Buffer.concat([Buffer.from('caf'), Buffer.from([0xe9]), Buffer.from(' TARGET')])
+    fs.writeFileSync(f, latin)
+    const e1 = await rejects(edit.run({ path: f, old_string: 'TARGET', new_string: 'x' }, ctxFor()))
+    check('edit_file refuses a file that is not UTF-8', /not valid UTF-8/.test(e1 ?? ''), e1)
+    const e2 = await rejects(multi.run({ path: f, edits: [{ old_string: 'TARGET', new_string: 'x' }] }, ctxFor()))
+    check('multi_edit refuses it too', /not valid UTF-8/.test(e2 ?? ''), e2)
+    check('the file is byte for byte as it was', fs.readFileSync(f).equals(latin))
+
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('caf\u00e9 TARGET', 'utf8')])
+    fs.writeFileSync(f, bom)
+    await edit.run({ path: f, old_string: 'TARGET', new_string: 'done' }, ctxFor())
+    const after = fs.readFileSync(f)
+    check('a UTF-8 file with a byte-order mark keeps it', after.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) && after.toString('utf8').endsWith('caf\u00e9 done'))
+
+    // "false" as a string is false.
+    fs.writeFileSync(f, 'a a a')
+    const e3 = await rejects(edit.run({ path: f, old_string: 'a', new_string: 'b', replace_all: 'false' }, ctxFor()))
+    check('replace_all: "false" does not replace everything', /appears 3 times/.test(e3 ?? '') && fs.readFileSync(f, 'utf8') === 'a a a', e3)
+    await edit.run({ path: f, old_string: 'a', new_string: 'b', replace_all: 'true' }, ctxFor())
+    check('replace_all: "true" does', fs.readFileSync(f, 'utf8') === 'b b b')
+  }
+
+  section('delete_file and grep')
+  {
+    const del = tool(filesystemTools, 'delete_file')
+    const dir = path.join(WORK, 'tree')
+    fs.mkdirSync(path.join(dir, 'inner'), { recursive: true })
+    fs.writeFileSync(path.join(dir, 'inner', 'keep.txt'), 'x')
+    const e = await rejects(del.run({ path: dir, recursive: 'false' }, ctxFor()))
+    check('recursive: "false" does not delete a tree', /recursive=true/.test(e ?? '') && fs.existsSync(path.join(dir, 'inner', 'keep.txt')), e)
+    await del.run({ path: dir, recursive: true }, ctxFor())
+    check('recursive: true does', !fs.existsSync(dir))
+
+    const grep = tool(filesystemTools, 'grep')
+    const gdir = path.join(WORK, 'grepdir')
+    fs.mkdirSync(gdir, { recursive: true })
+    fs.writeFileSync(path.join(gdir, 'a.txt'), Array.from({ length: 30 }, (_, i) => `line ${i} --pre=x`).join('\n'))
+    fs.writeFileSync(path.join(gdir, 'b.txt'), Array.from({ length: 30 }, (_, i) => `other ${i} --pre=x`).join('\n'))
+    const found = String(await grep.run({ pattern: '--pre=x', path: gdir }, ctxFor()))
+    check('a pattern that looks like an option is searched for, not obeyed', found.includes('line 0 --pre=x'), found.slice(0, 200))
+    const capped = String(await grep.run({ pattern: 'pre', path: gdir, max_results: 7 }, ctxFor()))
+    check('max_results bounds the total, not each file', capped.split(/\r?\n/).filter(Boolean).length === 7, String(capped.split(/\r?\n/).length))
+  }
+
+  // ------------------------------------------------------------ git_commit
+  section('git_commit')
+  {
+    const repo = path.join(WORK, 'repo')
+    fs.mkdirSync(repo, { recursive: true })
+    const g = (...a) => execFileSync('git', a, { cwd: repo, encoding: 'utf8', windowsHide: true })
+    process.env.GIT_AUTHOR_NAME = process.env.GIT_COMMITTER_NAME = 'Check'
+    process.env.GIT_AUTHOR_EMAIL = process.env.GIT_COMMITTER_EMAIL = 'check@example.invalid'
+    g('init', '-q')
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'one')
+    g('add', 'tracked.txt')
+    g('commit', '-q', '-m', 'first')
+    fs.writeFileSync(path.join(repo, 'tracked.txt'), 'two')
+    fs.writeFileSync(path.join(repo, '.env'), 'SECRET=1')
+    const out = await tool(gitTools, 'git_commit').run({ message: 'second', all: true }, ctxFor({ cwd: repo }))
+    const files = g('show', '--name-only', '--format=', 'HEAD').trim().split(/\r?\n/)
+    check('all: true commits the tracked change', files.includes('tracked.txt'), String(out))
+    check('all: true leaves an untracked file out', !files.includes('.env') && /\.env/.test(g('status', '--porcelain')))
+    const e = await rejects(tool(gitTools, 'git_commit').run({ message: 'third', all: 'false' }, ctxFor({ cwd: repo })))
+    check('all: "false" stages nothing', /Nothing staged/.test(e ?? ''), e)
+  }
+
+  // ------------------------------------------------------------ task list and notes
+  section('add_tasks, complete_task, list_tasks and the notes tools')
+  {
+    const tools = data.makeAgentTools({
+      spawnSubAgent: async () => '',
+      canSpawn: () => true,
+      askUser: async () => '',
+      setTitle: () => ''
+    })
+    const t = (name) => tool(tools, name)
+    data.run('INSERT INTO chats (id, title, kind, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', 'chat-1', 'T', 'agent', 1, 1)
+    const ctx = ctxFor({ sessionId: 'chat-1' })
+
+    check('the schemas no longer ask for a session id', ['add_tasks', 'complete_task', 'list_tasks'].every((n) => !('session_id' in t(n).parameters.properties)))
+    await t('add_tasks').run({ tasks: ['write code', 'test it'] }, ctx)
+    await t('add_tasks').run({ tasks: 'ship it' }, ctx)
+    check('tasks are added to the conversation the call came from', /\[ \] write code\n\[ \] test it\n\[ \] ship it/.test(String(await t('list_tasks').run({}, ctx)).replace(/\r/g, '')))
+    const done = String(await t('complete_task').run({ task: 'test it' }, ctx))
+    check('complete_task finds one by its text', /Remaining/.test(done) && !/test it/.test(done), done)
+    check('a sub-agent, which has no conversation row, is told so', /no task list/.test(String(await t('add_tasks').run({ tasks: ['x'] }, ctxFor({ sessionId: 'sub-ab12' })))))
+
+    check('forget needs the user to approve it', t('forget').tier === 'write')
+    const before = data.allMemory().length
+    const refused = String(await t('remember').run({ text: 'a note' }, ctxFor({ readOnly: true })))
+    check('remember is refused while the turn may only read', /read-only/.test(refused) && data.allMemory().length === before, refused)
+    await t('remember').run({ text: 'a note' }, ctx)
+    check('remember saves otherwise', data.allMemory().length === before + 1)
   }
 } catch (err) {
   fail++

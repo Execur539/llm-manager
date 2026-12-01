@@ -13,7 +13,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool } from './base'
-import { schema, str, int, bool } from './base'
+import { schema, str, int, bool, asBool, readTextStrict } from './base'
 
 const exec = promisify(execFile)
 
@@ -89,9 +89,9 @@ const editFile: Tool = {
     const file = resolve(ctx.cwd, String(args.path))
     const oldStr = String(args.old_string)
     const newStr = String(args.new_string)
-    const replaceAll = Boolean(args.replace_all)
+    const replaceAll = asBool(args.replace_all)
 
-    const content = await fsp.readFile(file, 'utf8')
+    const content = await readTextStrict(file)
     const count = content.split(oldStr).length - 1
 
     if (count === 0) throw new Error(`old_string not found in ${file}. The file may have changed since it was read.`)
@@ -99,7 +99,7 @@ const editFile: Tool = {
       throw new Error(`old_string appears ${count} times in ${file}. Provide more surrounding context, or set replace_all.`)
     }
 
-    const updated = replaceAll ? content.split(oldStr).join(newStr) : content.replace(oldStr, newStr)
+    const updated = replaceAll ? content.split(oldStr).join(newStr) : content.replace(oldStr, () => newStr)
     await fsp.writeFile(file, updated, 'utf8')
     return `Replaced ${replaceAll ? count : 1} occurrence(s) in ${file}`
   }
@@ -204,21 +204,30 @@ const grepTool: Tool = {
     const max = Number(args.max_results ?? 200)
 
     const rgArgs = ['--line-number', '--no-heading', '--color=never', '--max-count', String(max)]
-    if (args.case_insensitive) rgArgs.push('-i')
+    const ignoreCase = asBool(args.case_insensitive)
+    if (ignoreCase) rgArgs.push('-i')
     if (args.glob) rgArgs.push('--glob', String(args.glob))
-    rgArgs.push(pattern, root)
+    // -e and -- so a pattern or a path that starts with '-' is never read as an option (--pre=<program>
+    // would run a program over every file, from a tool that does not ask first).
+    rgArgs.push('-e', pattern, '--', root)
 
     try {
       const { stdout } = await exec('rg', rgArgs, { timeout: ctx.timeoutMs, maxBuffer: 32 * 1024 * 1024 })
-      return stdout.trim() || `No matches for /${pattern}/ under ${root}`
+      return capLines(stdout.trim(), max) || `No matches for /${pattern}/ under ${root}`
     } catch (err) {
       const e = err as { code?: number; stdout?: string }
       // ripgrep exits 1 when there are simply no matches.
       if (e.code === 1) return `No matches for /${pattern}/ under ${root}`
-      if (e.stdout) return e.stdout
-      return fallbackGrep(root, pattern, Boolean(args.case_insensitive), max)
+      if (e.stdout) return capLines(e.stdout, max)
+      return fallbackGrep(root, pattern, ignoreCase, max)
     }
   }
+}
+
+/** ripgrep's --max-count is per file; this is the total the model asked for. */
+function capLines(text: string, max: number): string {
+  const lines = text.split(/\r?\n/)
+  return lines.length > max ? lines.slice(0, max).join('\n') : text
 }
 
 async function fallbackGrep(root: string, pattern: string, ignoreCase: boolean, max: number): Promise<string> {
@@ -274,8 +283,9 @@ const deleteFile: Tool = {
   async run(args, ctx) {
     const target = resolve(ctx.cwd, String(args.path))
     const st = await fsp.stat(target)
-    if (st.isDirectory() && !args.recursive) throw new Error(`${target} is a directory; pass recursive=true to delete it`)
-    await fsp.rm(target, { recursive: Boolean(args.recursive), force: false })
+    const recursive = asBool(args.recursive)
+    if (st.isDirectory() && !recursive) throw new Error(`${target} is a directory; pass recursive=true to delete it`)
+    await fsp.rm(target, { recursive, force: false })
     return `Deleted ${target}`
   }
 }

@@ -7,9 +7,9 @@
 
 import crypto from 'node:crypto'
 import type { Tool } from './base'
-import { schema, str, bool } from './base'
+import { schema, str, bool, asBool } from './base'
 import { addMemory, allMemory, deleteMemory, searchMemory, updateMemory } from '../memory'
-import { all, run } from '../../storage/db'
+import { all, get, run } from '../../storage/db'
 import { chatBox } from '../../protect/keys'
 
 export interface AgentToolDeps {
@@ -28,6 +28,22 @@ interface TaskRow {
   done: number
   ord: number
 }
+
+/** Notes kept at most; the prompt only carries the newest few, so more than this is clutter. */
+export const MAX_NOTES = 200
+
+/**
+ * The conversation a task call belongs to, or why there is none.
+ *
+ * The task list hangs off a conversation row. A sub-agent runs under a throwaway id with no row of
+ * its own, so its calls are turned away with a reason rather than failing on a foreign key.
+ */
+function taskChat(sessionId: string): string | null {
+  return get<{ id: string }>('SELECT id FROM chats WHERE id = ?', sessionId) ? sessionId : null
+}
+
+const NO_TASK_LIST =
+  'There is no task list here: a delegated sub-agent does not get one. Carry on and report what you did in your result.'
 
 export function makeAgentTools(deps: AgentToolDeps): Tool[] {
   const delegate: Tool = {
@@ -63,14 +79,17 @@ export function makeAgentTools(deps: AgentToolDeps): Tool[] {
     tier: 'read',
     parameters: schema(
       {
-        session_id: str('Current session id'),
         tasks: { type: 'array', items: { type: 'string' }, description: 'Task descriptions, in order' }
       },
-      ['session_id', 'tasks']
+      ['tasks']
     ),
-    async run(args) {
-      const tasks = (args.tasks as string[]) ?? []
-      const sessionId = String(args.session_id)
+    async run(args, ctx) {
+      // A model that sends one task as a bare string should not lose it, or have it split into letters.
+      const raw = Array.isArray(args.tasks) ? args.tasks : typeof args.tasks === 'string' ? [args.tasks] : []
+      const tasks = raw.map((t) => String(t ?? '').trim()).filter(Boolean)
+      if (!tasks.length) throw new Error('tasks must be a list of task descriptions.')
+      const sessionId = taskChat(ctx.sessionId)
+      if (!sessionId) return NO_TASK_LIST
       const existing = all<TaskRow>('SELECT * FROM tasks WHERE chat_id = ?', sessionId).length
       // Encrypted with the rest of the conversation when it is protected.
       const box = chatBox(sessionId)
@@ -91,9 +110,10 @@ export function makeAgentTools(deps: AgentToolDeps): Tool[] {
     name: 'complete_task',
     description: 'Mark a task done by its text or id.',
     tier: 'read',
-    parameters: schema({ session_id: str('Session id'), task: str('Task text or id') }, ['session_id', 'task']),
-    async run(args) {
-      const sessionId = String(args.session_id)
+    parameters: schema({ task: str('Task text or id') }, ['task']),
+    async run(args, ctx) {
+      const sessionId = taskChat(ctx.sessionId)
+      if (!sessionId) return NO_TASK_LIST
       const needle = String(args.task)
       // Matched here rather than in SQL: a protected conversation's task text is stored encrypted.
       const box = chatBox(sessionId)
@@ -111,11 +131,13 @@ export function makeAgentTools(deps: AgentToolDeps): Tool[] {
     name: 'list_tasks',
     description: 'List the current task list with completion state.',
     tier: 'read',
-    parameters: schema({ session_id: str('Session id') }, ['session_id']),
-    async run(args) {
-      const tasks = all<TaskRow>('SELECT * FROM tasks WHERE chat_id = ? ORDER BY ord', String(args.session_id))
+    parameters: schema({}),
+    async run(_args, ctx) {
+      const sessionId = taskChat(ctx.sessionId)
+      if (!sessionId) return NO_TASK_LIST
+      const tasks = all<TaskRow>('SELECT * FROM tasks WHERE chat_id = ? ORDER BY ord', sessionId)
       if (!tasks.length) return 'No tasks recorded.'
-      const box = chatBox(String(args.session_id))
+      const box = chatBox(sessionId)
       return tasks.map((t) => `[${t.done ? 'x' : ' '}] ${box.open(t.text)}`).join('\n')
     }
   }
@@ -128,7 +150,13 @@ export function makeAgentTools(deps: AgentToolDeps): Tool[] {
       'for the current conversation.',
     tier: 'read',
     parameters: schema({ text: str('The fact to remember, in one sentence') }, ['text']),
-    async run(args) {
+    async run(args, ctx) {
+      // Notes outlive the conversation and are shown to every later one, so a turn that is only
+      // allowed to read (plan mode, a planning sample) leaves them alone.
+      if (ctx.readOnly) return 'Not saved: this turn is read-only. Say what is worth remembering in your reply, and save it once the user lets you act.'
+      if (allMemory().length >= MAX_NOTES) {
+        return `Not saved: ${MAX_NOTES} notes are already kept. Use recall to look through them and forget to replace or remove ones that no longer matter.`
+      }
       const entry = addMemory(String(args.text))
       return `Remembered: ${entry.text}`
     }
@@ -148,8 +176,8 @@ export function makeAgentTools(deps: AgentToolDeps): Tool[] {
 
   const forget: Tool = {
     name: 'forget',
-    description: 'Delete or replace a saved memory by id.',
-    tier: 'read',
+    description: 'Delete or replace a saved memory by id. Asks the user first.',
+    tier: 'write',
     parameters: schema(
       { id: str('Memory id'), replace_with: str('New text; omit to delete'), confirm: bool('Confirm deletion') },
       ['id']
@@ -168,7 +196,7 @@ export function makeAgentTools(deps: AgentToolDeps): Tool[] {
        */
       // Accepts the string too: a model whose template stringifies its arguments should not have
       // its explicit confirmation read as a refusal.
-      if (args.confirm !== true && args.confirm !== 'true') {
+      if (!asBool(args.confirm)) {
         return `Not deleted. Call forget again with confirm=true to remove memory ${args.id}, or pass replace_with to edit it instead.`
       }
       deleteMemory(String(args.id))

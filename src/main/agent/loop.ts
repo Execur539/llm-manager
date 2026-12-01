@@ -612,7 +612,8 @@ export class Agent extends EventEmitter {
       vision: !!llama.loaded?.model.caps.vision,
       settings: { hfToken: this.opts.hfToken },
       secrets,
-      displayArgs: call.args
+      displayArgs: call.args,
+      readOnly: this.opts.planMode || (this.opts.remote && !this.opts.remoteToolsEnabled)
     }
 
     /*

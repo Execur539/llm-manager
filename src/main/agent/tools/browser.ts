@@ -23,7 +23,7 @@ import { execFile, spawn } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Browser, BrowserContext, Page } from 'playwright-core'
 import type { Tool } from './base'
-import { schema, str, int, bool } from './base'
+import { schema, str, int, bool, asBool } from './base'
 import { chromiumExecutable } from '../../runtime/binaries'
 import { nativeImage } from 'electron'
 import { TOOL_OUTPUT_DIR } from '../../storage/paths'
@@ -549,7 +549,7 @@ const attach: Tool = {
     restart: bool('Close and reopen the browser if that is what it takes. Ask the user before setting this.')
   }),
   async run(args) {
-    return attachBrowser({ browser: args.browser === undefined ? undefined : String(args.browser), restart: !!args.restart })
+    return attachBrowser({ browser: args.browser === undefined ? undefined : String(args.browser), restart: asBool(args.restart) })
   }
 }
 
@@ -649,8 +649,8 @@ const fillField: Tool = {
   ),
   async run(args) {
     const d = await current()
-    await d.fill(String(args.selector), String(args.text), !!args.submit)
-    return `Filled ${args.selector}${args.submit ? ' and submitted' : ''}. Now at ${await d.url()}`
+    await d.fill(String(args.selector), String(args.text), asBool(args.submit))
+    return `Filled ${args.selector}${asBool(args.submit) ? ' and submitted' : ''}. Now at ${await d.url()}`
   }
 }
 
@@ -665,7 +665,7 @@ const screenshotPage: Tool = {
     const d = await current()
     fs.mkdirSync(TOOL_OUTPUT_DIR, { recursive: true })
     const file = path.join(TOOL_OUTPUT_DIR, `page-${crypto.randomBytes(4).toString('hex')}.png`)
-    const buffer = await d.screenshot(Boolean(args.full_page))
+    const buffer = await d.screenshot(asBool(args.full_page))
     fs.writeFileSync(file, buffer)
 
     const text = `Saved screenshot of ${await d.url()} to ${file}`
