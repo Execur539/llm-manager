@@ -1594,6 +1594,10 @@ async function planQuickOnce(key: string, fresh: boolean): Promise<QuickPlanResu
  * message, in the same kind of number every turn reports.
  */
 async function measureConversation(key: string): Promise<{ tokens: number; pictures: number } | null> {
+  // The render reads what each message sent (the facts note above the words, the pictures) from the
+  // media cache. A conversation not yet restored in this process (a remove called directly, or by the
+  // remote client, or after eviction) would count without them, low, and still call itself exact.
+  await restoreConversationMedia(key.slice(key.indexOf(':') + 1), conversationMessages(key))
   const render = quickRenderer(key)
   if (!render) return null
   return countRender(render(), effortFields(lastEffort.get(key)), AbortSignal.timeout(QUICK_COUNT_BUDGET_MS))
