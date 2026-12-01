@@ -24,6 +24,7 @@ import {
 } from '../storage/paths'
 import { loadSettings } from '../storage/settings'
 import { logger } from '../log'
+import { errorMessage } from '@shared/format'
 
 export interface RelocationProposal {
   /** where the models are now */
@@ -284,7 +285,7 @@ export async function performMove(
     onProgress(done)
     return done
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
+    const message = errorMessage(err)
     if (sourceRemovalStarted) {
       // Every file was copied and size-verified; only the old folder could not be fully emptied
       // (a model still loaded, a file open elsewhere). Removal goes file by file, so some of the

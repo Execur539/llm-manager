@@ -28,6 +28,7 @@ import { TOOL_OUTPUT_DIR } from '../storage/paths'
 import { classifyAttachment, toDataUrl } from './repo'
 import { readOpen } from '../protect/keys'
 import { extractText } from '../rag/index'
+import { errorMessage } from '@shared/format'
 
 /**
  * How much of a document to inline.
@@ -1110,7 +1111,7 @@ export async function buildContent(
           media.push({ source: file, kind: 'video', stills: sampled.frames, note: sampled.note })
         }
       } catch (err) {
-        notes.push(`${path.basename(file)} could not be processed: ${err instanceof Error ? err.message : String(err)}`)
+        notes.push(`${path.basename(file)} could not be processed: ${errorMessage(err)}`)
       }
       continue
     }
@@ -1149,7 +1150,7 @@ export async function buildContent(
         )
       }
     } catch (err) {
-      notes.push(`${name} could not be read: ${err instanceof Error ? err.message : String(err)}`)
+      notes.push(`${name} could not be read: ${errorMessage(err)}`)
     }
   }
 

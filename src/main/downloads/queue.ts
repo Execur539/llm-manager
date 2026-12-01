@@ -17,6 +17,7 @@ import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { all, get, run } from '../storage/db'
 import { logger } from '../log'
+import { errorMessage } from '@shared/format'
 
 export type DownloadStatus =
   | 'queued'
@@ -398,7 +399,7 @@ class DownloadQueue extends EventEmitter {
        * registered controller, holding a slot forever.
        */
       void this.download(toItem(row)).catch((err) => {
-        const message = err instanceof Error ? err.message : String(err)
+        const message = errorMessage(err)
         logger.error('download', `${row.filename}: unexpected failure`, { message })
         if (this.active.get(row.id)) this.active.delete(row.id)
         this.speeds.delete(row.id)
@@ -536,7 +537,7 @@ class DownloadQueue extends EventEmitter {
         return { settled: true, error: '' }
       }
 
-      const message = err instanceof Error ? err.message : String(err)
+      const message = errorMessage(err)
 
       if (isLocalFsError(err)) {
         const text = `Could not write to disk: ${message}`
@@ -795,7 +796,7 @@ class DownloadQueue extends EventEmitter {
           continue
         }
 
-        const message = failure instanceof Error ? failure.message : String(failure)
+        const message = errorMessage(failure)
         failures = part.done > before ? 1 : failures + 1
         const refused = /HTTP 4\d\d/.test(message) && !/HTTP (408|425|429)/.test(message)
         if (refused || failures >= PART_ATTEMPTS) throw failure

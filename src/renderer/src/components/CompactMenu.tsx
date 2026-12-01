@@ -14,6 +14,7 @@ import { createPortal } from 'react-dom'
 import { invoke } from '../lib/api'
 import { toast } from '../lib/store'
 import ConfirmDialog from './ConfirmDialog'
+import { errorMessage } from '@shared/format'
 
 interface QuickOption {
   level: number
@@ -99,7 +100,7 @@ export default function CompactMenu({
         setPlan(p)
       } else toast(p.message, 'info')
     } catch (err) {
-      toast(`Quick compact failed: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      toast(`Quick compact failed: ${errorMessage(err)}`, 'error')
     } finally {
       setWorking(false)
     }
@@ -115,7 +116,7 @@ export default function CompactMenu({
         r.ok ? 'success' : 'info'
       )
     } catch (err) {
-      toast(`Quick compact failed: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      toast(`Quick compact failed: ${errorMessage(err)}`, 'error')
     }
   }
 

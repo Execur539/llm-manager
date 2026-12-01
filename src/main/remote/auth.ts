@@ -23,6 +23,7 @@ import fs from 'node:fs'
 import { safeStorage } from 'electron'
 import { APPDATA_DIR, SECRETS_FILE } from '../storage/paths'
 import { logger } from '../log'
+import { errorMessage } from '@shared/format'
 
 interface Secrets {
   passwordHash?: string
@@ -63,7 +64,7 @@ function readSecrets(): Secrets {
 let lastUnreadableLog = 0
 
 function unreadable(err: unknown): never {
-  const reason = err instanceof Error ? err.message : String(err)
+  const reason = errorMessage(err)
   // Read on most requests; one line a minute is enough to show it in a diagnostics bundle.
   if (Date.now() - lastUnreadableLog > 60_000) {
     lastUnreadableLog = Date.now()

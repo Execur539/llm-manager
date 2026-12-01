@@ -28,6 +28,7 @@ import type {
   PlanDevice,
   VramSegments
 } from '@shared/types'
+import { formatBytes } from '@shared/format'
 
 const MB = 1024 * 1024
 const GB = 1024 * MB
@@ -1594,20 +1595,5 @@ export function planFit(
 }
 
 export function fmtBytes(n: number): string {
-  if (!Number.isFinite(n)) return '?'
-  // Mirrors the renderer's formatter, including the kilobyte step: without it anything under a
-  // megabyte printed as a raw byte count.
-  const units: [number, string, number][] = [
-    [1024 ** 4, 'TB', 2],
-    [GB, 'GB', 2],
-    [MB, 'MB', 0],
-    [1024, 'KB', 0]
-  ]
-  for (const [size, label, digits] of units) {
-    if (n >= size) {
-      const value = n / size
-      return `${value.toFixed(value >= 10 ? Math.max(0, digits - 1) : digits)} ${label}`
-    }
-  }
-  return `${Math.round(n)} B`
+  return Number.isFinite(n) ? formatBytes(n) : '?'
 }

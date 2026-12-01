@@ -6,6 +6,8 @@
  * cannot tell the difference, which is what keeps the two UIs from drifting.
  */
 
+import { errorMessage as messageOf, formatBytes } from '@shared/format'
+
 export type EventChannel = string
 
 interface DesktopApi {
@@ -47,7 +49,7 @@ export function cleanIpcError(raw: string): string {
 
 /** A caught value as text for the user, with the IPC wrapper removed. */
 export function errorMessage(err: unknown): string {
-  return cleanIpcError(err instanceof Error ? err.message : String(err))
+  return cleanIpcError(messageOf(err))
 }
 
 /**
@@ -177,23 +179,7 @@ export function displayModelName(file: string): string {
 export function fmtBytes(n: number | null | undefined): string {
   if (n === null || n === undefined || !Number.isFinite(n)) return '—'
   if (n < 0) return 'unknown'
-
-  // Every step down to bytes. Without a kilobyte step, anything under a megabyte printed as a
-  // raw byte count — "438009 B" where "428 KB" was meant.
-  const units: [number, string, number][] = [
-    [1024 ** 4, 'TB', 2],
-    [1024 ** 3, 'GB', 2],
-    [1024 ** 2, 'MB', 0],
-    [1024, 'KB', 0]
-  ]
-  for (const [size, label, digits] of units) {
-    if (n >= size) {
-      const value = n / size
-      // Keep large numbers from carrying meaningless precision: 12.34 GB, but 1.23 GB.
-      return `${value.toFixed(value >= 10 ? Math.max(0, digits - 1) : digits)} ${label}`
-    }
-  }
-  return `${Math.round(n)} B`
+  return formatBytes(n)
 }
 
 /** One decimal, with a trailing ".0" dropped: 1.5, 32. */

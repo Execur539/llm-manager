@@ -2,14 +2,20 @@
  * End-to-end load test, run inside Electron so it exercises the real code paths:
  * library scan -> capability detection -> auto-fit -> llama-server spawn -> generation
  * -> tool call -> unload. Nothing here is mocked.
+ *
+ * Needs Electron and a real model in <project>/LLMManagerModels; not part of `npm test`. Bundle it,
+ * then run the bundle with Electron (LLMM_PROJECT overrides the project folder):
+ *
+ *   npx esbuild scripts/manual/load-test.ts --bundle --platform=node --format=cjs --external:electron --external:node:sqlite --alias:@shared=./src/shared --outfile=scripts/built/load-test.cjs
+ *   npx electron scripts/built/load-test.cjs
  */
 import { app } from 'electron'
 import path from 'node:path'
-import { scanLibrary } from '../src/main/models/library'
-import { detectHardware, refreshFreeVram } from '../src/main/hardware/gpu'
-import { planFit, DEFAULT_CONSTRAINTS, fmtBytes, verifyPrediction } from '../src/main/autofit/engine'
-import { llama } from '../src/main/runtime/llama'
-import { missingBinaries } from '../src/main/runtime/binaries'
+import { scanLibrary } from '../../src/main/models/library'
+import { detectHardware, refreshFreeVram } from '../../src/main/hardware/gpu'
+import { planFit, DEFAULT_CONSTRAINTS, fmtBytes } from '../../src/main/autofit/engine'
+import { llama } from '../../src/main/runtime/llama'
+import { missingBinaries } from '../../src/main/runtime/binaries'
 
 // Explicit so the harness works regardless of where Electron resolves the app path.
 const PROJECT = process.env.LLMM_PROJECT ?? app.getAppPath()
@@ -64,8 +70,9 @@ async function main(): Promise<void> {
   const nvidiaActual = after.gpus.filter((g) => g.vendor === 'nvidia').map((_, i) => actual[i])
   console.log(`   predicted: ${plan.predictedVramPerGpu.map(fmtBytes).join(' + ')}`)
   console.log(`   actual:    ${nvidiaActual.map(fmtBytes).join(' + ')}`)
-  const v = verifyPrediction(plan, nvidiaActual)
-  console.log(`   worst ratio: ${v.worstRatio.toFixed(2)}x  ${v.suggestion ?? '(within margin)'}`)
+  // A reading of zero means the measurement failed, not that the model used no memory.
+  const ratios = plan.predictedVramPerGpu.flatMap((p, i) => (p > 0 && (nvidiaActual[i] ?? 0) > 0 ? [nvidiaActual[i] / p] : []))
+  console.log(`   worst ratio: ${ratios.length ? `${Math.max(...ratios).toFixed(2)}x` : 'not measured'}`)
 
   hr('6. Generation')
   let text = ''

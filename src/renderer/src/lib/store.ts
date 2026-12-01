@@ -640,19 +640,6 @@ export function select(kind: 'chat' | 'agent', id: string | null): void {
   emitChange()
 }
 
-/**
- * Discard buffered messages for an id without applying them.
- *
- * Used after loading history from the database, which is authoritative — the main process
- * persists a message before it emits it, so anything buffered is already in what we just read.
- */
-export function dropPending(id: string): void {
-  if (state.pending[id]?.length) {
-    state.pending[id] = []
-    emitChange()
-  }
-}
-
 // ---------------------------------------------------------------- subscriptions
 
 /**

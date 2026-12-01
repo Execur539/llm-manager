@@ -87,8 +87,6 @@ export const CHAT_TOOLS: ToolDefinition[] = [
   }
 ]
 
-export const CHAT_TOOL_NAMES = new Set(CHAT_TOOLS.map((t) => t.name))
-
 export interface ChatToolContext {
   chatId: string
   pad: Scratchpad

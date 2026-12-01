@@ -16,6 +16,7 @@ import type { AgentMessage } from '@shared/types'
 import { fmtBytes, invoke, on } from '../lib/api'
 import { toast, useStream } from '../lib/store'
 import Icon from './Icon'
+import { errorMessage } from '@shared/format'
 
 /** Marks the exact point a save reached inside a reply's text, so the edge can be split there. */
 export const SAVE_POINT = '⁤'
@@ -208,7 +209,7 @@ export function SaveStateButton({
       if (!r.ok) toast(r.why, 'info')
       else if (r.already) toast('Already saved: nothing has been said since the last save.', 'info')
     } catch (err) {
-      toast(`Could not save: ${err instanceof Error ? err.message : String(err)}`, 'error')
+      toast(`Could not save: ${errorMessage(err)}`, 'error')
     } finally {
       setAsking((now) => (now === key ? null : now))
     }

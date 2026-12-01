@@ -29,6 +29,7 @@
     "pack:portable": "npm run pack:dir && npm run verify:packaged && node scripts/make-portable.mjs",
     "dist": "npm run pack:installer && npm run pack:portable",
     "test:e2e": "node scripts/e2e/run.mjs",
+    "test:launcher": "node scripts/launcher-check.mjs",
     "verify:packaged": "node scripts/e2e/verify-packaged.mjs",
     "verify:portable": "node scripts/e2e/verify-portable.mjs",
     "make-icon": "node scripts/make-icon.mjs"

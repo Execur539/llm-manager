@@ -29,9 +29,9 @@ import { missingComponentMessage } from '../../../shared/vendor'
 import { nativeImage } from 'electron'
 import { TOOL_OUTPUT_DIR } from '../../storage/paths'
 import { BidiSession } from './browser-bidi'
+import { sleep } from '../../util/sleep'
 
 const exec = promisify(execFile)
-const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 /** A wait that Stop ends: resolves when the time is up or the signal fires, whichever is first. */
 function sleepUnlessStopped(ms: number, signal: AbortSignal): Promise<boolean> {

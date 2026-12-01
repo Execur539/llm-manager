@@ -27,7 +27,16 @@ export const FAILURE_MARKER = 'update-failed.txt'
 /** Where an install in progress is recorded, relative to the app's userData directory. */
 export const PENDING_FILE = 'update-pending.json'
 
-/** The portable exe's name, stable across versions since 1.0, so shortcuts to it keep working. */
+/**
+ * The portable exe's name, stable across versions since 1.0, so shortcuts to it keep working.
+ *
+ * Naming convention, deliberate and not to be "tidied": the product name is "LLM Manager" (with a
+ * space) wherever a person reads it, and in `LLM Manager.exe`; the same name without the
+ * space is for folders and file names that code and shortcuts depend on (`LLMManager` for the
+ * cache and app data, `LLMManagerModels` beside the exe); and `LLM-Manager-portable.exe` uses a
+ * hyphen because it is a release asset, where a space would turn into a dot in the download URL.
+ * Renaming any of them breaks existing installs and shortcuts.
+ */
 export const PORTABLE_EXE_NAME = 'LLM-Manager-portable.exe'
 
 /** The unpacked app's exe, and the stub that stands in for it once its folder is cleaned up. */
@@ -321,6 +330,7 @@ export async function replaceWithRetry(
       await opts.rename(staged, target)
       return true
     } catch {
+      // Not util/sleep: this module imports only node: modules, so a test can load it on its own.
       if (attempt < tries - 1) await new Promise((resolve) => setTimeout(resolve, delay))
     }
   }

@@ -13,6 +13,7 @@ import { detectReasoning, NO_REASONING } from './reasoning'
 import { draftModuleInfo, pickDraftModule, type DraftModuleInfo } from './draft-module'
 import { APPDATA_DIR } from '../storage/paths'
 import { logger } from '../log'
+import { errorMessage } from '@shared/format'
 
 const INDEX_FILE = path.join(APPDATA_DIR, 'model-index.json')
 
@@ -386,7 +387,7 @@ export async function scanLibrary(roots: string | readonly string[]): Promise<Mo
         quantLabel: quantFromFilename(path.basename(file)),
         mixedQuant: false,
         tags: [],
-        error: err instanceof Error ? err.message : String(err)
+        error: errorMessage(err)
       }
     }
 
@@ -407,7 +408,7 @@ export async function scanLibrary(roots: string | readonly string[]): Promise<Mo
   try {
     await saveIndex(nextIndex)
   } catch (err) {
-    logger.warn('library', 'could not save the model index; the next scan will re-read the models', { error: err instanceof Error ? err.message : String(err) })
+    logger.warn('library', 'could not save the model index; the next scan will re-read the models', { error: errorMessage(err) })
   }
   return records
 }

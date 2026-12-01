@@ -29,6 +29,7 @@ import crypto from 'node:crypto'
 import type { ToolDefinition } from '@shared/types'
 import type { ChatMessage } from './llama'
 import { isSealedFile, openFile, sealFile } from '../protect/cipher'
+import { errorMessage } from '@shared/format'
 
 /** What decides how a conversation renders: its messages and everything else the template sees. */
 export interface StateRequest {
@@ -519,7 +520,7 @@ export async function saveState(o: {
     return await writeState(o, prefix, media)
   } catch (err) {
     clearPartials(o.dir, o.key)
-    return { ok: false, why: err instanceof Error ? err.message : String(err) }
+    return { ok: false, why: errorMessage(err) }
   }
 }
 
@@ -555,7 +556,7 @@ export async function saveAsIs(o: {
     return await writeState(o, prefix, media)
   } catch (err) {
     clearPartials(o.dir, o.key)
-    return { ok: false, why: err instanceof Error ? err.message : String(err) }
+    return { ok: false, why: errorMessage(err) }
   }
 }
 
@@ -750,6 +751,6 @@ export async function restoreState(o: {
     fs.renameSync(touched, metaPath(o.dir, o.key))
     return { ok: true, meta: used }
   } catch (err) {
-    return { ok: false, why: err instanceof Error ? err.message : String(err) }
+    return { ok: false, why: errorMessage(err) }
   }
 }
