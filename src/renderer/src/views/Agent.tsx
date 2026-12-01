@@ -207,7 +207,6 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
     const effort = sendableChoice(loaded?.caps?.reasoning, stream.reasoning[effortId] ?? null)
     void invoke('agent:warm', activeId ?? undefined, effort).catch(() => undefined)
     // Once per model, not per conversation: clicking into a conversation covers the rest.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadedPath])
 
   const refreshSessions = async (): Promise<void> => {

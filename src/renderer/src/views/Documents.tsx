@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { fmtBytes, invoke, on } from '../lib/api'
+import { errorMessage, fmtBytes, invoke, on } from '../lib/api'
 import { isActivateKey, isPlainEnter } from '../lib/keys'
 import ConfirmDialog from '../components/ConfirmDialog'
 import EmptyState from '../components/EmptyState'
@@ -35,7 +35,11 @@ export default function Documents(): JSX.Element {
   const [hits, setHits] = useState<{ filename: string; text: string; score: number }[]>([])
 
   const refresh = async (): Promise<void> => {
-    setCollections(await invoke<Collection[]>('rag:collections'))
+    try {
+      setCollections(await invoke<Collection[]>('rag:collections'))
+    } catch (err) {
+      setError(errorMessage(err))
+    }
   }
 
   useEffect(() => {
@@ -59,7 +63,12 @@ export default function Documents(): JSX.Element {
   const loadDocs = async (collectionId: string): Promise<void> => {
     setActiveId(collectionId)
     setHits([])
-    setDocuments(await invoke<DocumentRecord[]>('rag:documents', { collectionId }))
+    try {
+      setDocuments(await invoke<DocumentRecord[]>('rag:documents', { collectionId }))
+    } catch (err) {
+      setDocuments([])
+      setError(errorMessage(err))
+    }
   }
 
   // Protected, unlocked or locked: the list says so, and the open collection is read again.
@@ -70,7 +79,6 @@ export default function Documents(): JSX.Element {
         void refresh()
         if (d.id === activeId) void loadDocs(d.id)
       }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [activeId]
   )
 
@@ -78,8 +86,38 @@ export default function Documents(): JSX.Element {
 
   const create = async (): Promise<void> => {
     if (!newName.trim()) return
-    await invoke('rag:create-collection', newName.trim())
-    setNewName('')
+    setError(null)
+    try {
+      await invoke('rag:create-collection', newName.trim())
+      setNewName('')
+    } catch (err) {
+      // The name stays in the box so it can be corrected rather than typed again.
+      setError(errorMessage(err))
+    }
+    await refresh()
+  }
+
+  const removeDocument = async (id: string): Promise<void> => {
+    if (!activeId) return
+    setError(null)
+    try {
+      await invoke('rag:delete-document', id)
+    } catch (err) {
+      setError(errorMessage(err))
+    }
+    await loadDocs(activeId)
+  }
+
+  const deleteCollection = async (): Promise<void> => {
+    if (!activeId) return
+    setError(null)
+    try {
+      await invoke('rag:delete-collection', activeId)
+      setActiveId(null)
+      setDocuments([])
+    } catch (err) {
+      setError(errorMessage(err))
+    }
     await refresh()
   }
 
@@ -90,8 +128,10 @@ export default function Documents(): JSX.Element {
     try {
       await invoke('rag:ingest', { collectionId: activeId })
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     } finally {
+      // These report their own failures, so nothing here can throw past the progress reset.
+
       setProgress(null)
       await loadDocs(activeId)
       await refresh()
@@ -104,7 +144,7 @@ export default function Documents(): JSX.Element {
     try {
       setHits(await invoke('rag:retrieve', query, { collectionId: activeId }))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     }
   }
 
@@ -117,7 +157,7 @@ export default function Documents(): JSX.Element {
       </p>
 
       {error && (
-        <div className="card bad-card">
+        <div className="card bad-card" role="alert">
           <span className="badge bad">error</span> {error}
         </div>
       )}
@@ -207,10 +247,7 @@ export default function Documents(): JSX.Element {
                     </div>
                     <button
                       className="danger"
-                      onClick={async () => {
-                        await invoke('rag:delete-document', d.id)
-                        await loadDocs(activeId)
-                      }}
+                      onClick={() => void removeDocument(d.id)}
                     >
                       Remove
                     </button>
@@ -263,13 +300,7 @@ export default function Documents(): JSX.Element {
         onCancel={() => setConfirmDeleteCollection(false)}
         onConfirm={() => {
           setConfirmDeleteCollection(false)
-          void (async () => {
-            if (!activeId) return
-            await invoke('rag:delete-collection', activeId)
-            setActiveId(null)
-            setDocuments([])
-            await refresh()
-          })()
+          void deleteCollection()
         }}
       />
     </>

@@ -215,6 +215,17 @@ export default function Settings({
     }
   }
 
+  /** Run a button's action and say why when it fails, rather than leaving a rejection unhandled. */
+  const attempt = async (what: string, action: () => Promise<void>): Promise<boolean> => {
+    try {
+      await action()
+      return true
+    } catch (err) {
+      setInfo(`Could not ${what}: ${errorMessage(err)}`)
+      return false
+    }
+  }
+
   // Small models only: one near the size of a chat model would take the time it exists to save.
   const helperChoices = models
     .filter((m) => m.arch && !m.error && m.bytes <= 8 * 1024 ** 3)
@@ -842,7 +853,14 @@ export default function Settings({
                   <div className="setting-label">Approvals</div>
                 </div>
                 <div className="setting-control">
-                  <button onClick={async () => { await invoke('agent:clear-permission-rules'); setInfo('Remembered approvals cleared.') }}>
+                  <button
+                    onClick={() =>
+                      void attempt('clear the remembered approvals', async () => {
+                        await invoke('agent:clear-permission-rules')
+                        setInfo('Remembered approvals cleared.')
+                      })
+                    }
+                  >
                     Clear remembered approvals
                   </button>
                 </div>
@@ -995,7 +1013,7 @@ export default function Settings({
                     {s.connected ? `${s.tools.length} tools: ${s.tools.slice(0, 5).join(', ')}${s.tools.length > 5 ? '…' : ''}` : s.error ?? 'not connected'}
                   </div>
                 </div>
-                <button onClick={async () => { await invoke('mcp:remove', s.id); await refresh() }}>Remove</button>
+                <button onClick={() => void attempt('remove that server', async () => { await invoke('mcp:remove', s.id) }).then(refresh)}>Remove</button>
               </div>
             ))}
             {!mcp.length && <div className="empty" style={{ fontSize: 12 }}>No MCP servers configured.</div>}
@@ -1007,23 +1025,28 @@ export default function Settings({
               <button
                 onClick={async () => {
                   if (!mcpName || !mcpCommand) return
-                  await invoke('mcp:add', {
-                    name: mcpName,
-                    transport: 'stdio',
-                    command: mcpCommand,
-                    args: mcpArgs.split(/\s+/).filter(Boolean),
-                    enabled: true
+                  // The boxes are only emptied once the server is saved, so a refusal leaves what was typed.
+                  const added = await attempt('add that server', async () => {
+                    await invoke('mcp:add', {
+                      name: mcpName,
+                      transport: 'stdio',
+                      command: mcpCommand,
+                      args: mcpArgs.split(/\s+/).filter(Boolean),
+                      enabled: true
+                    })
                   })
-                  setMcpName('')
-                  setMcpCommand('')
-                  setMcpArgs('')
-                  await invoke('mcp:connect')
+                  if (added) {
+                    setMcpName('')
+                    setMcpCommand('')
+                    setMcpArgs('')
+                    await attempt('start the MCP servers', async () => { await invoke('mcp:connect') })
+                  }
                   await refresh()
                 }}
               >
                 Add
               </button>
-              <button onClick={async () => { await invoke('mcp:connect'); await refresh() }}>Reconnect all</button>
+              <button onClick={() => void attempt('reconnect the MCP servers', async () => { await invoke('mcp:connect') }).then(refresh)}>Reconnect all</button>
             </div>
           </div>
 
@@ -1036,7 +1059,7 @@ export default function Settings({
             {memory.map((m) => (
               <div className="row row-card" key={m.id}>
                 <div style={{ flex: 1, minWidth: 0 }}>{m.text}</div>
-                <button onClick={async () => { await invoke('agent:memory-delete', m.id); await refresh() }}>Forget</button>
+                <button onClick={() => void attempt('forget that', async () => { await invoke('agent:memory-delete', m.id) }).then(refresh)}>Forget</button>
               </div>
             ))}
             {!memory.length && <div className="empty" style={{ fontSize: 12 }}>Nothing remembered yet.</div>}
@@ -1056,7 +1079,7 @@ export default function Settings({
                     <strong>{l.name}</strong>
                     <span className="dim"> · {l.username || 'no username'}{l.url ? ` · ${l.url}` : ''}</span>
                   </div>
-                  <button onClick={async () => { await invoke('credentials:delete', l.name); await refresh() }}>Delete</button>
+                  <button onClick={() => void attempt('delete that login', async () => { await invoke('credentials:delete', l.name) }).then(refresh)}>Delete</button>
                 </div>
               ))}
               {!logins.length && <div className="empty" style={{ fontSize: 12 }}>No logins saved yet.</div>}

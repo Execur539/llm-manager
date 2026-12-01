@@ -109,6 +109,14 @@ function renderList(
       )
       i = j
     }
+    // An ordered list that does not begin at 1 says so ("3. c" renders as 3, not 1).
+    if (Tag === 'ol' && block.start !== 1) {
+      return (
+        <ol className="md-list" start={block.start}>
+          {children}
+        </ol>
+      )
+    }
     return <Tag className="md-list">{children}</Tag>
   }
   const top = block.items.filter((it) => it.depth === 0).length ? 0 : Math.min(...block.items.map((it) => it.depth))

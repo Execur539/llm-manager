@@ -10,7 +10,7 @@
 
 import { useCallback, useRef, useState } from 'react'
 import type { AttachmentInfo } from '@shared/types'
-import { invoke, fmtBytes, isDesktop } from '../lib/api'
+import { errorMessage, invoke, fmtBytes, isDesktop } from '../lib/api'
 import { toast } from '../lib/store'
 import Icon, { type IconName } from './Icon'
 
@@ -73,7 +73,7 @@ export function useAttachments(): {
     try {
       merge((await invoke<AttachmentInfo[]>('attachments:pick')) ?? [])
     } catch (err) {
-      toast(`Could not attach: ${String(err)}`, 'error')
+      toast(`Could not attach: ${errorMessage(err)}`, 'error')
     } finally {
       setBusy(false)
     }
@@ -112,7 +112,7 @@ export function useAttachments(): {
 
         merge(described)
       } catch (err) {
-        toast(`Could not attach: ${String(err)}`, 'error')
+        toast(`Could not attach: ${errorMessage(err)}`, 'error')
       } finally {
         setBusy(false)
       }

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { send } from '../lib/api'
+import { errorMessage, invoke, send } from '../lib/api'
 import { isPlainEnter } from '../lib/keys'
-import { dismissQuestion, useStream } from '../lib/store'
+import { clearQuestions, dismissQuestion, toast, useStream } from '../lib/store'
+import { useModal } from '../lib/useModal'
 
 /**
  * The agent asking the user something, mid-turn.
@@ -20,6 +21,9 @@ export default function QuestionPrompt(): JSX.Element | null {
   const current = questionQueue[0]
   const [draft, setDraft] = useState('')
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const modalRef = useRef<HTMLDivElement>(null)
+  // Focus stays inside the dialog; there is no Escape, for the reason given at the buttons below.
+  useModal(modalRef, !!current, { initialFocus: '[data-testid="question-input"]', key: current?.id })
 
   // A fresh question starts from an empty box, and the box takes focus.
   useEffect(() => {
@@ -39,9 +43,15 @@ export default function QuestionPrompt(): JSX.Element | null {
     setDraft('')
   }
 
+  // The overlay covers the Stop button behind it, so the way out has to be offered here.
+  function stopTurn(): void {
+    clearQuestions()
+    void invoke('agent:stop').catch((err: unknown) => toast(`Could not stop: ${errorMessage(err)}`, 'error'))
+  }
+
   return (
     <div className="overlay" data-testid="question-overlay">
-      <div className="modal" role="dialog" aria-modal="true" aria-label="The agent has a question">
+      <div className="modal" ref={modalRef} role="dialog" aria-modal="true" aria-label="The agent has a question">
         <h2>
           <span>A question</span>
           <span className="badge">agent</span>
@@ -86,6 +96,9 @@ export default function QuestionPrompt(): JSX.Element | null {
             * turn is the way out, and that settles the question from the main process.
             */}
           <span className="faint tiny-note">The agent is waiting. Stop the turn if you would rather not answer.</span>
+          <button className="danger" onClick={stopTurn} data-testid="question-stop">
+            Stop the turn
+          </button>
           <button className="primary" onClick={() => answer(draft)} disabled={!draft.trim()} data-testid="question-send">
             Answer
           </button>

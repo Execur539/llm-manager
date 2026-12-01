@@ -4,7 +4,7 @@ Thanks for looking. This is a one-person project, so small, focused changes get 
 
 ## Setup
 
-You need Windows, Node 22 and npm. The app is Electron + React + TypeScript (electron-vite).
+You need Windows, Node 22.13 or newer and npm. The app is Electron + React + TypeScript (electron-vite).
 
 ```bash
 git clone https://github.com/Execur539/llm-manager.git
@@ -23,7 +23,7 @@ need any of them.
 
 ```bash
 npm run typecheck        # main/preload and renderer tsconfigs
-npm test                 # about 800 assertions over the pure logic, runs under plain Node
+npm test                 # over 1,500 assertions over the pure logic, runs under plain Node
 ```
 
 CI runs the same two commands on every push and pull request. `npm run test:e2e` drives the real

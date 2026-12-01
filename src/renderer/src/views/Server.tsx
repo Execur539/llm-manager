@@ -36,6 +36,11 @@ const ENDPOINTS: { method: 'GET' | 'POST'; path: string; note?: string }[] = [
   { method: 'GET', path: '/health' }
 ]
 
+/** Copy text, rejecting where there is no clipboard (the remote page over plain http has none). */
+function copyText(text: string): Promise<void> {
+  return navigator.clipboard ? navigator.clipboard.writeText(text) : Promise.reject(new Error('no clipboard'))
+}
+
 export default function ServerView(): JSX.Element {
   const [status, setStatus] = useState<ServerStatus>({ running: false, port: null })
   const [requests, setRequests] = useState<RequestEntry[]>([])
@@ -53,6 +58,7 @@ export default function ServerView(): JSX.Element {
   const [copied, setCopied] = useState(false)
   const [keyCopied, setKeyCopied] = useState(false)
   const [confirmReplace, setConfirmReplace] = useState(false)
+  const [confirmClear, setConfirmClear] = useState(false)
 
   useEffect(() => {
     void invoke<ServerStatus>('server:status').then(setStatus).catch(() => undefined)
@@ -119,6 +125,16 @@ export default function ServerView(): JSX.Element {
     }
   }
 
+  const clearKey = async (): Promise<void> => {
+    try {
+      await invoke('server:clear-key')
+      setApiKey(null)
+      setStatus(await invoke<ServerStatus>('server:status'))
+    } catch (err) {
+      setError(errorMessage(err))
+    }
+  }
+
   const baseUrl = `http://127.0.0.1:${status.port ?? port}/v1`
 
   return (
@@ -152,9 +168,13 @@ export default function ServerView(): JSX.Element {
           <button
             className="ghost tiny"
             onClick={() => {
-              void navigator.clipboard.writeText(baseUrl)
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
+              void copyText(baseUrl).then(
+                () => {
+                  setCopied(true)
+                  setTimeout(() => setCopied(false), 1500)
+                },
+                () => setError('Could not copy the address; select it and copy by hand.')
+              )
             }}
           >
             {copied ? 'Copied' : 'Copy'}
@@ -209,7 +229,7 @@ export default function ServerView(): JSX.Element {
                 <button
                   className="ghost tiny"
                   onClick={() => {
-                    void navigator.clipboard.writeText(apiKey).then(
+                    void copyText(apiKey).then(
                       () => {
                         setKeyCopied(true)
                         setTimeout(() => setKeyCopied(false), 1500)
@@ -228,14 +248,7 @@ export default function ServerView(): JSX.Element {
                 {status.hasApiKey ? 'Replace' : 'Generate'}
               </button>
               {(apiKey || status.hasApiKey) && (
-                <button
-                  className="ghost"
-                  onClick={async () => {
-                    await invoke('server:clear-key')
-                    setApiKey(null)
-                    setStatus(await invoke<ServerStatus>('server:status'))
-                  }}
-                >
+                <button className="ghost" onClick={() => setConfirmClear(true)} data-testid="server-key-clear">
                   Clear
                 </button>
               )}
@@ -271,6 +284,19 @@ export default function ServerView(): JSX.Element {
           void generateKey()
         }}
         onCancel={() => setConfirmReplace(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmClear}
+        title="Remove the API key?"
+        body="With no key, any program on this computer can use the API without presenting one. If network access is on, the server listens on this computer only until a new key is generated."
+        confirmLabel="Remove key"
+        danger
+        onConfirm={() => {
+          setConfirmClear(false)
+          void clearKey()
+        }}
+        onCancel={() => setConfirmClear(false)}
       />
 
       <div className="card">

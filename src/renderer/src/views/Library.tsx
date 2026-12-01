@@ -494,7 +494,7 @@ export default function Library({
       // The decision is made and acted on; leaving it open would hold a dialog over the result.
       setSelected(null)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -511,7 +511,7 @@ export default function Library({
       if (selected?.id === m.id) setSelected(null)
       await onRefresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     }
   }
 
@@ -540,7 +540,7 @@ export default function Library({
         }
         for (const f of r.failed) toast(`${f.file}: ${f.error}`, 'error')
       })
-      .catch((err: unknown) => toast(`Import failed: ${String(err)}`, 'error'))
+      .catch((err: unknown) => toast(`Import failed: ${errorMessage(err)}`, 'error'))
   }
   const addFolder = (): void => {
     void invoke<{ added: string | null; coveredBy?: string; folders: string[] }>('library:add-folder')
@@ -553,7 +553,7 @@ export default function Library({
           toast(`That folder is already covered by ${r.coveredBy}.`, 'info')
         }
       })
-      .catch((err: unknown) => toast(`Could not add the folder: ${String(err)}`, 'error'))
+      .catch((err: unknown) => toast(`Could not add the folder: ${errorMessage(err)}`, 'error'))
   }
   const cleanPartials = (): void => {
     void invoke<{ removed: number; bytes: number }>('library:clean-partials')
@@ -567,7 +567,7 @@ export default function Library({
           'success'
         )
       })
-      .catch((err: unknown) => toast(`Clean-up failed: ${String(err)}`, 'error'))
+      .catch((err: unknown) => toast(`Clean-up failed: ${errorMessage(err)}`, 'error'))
   }
 
   const favourites = models.filter((m) => m.favourite).length

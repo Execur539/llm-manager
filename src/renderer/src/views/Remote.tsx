@@ -34,13 +34,13 @@ export default function RemoteView(): JSX.Element {
   }
 
   useEffect(() => {
-    void refresh()
+    void refresh().catch((err: unknown) => setError(errorMessage(err)))
     void invoke<{ agent: { remoteToolsEnabled: boolean } }>('settings:get')
       .then((s) => setRemoteTools(s.agent.remoteToolsEnabled))
       .catch((err: unknown) => setError(errorMessage(err)))
     const off = on<{ url: string | null }>('remote:status', (s) => {
       setUrl(s.url)
-      void refresh()
+      void refresh().catch((err: unknown) => setError(errorMessage(err)))
     })
     return off
   }, [])

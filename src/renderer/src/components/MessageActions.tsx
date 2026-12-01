@@ -33,9 +33,6 @@ export default function MessageActions({
 
   // Copying is silent and instant, so the tick is the only sign it worked.
   useEffect(() => () => clearTimeout(timer.current), [])
-  // The row is re-hidden on mouseleave by the hover CSS; if it is shown again later for a
-  // different reason, a stale confirm step should not still be sitting there armed.
-  useEffect(() => () => setConfirming(false), [])
 
   const copy = (): void => {
     onCopy()

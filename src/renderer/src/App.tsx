@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import type { HardwareSnapshot, ModelCapabilities, ModelRecord } from '@shared/types'
-import { invoke, on, isDesktop, displayModelName, fmtContext } from './lib/api'
+import { errorMessage, invoke, on, isDesktop, displayModelName, fmtContext } from './lib/api'
+import { toast } from './lib/store'
 import Dashboard from './views/Dashboard'
 import Library from './views/Library'
 import Discover from './views/Discover'
@@ -169,7 +170,7 @@ export default function App(): JSX.Element {
         setModels(await invoke<ModelRecord[]>('library:scan'))
         setLoaded(await invoke<LoadedModel | null>('model:status'))
       } catch (err) {
-        setBanner(err instanceof Error ? err.message : String(err))
+        setBanner(errorMessage(err))
       }
     })()
 
@@ -270,8 +271,12 @@ export default function App(): JSX.Element {
                 className="model-chip-action"
                 title="Unload the model and free its memory"
                 onClick={async () => {
-                  await invoke('model:unload')
-                  await refreshLoaded()
+                  try {
+                    await invoke('model:unload')
+                  } catch (err) {
+                    toast(`Could not unload the model: ${errorMessage(err)}`, 'error')
+                  }
+                  await refreshLoaded().catch(() => undefined)
                 }}
               >
                 Unload

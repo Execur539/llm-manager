@@ -107,6 +107,7 @@ export default function MessageEditor({
             onChange={(e) => setThought(e.target.value)}
             onKeyDown={keys}
             spellCheck={false}
+            aria-label="Thought process"
             data-testid="edit-reasoning"
           />
         </div>
@@ -124,6 +125,7 @@ export default function MessageEditor({
           value={body}
           onChange={(e) => setBody(e.target.value)}
           onKeyDown={keys}
+          aria-label={reasoning !== undefined ? 'Reply' : 'Message'}
           data-testid="edit-content"
         />
       </div>

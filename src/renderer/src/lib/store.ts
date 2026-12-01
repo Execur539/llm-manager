@@ -266,7 +266,7 @@ function emitChange(): void {
   snapshot = {
     partial: { ...state.partial },
     promptProgress: { ...state.promptProgress },
- mediaStage: { ...state.mediaStage },
+    mediaStage: { ...state.mediaStage },
     context: { ...state.context },
     compacting: { ...state.compacting },
     summaryUpto: { ...state.summaryUpto },
@@ -303,8 +303,13 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener)
 }
 
+/** The current state, for code that is not a component (and for checking the store without a DOM). */
+export function streamSnapshot(): StreamState {
+  return snapshot
+}
+
 export function useStream(): StreamState {
-  return useSyncExternalStore(subscribe, () => snapshot)
+  return useSyncExternalStore(subscribe, streamSnapshot)
 }
 
 // ---------------------------------------------------------------- mutations
@@ -378,6 +383,17 @@ export function clearQuestions(): void {
   if (!state.questionQueue.length) return
   state.questionQueue = []
   emitChange()
+}
+
+/**
+ * A turn that has ended asks nothing more. There is one agent turn at a time, and the main process
+ * settles whatever it was awaiting when the turn ends, so a question or permission prompt still
+ * queued here belongs to nothing — left in place it would cover the app with a dialog whose
+ * answer goes nowhere, and one that could only be dismissed by answering it.
+ */
+function endPrompts(): void {
+  if (state.questionQueue.length) state.questionQueue = []
+  if (state.permissionQueue.length) state.permissionQueue = []
 }
 
 /**
@@ -951,6 +967,7 @@ function wire(): void {
     const id = typeof payload === 'string' ? activeId : payload.sessionId || activeId
     state.running[id] = false
     delete state.extending[id]
+    endPrompts()
     emitChange()
   })
 
@@ -961,6 +978,7 @@ function wire(): void {
     delete state.notices[id]
     state.running[id] = false
     delete state.extending[id]
+    endPrompts()
     emitChange()
   })
 

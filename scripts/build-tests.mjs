@@ -58,6 +58,4 @@ await build({
   }
 })
 
-// RAG chunking is worth testing but the module imports Electron-bound code; extract the
-// pure pieces by bundling with the electron import stubbed out.
 console.log('test bundles built')
