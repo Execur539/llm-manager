@@ -53,7 +53,7 @@ function migrations() {
 /** The statement `appendMessage` actually runs, so this tests the app's SQL and not a copy. */
 function appendMessageSql() {
   const src = fs.readFileSync(path.join(ROOT, 'src/main/chat/repo.ts'), 'utf8')
-  const m = /run\(\s*`(INSERT INTO messages[\s\S]*?)`/.exec(src)
+  const m = /(?:run|prepare)\(\s*`(INSERT INTO messages[\s\S]*?)`/.exec(src)
   if (m) return { sql: m[1], replace: false }
   const legacy = /run\(\s*'(INSERT OR REPLACE INTO messages[^']*)'/.exec(src)
   if (legacy) return { sql: legacy[1], replace: true }
@@ -100,6 +100,17 @@ check('re-storing the message keeps its attachments', after === 1,
   `${before} before, ${after} after — the cascade fired`)
 check('re-storing the message does update it',
   db.prepare("SELECT content FROM messages WHERE id='m1'").get().content === 'second write, same id')
+
+console.log('\nanother chat cannot take a message by reusing its id')
+db.prepare("INSERT INTO chats (id, title, kind, created_at, updated_at) VALUES ('c2','t2','agent',0,0)").run()
+storeMessage('m2', 'belongs to c1')
+// The ids are minted from a millisecond clock, so two chats sending at once can mint the same one.
+const clash = db.prepare(insert.sql).run('m2', 'c2', 'user', 'from c2', null, null, null, null, null, 2)
+const row = db.prepare("SELECT chat_id, content FROM messages WHERE id='m2'").get()
+check("the second chat's write is refused (no row changed)", Number(clash.changes) === 0, `changes ${clash.changes}`)
+check('the first chat keeps its message', row.chat_id === 'c1' && row.content === 'belongs to c1', JSON.stringify(row))
+storeMessage('m2', 'c1 revises it')
+check('the owning chat can still revise it', db.prepare("SELECT content FROM messages WHERE id='m2'").get().content === 'c1 revises it')
 
 console.log('\nan attachment cannot precede its message')
 let threw = false

@@ -21,6 +21,7 @@ import { spawn } from 'node:child_process'
 import type { ContentPart } from '../runtime/llama'
 import type { ModelCapabilities } from '@shared/types'
 import { planVideo, chooseTimestamps, type VideoDetail } from './video-plan'
+import { safeSlice } from './quick-compact'
 import { runtimeBinary } from '../runtime/binaries'
 import { TOOL_OUTPUT_DIR } from '../storage/paths'
 import { classifyAttachment, toDataUrl } from './repo'
@@ -110,24 +111,43 @@ function ffprobePath(): string | null {
   return fs.existsSync(p) ? p : null
 }
 
-/** Run a bundled tool, returning its output, with a hard ceiling on how long it may take. */
-function runTool(exe: string, args: string[], timeoutMs: number): Promise<{ stdout: string; stderr: string }> {
+/**
+ * Run a bundled tool, returning its output, with a hard ceiling on how long it may take.
+ *
+ * `code` is the exit code, or null when the tool never ran or was killed; `failure` then says
+ * why, so a caller that finds nothing produced can name the cause instead of guessing.
+ */
+function runTool(
+  exe: string,
+  args: string[],
+  timeoutMs: number
+): Promise<{ stdout: string; stderr: string; code: number | null; failure: string | null }> {
   return new Promise((resolve) => {
     const child = spawn(exe, args, { windowsHide: true })
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
+    let timedOut = false
+    const timer = setTimeout(() => {
+      timedOut = true
+      child.kill('SIGKILL')
+    }, timeoutMs)
     let stdout = ''
     let stderr = ''
     child.stdout?.on('data', (d: Buffer) => (stdout += d.toString()))
     // Read stderr rather than letting it fill: ffmpeg reports frame metadata there, and an
     // unread pipe that fills stops the child dead.
     child.stderr?.on('data', (d: Buffer) => (stderr += d.toString()))
-    child.on('close', () => {
+    child.on('close', (code) => {
       clearTimeout(timer)
-      resolve({ stdout, stderr })
+      const last = stderr.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).pop()
+      const failure = timedOut
+        ? `${path.basename(exe)} timed out after ${Math.round(timeoutMs / 1000)} s`
+        : code !== 0
+          ? `${path.basename(exe)} exited with code ${code}${last ? `: ${last}` : ''}`
+          : null
+      resolve({ stdout, stderr, code, failure })
     })
-    child.on('error', () => {
+    child.on('error', (err) => {
       clearTimeout(timer)
-      resolve({ stdout: '', stderr: '' })
+      resolve({ stdout: '', stderr: '', code: null, failure: `${path.basename(exe)} could not be run: ${err.message}` })
     })
   })
 }
@@ -643,7 +663,7 @@ async function extractSample(
     )
   }
 
-  await runTool(exe, args, 600_000)
+  const ran = await runTool(exe, args, 600_000)
 
   const read = async (dir: string, prefix: string): Promise<string[]> => {
     try {
@@ -656,7 +676,18 @@ async function extractSample(
     }
   }
 
-  return { frames: await read(videoDir, 'frame-'), stills: await read(stillDir, 'still-') }
+  const frames = await read(videoDir, 'frame-')
+  /*
+   * No frames means ffmpeg failed or is missing, not that the video was empty.
+   *
+   * This used to carry on with an empty list, so the user was told the video had been processed
+   * and the model was sent nothing to look at. Thrown here, where the exit status and stderr are
+   * to hand; the caller reports it as "could not be processed" and attaches nothing.
+   */
+  if (!frames.length) {
+    throw new Error(ran.failure ?? `ffmpeg produced no frames from ${path.basename(file)}`)
+  }
+  return { frames, stills: await read(stillDir, 'still-') }
 }
 
 /** A leading `crop=` stage for the filter chain, or nothing when the whole frame is in use. */
@@ -1168,7 +1199,7 @@ export async function buildContent(
       }
 
       const truncated = trimmed.length > MAX_DOC_CHARS
-      const body = truncated ? trimmed.slice(0, MAX_DOC_CHARS) : trimmed
+      const body = truncated ? safeSlice(trimmed, 0, MAX_DOC_CHARS) : trimmed
       const lang = LANGUAGE_BY_EXT[path.extname(file).toLowerCase()] ?? ''
 
       parts.push({

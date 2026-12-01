@@ -18,6 +18,8 @@ import path from 'node:path'
 import crypto from 'node:crypto'
 import { spawn, ChildProcess } from 'node:child_process'
 import net from 'node:net'
+import zlib from 'node:zlib'
+import { safeSlice } from '../chat/quick-compact'
 import { all, get, run, transaction } from '../storage/db'
 import {
   LockedError,
@@ -54,6 +56,9 @@ export interface RetrievedChunk {
 
 // ---------------------------------------------------------------- embedding server
 
+const EMBED_BATCH = 32
+const EMBED_REQUEST_TIMEOUT_MS = 120_000
+
 /**
  * A dedicated llama-server for the embedding model. Separate from the chat runtime so a
  * chat-model hot-swap does not tear down RAG mid-query.
@@ -64,8 +69,8 @@ class EmbeddingService {
   private starting: Promise<number> | null = null
   private modelPath: string | null = null
 
-  async ensure(backend: Backend, overridePath?: string): Promise<number> {
-    const wanted = overridePath ?? embeddingModelPath()
+  async ensure(backend: Backend): Promise<number> {
+    const wanted = embeddingModelPath()
     if (this.port && this.child && this.modelPath === wanted) return this.port
     if (this.starting) return this.starting
 
@@ -73,7 +78,7 @@ class EmbeddingService {
       await this.stop()
       if (!fs.existsSync(wanted)) {
         throw new Error(
-          `No embedding model at ${wanted}. Run \`npm run fetch-vendor\` or set a different embedding model in Settings.`
+          `The bundled embedding model is missing (expected at ${wanted}). Run \`npm run fetch-vendor\` in a development checkout, or reinstall the app.`
         )
       }
 
@@ -85,6 +90,10 @@ class EmbeddingService {
       const useMock = process.env.LLMM_MOCK_LLAMA === '1'
       const exe = useMock ? process.execPath : llamaServerPath(backend)
       const mockScript = process.env.LLMM_MOCK_SCRIPT ?? ''
+      // Said here, in words, rather than surfacing later as a bare spawn ENOENT.
+      if (!fs.existsSync(exe)) {
+        throw new Error(`The llama-server needed for document search is missing (expected at ${exe}).`)
+      }
 
       const child = spawn(
         exe,
@@ -121,14 +130,33 @@ class EmbeddingService {
       child.stdout?.on('data', capture)
       child.stderr?.on('data', capture)
 
+      /*
+       * Neither handler may touch a newer child's state.
+       *
+       * An old server exiting after a restart used to clear the new one's port, and a failed
+       * spawn raised an 'error' event that nothing here was listening for.
+       */
+      let spawnError: Error | null = null
+      child.once('error', (err) => {
+        spawnError = err
+        if (this.child === child) {
+          this.child = null
+          this.port = null
+        }
+      })
       child.on('exit', () => {
-        this.child = null
-        this.port = null
+        if (this.child === child) {
+          this.child = null
+          this.port = null
+        }
       })
 
       let healthy = false
       const deadline = Date.now() + 120000
       while (Date.now() < deadline) {
+        if (spawnError) {
+          throw new Error(`The embedding server could not be started: ${(spawnError as Error).message}`)
+        }
         if (child.exitCode !== null) {
           throw new Error(`Embedding server exited (${child.exitCode})\n${log.slice(-1000)}`)
         }
@@ -168,21 +196,35 @@ class EmbeddingService {
     }
   }
 
-  async embed(texts: string[], backend: Backend, overridePath?: string): Promise<number[][]> {
-    const port = await this.ensure(backend, overridePath)
+  /**
+   * Embed texts in batches, so a large document is never one enormous request.
+   *
+   * `onProgress` is told how many texts are done after each batch, and `signal` stops the work
+   * between batches (and inside a request). Each request also has its own time limit: a server
+   * that accepted the connection and then stalled used to hold ingestion open for ever.
+   */
+  async embed(
+    texts: string[],
+    backend: Backend,
+    opts: { signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {}
+  ): Promise<number[][]> {
+    opts.signal?.throwIfAborted()
+    const port = await this.ensure(backend)
     const out: number[][] = []
-    // Batch so a large document doesn't produce one enormous request.
-    const BATCH = 32
-    for (let i = 0; i < texts.length; i += BATCH) {
-      const slice = texts.slice(i, i + BATCH)
+    for (let i = 0; i < texts.length; i += EMBED_BATCH) {
+      opts.signal?.throwIfAborted()
+      const slice = texts.slice(i, i + EMBED_BATCH)
+      const limit = AbortSignal.timeout(EMBED_REQUEST_TIMEOUT_MS)
       const res = await fetch(`http://127.0.0.1:${port}/v1/embeddings`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input: slice })
+        body: JSON.stringify({ input: slice }),
+        signal: opts.signal ? AbortSignal.any([opts.signal, limit]) : limit
       })
       if (!res.ok) throw new Error(`Embedding request failed: HTTP ${res.status}`)
       const json = (await res.json()) as { data: { embedding: number[] }[] }
       out.push(...json.data.map((d) => d.embedding))
+      opts.onProgress?.(Math.min(i + slice.length, texts.length), texts.length)
     }
     return out
   }
@@ -224,11 +266,6 @@ export const embeddings = new EmbeddingService()
 // ---------------------------------------------------------------- extraction
 
 /**
- * Extract text from a document.
- * PDF handling is deliberately simple: pull text objects out of the raw stream. It copes with
- * ordinary text PDFs and gives up honestly on scanned ones rather than returning noise.
- */
-/**
  * The most this will read into memory.
  *
  * Nothing capped it, and both callers hand it whatever the user picked: attaching a multi-gigabyte
@@ -249,6 +286,15 @@ async function refuseIfHuge(file: string): Promise<void> {
   }
 }
 
+/**
+ * Extract text from a document.
+ *
+ * Plain text is decoded by its byte-order mark (UTF-8, UTF-16 either way) and refused when it
+ * looks like a binary. PDF handling is deliberately simple, with no layout or font handling: it
+ * reads the text-showing operators out of the page content, inflating compressed streams first.
+ * It copes with ordinary text PDFs and gives up honestly on scanned ones rather than returning
+ * noise.
+ */
 export async function extractText(file: string): Promise<string> {
   const ext = path.extname(file).toLowerCase()
   await refuseIfHuge(file)
@@ -261,52 +307,148 @@ export async function extractText(file: string): Promise<string> {
     )
   }
 
-  const buf = await fsp.readFile(file)
+  return decodeTextFile(await fsp.readFile(file), path.basename(file))
+}
+
+/**
+ * The text in a file's bytes.
+ *
+ * The byte-order mark is read first, because UTF-16 is full of zero bytes and the binary check
+ * below would refuse it, and because a UTF-8 mark is not part of the text. Only data with no
+ * mark is tested for being binary.
+ */
+export function decodeTextFile(buf: Buffer, name = 'the file'): string {
+  if (buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) return buf.toString('utf8', 3)
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.toString('utf16le', 2, 2 + ((buf.length - 2) & ~1))
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    // Big-endian: swap each pair of bytes into the order Node decodes. Copied, so the input is untouched.
+    const swapped = Buffer.from(buf.subarray(2, 2 + ((buf.length - 2) & ~1))).swap16()
+    return swapped.toString('utf16le')
+  }
+
   // Reject binaries rather than embedding garbage.
   const sample = buf.subarray(0, 4096)
   const nullBytes = sample.filter((b) => b === 0).length
   if (nullBytes > sample.length * 0.01) {
-    throw new Error(`${path.basename(file)} looks like a binary file, not text.`)
+    throw new Error(`${name} looks like a binary file, not text.`)
   }
   return buf.toString('utf8')
 }
 
 async function extractPdf(file: string): Promise<string> {
-  const buf = await fsp.readFile(file)
-  const raw = buf.toString('latin1')
-
-  const pieces: string[] = []
-  // Text-showing operators: (string) Tj and [(a) -250 (b)] TJ
-  const tjRe = /\((?:\\.|[^\\()])*\)\s*Tj/g
-  const tjArrayRe = /\[((?:\s*\((?:\\.|[^\\()])*\)\s*-?[\d.]*)+)\]\s*TJ/g
-
-  let m: RegExpExecArray | null
-  while ((m = tjArrayRe.exec(raw)) !== null) {
-    const inner = m[1].match(/\((?:\\.|[^\\()])*\)/g) ?? []
-    pieces.push(inner.map(unescapePdfString).join(''))
-  }
-  while ((m = tjRe.exec(raw)) !== null) {
-    const s = m[0].match(/\((?:\\.|[^\\()])*\)/)?.[0]
-    if (s) pieces.push(unescapePdfString(s))
-  }
-
-  const text = pieces.join(' ').replace(/\s+/g, ' ').trim()
+  const text = pdfText(await fsp.readFile(file))
   if (text.length < 40) {
     throw new Error(
-      `Could not extract text from ${path.basename(file)}. It may be a scanned PDF, which needs OCR.`
+      `Could not extract text from ${path.basename(file)}. It may be a scanned PDF, which needs OCR, ` +
+        'or use fonts whose text this simple reader cannot decode.'
     )
   }
   return text
 }
 
-function unescapePdfString(s: string): string {
-  return s
-    .slice(1, -1)
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\([()\\])/g, '$1')
-    .replace(/\\(\d{1,3})/g, (_, oct) => String.fromCharCode(parseInt(oct, 8)))
+/** The most one inflated PDF stream may grow to; a larger one is skipped rather than allowed to fill memory. */
+const MAX_PDF_STREAM_BYTES = 64 * 1024 * 1024
+
+/** Streams whose contents are never page text: pictures, embedded fonts, and the file's own indexes. */
+const NOT_PAGE_TEXT = /\/Subtype\s*\/Image|\/Length1|\/Type\s*\/(?:XRef|ObjStm)/
+
+/**
+ * The raw PDF with its FlateDecode streams replaced by what they inflate to.
+ *
+ * Page content is compressed in almost every PDF written today, and the text operators are not
+ * visible until it is inflated. Each stream is attempted on its own, so one that is damaged or
+ * uses another filter is left as it was instead of failing the file.
+ */
+function inflatePdfStreams(raw: string): string {
+  return raw.replace(/stream\r?\n([\s\S]*?)\r?\nendstream/g, (whole, body: string, offset: number) => {
+    const before = raw.slice(Math.max(0, offset - 1024), offset)
+    const dict = before.slice(before.lastIndexOf('endobj') + 1)
+    if (!/\/FlateDecode/.test(dict) || NOT_PAGE_TEXT.test(dict)) return whole
+    try {
+      return zlib
+        .inflateSync(Buffer.from(body, 'latin1'), { maxOutputLength: MAX_PDF_STREAM_BYTES })
+        .toString('latin1')
+    } catch {
+      return whole
+    }
+  })
+}
+
+const PDF_LITERAL = String.raw`\((?:\\[\s\S]|[^\\()])*\)`
+const PDF_HEX = String.raw`<[0-9A-Fa-f\s]*>`
+const PDF_STRING = `(?:${PDF_LITERAL}|${PDF_HEX})`
+/**
+ * Text-showing operators, in the one pattern so matches come back in document order:
+ * `(string) Tj`, and `[(a) -250 (b)] TJ` where the numbers are adjustments between pieces.
+ */
+const PDF_SHOW = new RegExp(
+  // The lookahead stops a run of digits being split into several numbers, which would make a
+  // failed match take exponential time.
+  `(${PDF_STRING})\\s*Tj|\\[((?:\\s*(?:${PDF_STRING}|-?[\\d.]+(?![\\d.])))*)\\s*\\]\\s*TJ`,
+  'g'
+)
+
+/** Text from a PDF's bytes, or an empty string when there is none to be found. */
+export function pdfText(buf: Buffer): string {
+  const content = inflatePdfStreams(buf.toString('latin1'))
+  const pieces: string[] = []
+  for (const m of content.matchAll(PDF_SHOW)) {
+    if (m[1] !== undefined) {
+      pieces.push(decodePdfString(m[1]))
+      continue
+    }
+    let line = ''
+    for (const item of m[2].match(new RegExp(`${PDF_STRING}|-?[\\d.]+`, 'g')) ?? []) {
+      // A large backwards adjustment is how a PDF writes a space between words.
+      if (/^-?[\d.]+$/.test(item)) {
+        if (Number(item) <= -200) line += ' '
+      } else line += decodePdfString(item)
+    }
+    pieces.push(line)
+  }
+  return pieces.join(' ').replace(/\s+/g, ' ').trim()
+}
+
+/** One PDF string, literal `(...)` or hexadecimal `<...>`, as text. */
+function decodePdfString(s: string): string {
+  const body = s.slice(1, -1)
+  if (s.startsWith('<')) {
+    const hex = body.replace(/\s+/g, '')
+    const bytes = Buffer.from(hex.length % 2 ? `${hex}0` : hex, 'hex')
+    return fromPdfBytes(bytes)
+  }
+  return fromPdfBytes(Buffer.from(unescapePdfString(body), 'latin1'))
+}
+
+/**
+ * Bytes as text: UTF-16 when the string says so, otherwise one character per byte.
+ *
+ * Without the font's own character map the bytes of a hex string may be glyph numbers rather
+ * than characters. A string that decodes mostly to control characters is that, and is dropped
+ * instead of being added to the text as noise.
+ */
+function fromPdfBytes(bytes: Buffer): string {
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return Buffer.from(bytes.subarray(2, 2 + ((bytes.length - 2) & ~1))).swap16().toString('utf16le')
+  }
+  const text = bytes.toString('latin1')
+  // eslint-disable-next-line no-control-regex
+  const control = (text.match(/[\u0000-\u0008\u000e-\u001f\u007f]/g) ?? []).length
+  return control > text.length / 4 ? '' : text
+}
+
+/** The escapes in a PDF literal string, resolved in one pass so an escaped backslash is never read twice. */
+function unescapePdfString(body: string): string {
+  const named: Record<string, string> = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' }
+  return body.replace(/\\(?:([nrtbf])|([0-7]{1,3})|(\r\n|\r|\n)|([\s\S]))/g, (_m, esc, oct, eol, other) => {
+    if (esc) return named[esc]
+    if (oct) return String.fromCharCode(parseInt(oct, 8) & 0xff)
+    // A backslash before a line break only continues the line.
+    if (eol) return ''
+    return other
+  })
 }
 
 // ---------------------------------------------------------------- chunking
@@ -337,12 +479,12 @@ export function chunkText(text: string): string[] {
       push()
       // A single huge paragraph gets a sliding window.
       for (let i = 0; i < para.length; i += CHUNK_CHARS - OVERLAP_CHARS) {
-        chunks.push(para.slice(i, i + CHUNK_CHARS).trim())
+        chunks.push(safeSlice(para, i, i + CHUNK_CHARS).trim())
       }
       continue
     }
     if (current.length + para.length + 2 > CHUNK_CHARS) {
-      const tail = current.slice(-OVERLAP_CHARS)
+      const tail = safeSlice(current, -OVERLAP_CHARS)
       push()
       current = `${tail}\n\n${para}`
     } else {
@@ -426,13 +568,17 @@ function boxOfDocument(collectionId: string | null | undefined, chatId: string |
   return plainBox()
 }
 
-/** Ingest one file: extract, chunk, embed, store. */
+/**
+ * Ingest one file: extract, chunk, embed, store.
+ *
+ * `onProgress` hears how many chunks are embedded after each batch; aborting `signal` stops
+ * before the next batch, and nothing is stored for a document that did not finish.
+ */
 export async function ingestDocument(
   file: string,
   backend: Backend,
   target: { collectionId?: string; chatId?: string },
-  embeddingModelOverride?: string,
-  onProgress?: (done: number, total: number) => void
+  opts: { onProgress?: (done: number, total: number) => void; signal?: AbortSignal } = {}
 ): Promise<DocumentRecord> {
   // Checked before the work of reading and embedding it, which could not be stored at the end.
   const box = boxOfDocument(target.collectionId, target.chatId)
@@ -442,11 +588,10 @@ export async function ingestDocument(
   const chunks = chunkText(text)
   if (!chunks.length) throw new Error(`No usable text found in ${path.basename(file)}`)
 
-  const vectors = await embeddings.embed(chunks, backend, embeddingModelOverride)
+  const vectors = await embeddings.embed(chunks, backend, { signal: opts.signal, onProgress: opts.onProgress })
   if (vectors.length !== chunks.length) {
     throw new Error(`Embedding count mismatch: ${vectors.length} vectors for ${chunks.length} chunks`)
   }
-  onProgress?.(chunks.length, chunks.length)
 
   const docId = crypto.randomBytes(8).toString('hex')
   const dim = vectors[0]?.length ?? 0
@@ -542,11 +687,11 @@ export async function retrieve(
   backend: Backend,
   scope: { collectionId?: string; chatId?: string },
   k = 6,
-  embeddingModelOverride?: string
+  signal?: AbortSignal
 ): Promise<RetrievedChunk[]> {
   // Asked of a locked collection: said plainly rather than answered from nothing.
   if (scope.collectionId && isLocked({ kind: 'collection', id: scope.collectionId })) throw new LockedError('collection')
-  const [queryVector] = await embeddings.embed([query], backend, embeddingModelOverride)
+  const [queryVector] = await embeddings.embed([query], backend, { signal })
   if (!queryVector) return []
 
   const where: string[] = []
@@ -596,13 +741,22 @@ export async function retrieve(
       const box = boxes.get(ref) ?? boxOfDocument(r.collection_id, r.chat_id)
       boxes.set(ref, box)
       if (box.locked) return []
+      /*
+       * Only vectors of the query's own length are scored.
+       *
+       * A vector from another embedding model lives in a different space, so comparing it over
+       * whatever length the two share gives a number that means nothing and ranks as if it did.
+       * Such a chunk is left out of the results until its document is added again.
+       */
+      const vector = fromBlob(box.openBlob(r.vector), r.dim)
+      if (vector.length !== q.length) return []
       return [
         {
           documentId: r.document_id,
           filename: box.open(r.filename),
           ord: r.ord,
           text: box.open(r.text),
-          score: cosine(q, fromBlob(box.openBlob(r.vector), r.dim))
+          score: cosine(q, vector)
         }
       ]
     })
