@@ -1,3 +1,5 @@
+> Dated build log (2026-08-23), kept for history. It is not kept up to date; see the [README](../README.md) for the current state.
+
 # Build status — 2026-08-23 (session 2)
 
 Honest account of what exists. The spec is in [plan.md](plan.md); this tracks reality against it.
