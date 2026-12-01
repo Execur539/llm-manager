@@ -41,7 +41,12 @@ let server
 let closeDb = () => {}
 try {
   await build({
-    entryPoints: { rag: path.join(ROOT, 'src/main/rag/index.ts'), db: path.join(ROOT, 'src/main/storage/db.ts') },
+    entryPoints: {
+      rag: path.join(ROOT, 'src/main/rag/index.ts'),
+      db: path.join(ROOT, 'src/main/storage/db.ts'),
+      repo: path.join(ROOT, 'src/main/chat/repo.ts'),
+      keys: path.join(ROOT, 'src/main/protect/keys.ts')
+    },
     splitting: true,
     outdir: work,
     bundle: true,
@@ -53,6 +58,9 @@ try {
   })
   const rag = await import(pathToFileURL(path.join(work, 'rag.js')).href)
   closeDb = (await import(pathToFileURL(path.join(work, 'db.js')).href)).closeDb
+  const repo = await import(pathToFileURL(path.join(work, 'repo.js')).href)
+  const keys = await import(pathToFileURL(path.join(work, 'keys.js')).href)
+  const db = await import(pathToFileURL(path.join(work, 'db.js')).href)
   const wellFormed = (s) => s.isWellFormed()
 
   // ------------------------------------------------------------------ text files
@@ -112,6 +120,23 @@ try {
   check('no chunk holds half an emoji', chunks.every(wellFormed), chunks.filter((c) => !wellFormed(c)).length + ' bad')
   const paragraphs = Array.from({ length: 3 }, (_, i) => `${'x'.repeat(1590)}😀`.repeat(1) + i).join('\n\n')
   check('the overlap between paragraph chunks is not cut mid-emoji', rag.chunkText(paragraphs).every(wellFormed))
+
+  const contained = (list) => list.some((c, i) => list.some((o, j) => i !== j && o.includes(c)))
+  const window = rag.chunkText(Array.from({ length: 2900 }, (_, i) => String.fromCharCode(97 + ((i * 7 + (i >> 4)) % 26))).join(''))
+  check('a paragraph that ends inside a window gets no redundant tail chunk', window.length === 2 && !contained(window), window.map((c) => c.length).join(','))
+  const mixedParas = [
+    'a'.repeat(1590),
+    'b'.repeat(900),
+    'c'.repeat(1599),
+    'd'.repeat(700),
+    'e'.repeat(1500),
+    'f'.repeat(1600),
+    'g'.repeat(40)
+  ].join('\n\n')
+  const mixedChunks = rag.chunkText(mixedParas)
+  check('no chunk passes the size cap, whatever overlap is carried', mixedChunks.every((c) => c.length <= 1600), mixedChunks.map((c) => c.length).join(','))
+  check('and none of the text is lost', ['a', 'b', 'c', 'd', 'e', 'f', 'g'].every((ch) => mixedChunks.some((c) => c.includes(ch))))
+  check('nothing at all gives no chunks', rag.chunkText('').length === 0 && rag.chunkText(' \n\n \t ').length === 0)
 
   // ------------------------------------------------------------------ the embedding server
   console.log('embedding server start-up')
@@ -184,6 +209,32 @@ try {
   dim = 3
   const all = await rag.retrieve('Paragraph 3', 'cpu', { collectionId: collection.id }, 500)
   check('a chunk whose vector has another length is not scored', !all.some((h) => h.filename === 'other.txt') && all.length === first.chunks, `${all.length} results`)
+  check('each hit comes back with its filename and text, best first', all[0].filename === 'doc.txt' && all[0].text.startsWith('Paragraph') && all.every((h, i) => i === 0 || h.score <= all[i - 1].score))
+  check('the top few are the front of the full ranking', JSON.stringify(hits) === JSON.stringify(all.slice(0, 5)))
+
+  console.log("a conversation's own documents")
+  const chat = repo.createChat({ title: 'docs' })
+  const chatDoc = path.join(work, 'chat-doc.txt')
+  fs.writeFileSync(chatDoc, 'Notes that belong to one conversation only.')
+  await rag.ingestDocument(chatDoc, 'cpu', { chatId: chat.id })
+  const chatHits = await rag.retrieve('notes', 'cpu', { chatId: chat.id }, 5)
+  check("a conversation's document is retrieved by its chat", chatHits.length === 1 && chatHits[0].filename === 'chat-doc.txt')
+  const count = (table) => db.get(`SELECT COUNT(*) AS n FROM ${table}`).n
+  const chunksBefore = count('chunks')
+  repo.deleteChat(chat.id)
+  check('deleting the conversation deletes its documents', db.get('SELECT COUNT(*) AS n FROM documents WHERE chat_id = ?', chat.id).n === 0)
+  check('and their chunks and vectors', count('chunks') === chunksBefore - 1 && count('embeddings') === count('chunks'))
+  check("a collection's documents are untouched by it", rag.listDocuments({ collectionId: collection.id }).length === 2)
+
+  const locked = repo.createChat({ title: 'locked' })
+  keys.setRecord({ kind: 'chat', id: locked.id }, { v: 1, pw: {} })
+  let lockedErr = ''
+  try {
+    await rag.retrieve('notes', 'cpu', { chatId: locked.id }, 5)
+  } catch (err) {
+    lockedErr = err?.name ?? String(err)
+  }
+  check('asking a locked conversation is refused plainly, not answered with nothing', lockedErr === 'LockedError', lockedErr)
 } finally {
   server?.close()
   closeDb()

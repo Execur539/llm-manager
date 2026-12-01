@@ -480,13 +480,17 @@ export function chunkText(text: string): string[] {
       // A single huge paragraph gets a sliding window.
       for (let i = 0; i < para.length; i += CHUNK_CHARS - OVERLAP_CHARS) {
         chunks.push(safeSlice(para, i, i + CHUNK_CHARS).trim())
+        // The window that reaches the end is the last: another would sit wholly inside it.
+        if (i + CHUNK_CHARS >= para.length) break
       }
       continue
     }
     if (current.length + para.length + 2 > CHUNK_CHARS) {
-      const tail = safeSlice(current, -OVERLAP_CHARS)
+      // The carried overlap shrinks to what still fits beside this paragraph, so no chunk passes the cap.
+      const room = Math.min(OVERLAP_CHARS, CHUNK_CHARS - para.length - 2)
+      const tail = room > 0 ? safeSlice(current, -room) : ''
       push()
-      current = `${tail}\n\n${para}`
+      current = tail ? `${tail}\n\n${para}` : para
     } else {
       current = current ? `${current}\n\n${para}` : para
     }
@@ -610,9 +614,9 @@ export async function ingestDocument(
       st.size,
       Date.now()
     )
-    chunks.forEach((chunkText, i) => {
+    chunks.forEach((piece, i) => {
       const chunkId = `${docId}-${i}`
-      run('INSERT INTO chunks (id, document_id, ord, text, tokens) VALUES (?, ?, ?, ?, ?)', chunkId, docId, i, store.seal(chunkText), Math.ceil(chunkText.length / 4))
+      run('INSERT INTO chunks (id, document_id, ord, text, tokens) VALUES (?, ?, ?, ?, ?)', chunkId, docId, i, store.seal(piece), Math.ceil(piece.length / 4))
       run('INSERT INTO embeddings (chunk_id, dim, vector, embed_model) VALUES (?, ?, ?, ?)', chunkId, dim, store.sealBlob(toBlob(vectors[i])), 'bundled')
     })
   })
@@ -691,6 +695,8 @@ export async function retrieve(
 ): Promise<RetrievedChunk[]> {
   // Asked of a locked collection: said plainly rather than answered from nothing.
   if (scope.collectionId && isLocked({ kind: 'collection', id: scope.collectionId })) throw new LockedError('collection')
+  // A locked conversation on its own gets the same plain answer, not an empty list that reads as "nothing found".
+  if (!scope.collectionId && scope.chatId && isLocked({ kind: 'chat', id: scope.chatId })) throw new LockedError('chat')
   const [queryVector] = await embeddings.embed([query], backend, { signal })
   if (!queryVector) return []
 
@@ -715,17 +721,23 @@ export async function retrieve(
   if (!where.length) return []
   const clause = `WHERE ${where.join(' OR ')}`
 
+  /*
+   * Ranked on the vectors alone.
+   *
+   * The text of every chunk used to be read, and decrypted when protected, before anything was
+   * scored, only for all but `k` of them to be thrown away. Here only the vector is opened to
+   * rank, and the text and filename are fetched and opened for the winners.
+   */
   const rows = all<{
+    id: string
     document_id: string
     collection_id: string | null
     chat_id: string | null
-    filename: string
     ord: number
-    text: string
     dim: number
     vector: Uint8Array
   }>(
-    `SELECT c.document_id, d.collection_id, d.chat_id, d.filename, c.ord, c.text, e.dim, e.vector
+    `SELECT c.id, c.document_id, d.collection_id, d.chat_id, c.ord, e.dim, e.vector
      FROM chunks c
      JOIN embeddings e ON e.chunk_id = c.id
      JOIN documents d ON d.id = c.document_id
@@ -735,11 +747,15 @@ export async function retrieve(
 
   const q = new Float32Array(queryVector)
   const boxes = new Map<string, Box>()
-  return rows
+  const boxFor = (collectionId: string | null, chatId: string | null): Box => {
+    const key = `${collectionId ?? ''}/${chatId ?? ''}`
+    const box = boxes.get(key) ?? boxOfDocument(collectionId, chatId)
+    boxes.set(key, box)
+    return box
+  }
+  const ranked = rows
     .flatMap((r) => {
-      const ref = `${r.collection_id ?? ''}/${r.chat_id ?? ''}`
-      const box = boxes.get(ref) ?? boxOfDocument(r.collection_id, r.chat_id)
-      boxes.set(ref, box)
+      const box = boxFor(r.collection_id, r.chat_id)
       if (box.locked) return []
       /*
        * Only vectors of the query's own length are scored.
@@ -750,18 +766,20 @@ export async function retrieve(
        */
       const vector = fromBlob(box.openBlob(r.vector), r.dim)
       if (vector.length !== q.length) return []
-      return [
-        {
-          documentId: r.document_id,
-          filename: box.open(r.filename),
-          ord: r.ord,
-          text: box.open(r.text),
-          score: cosine(q, vector)
-        }
-      ]
+      return [{ row: r, score: cosine(q, vector) }]
     })
     .sort((a, b) => b.score - a.score)
     .slice(0, k)
+
+  return ranked.flatMap(({ row, score }) => {
+    const stored = get<{ text: string; filename: string }>(
+      'SELECT c.text, d.filename FROM chunks c JOIN documents d ON d.id = c.document_id WHERE c.id = ?',
+      row.id
+    )
+    if (!stored) return []
+    const box = boxFor(row.collection_id, row.chat_id)
+    return [{ documentId: row.document_id, filename: box.open(stored.filename), ord: row.ord, text: box.open(stored.text), score }]
+  })
 }
 
 /** Format retrieved context for injection, with sources the model can cite. */

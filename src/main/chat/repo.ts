@@ -272,6 +272,8 @@ export function titleState(id: string): { title: string; byUser: boolean; userTu
 }
 
 export function deleteChat(id: string): void {
+  // documents.chat_id has no foreign key, so the conversation's own documents (and, by cascade, their chunks and vectors) go by hand.
+  run('DELETE FROM documents WHERE chat_id = ?', id)
   run('DELETE FROM chats WHERE id = ?', id)
   forgetOwner({ kind: 'chat', id })
 }
