@@ -108,7 +108,7 @@ npm run dev
 ```
 
 `fetch-vendor` downloads the third-party binaries the app bundles — llama.cpp (CPU/Vulkan/CUDA),
-FFmpeg, cloudflared, Python, ripgrep, Chromium and an embedding model. It is roughly **1.5 GB** and
+FFmpeg, cloudflared, Python, ripgrep, Chromium and an embedding model. It is roughly **1.6 GB** and
 resumes if interrupted. You can skip it for work that does not need a runtime; the type-check and
 tests below do not use the binaries.
 
@@ -175,6 +175,7 @@ src/
 │   ├── api/          OpenAI + Anthropic endpoints, priority queue
 │   ├── remote/       auth, tunnel, DDNS, ACME, web server
 │   ├── chat/         persistence, multimodal message building
+│   ├── protect/ scratchpad/ ultra/
 │   ├── stats/ log/ update/ storage/
 │   └── bridge.ts     one handler map shared by desktop IPC and remote HTTP
 ├── preload/          the only renderer↔main surface

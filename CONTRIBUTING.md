@@ -10,7 +10,7 @@ You need Windows, Node 22 and npm. The app is Electron + React + TypeScript (ele
 git clone https://github.com/Execur539/llm-manager.git
 cd llm-manager
 npm install
-npm run fetch-vendor     # optional, about 1.5 GB: llama.cpp, FFmpeg, Python, Chromium, ...
+npm run fetch-vendor     # optional, about 1.6 GB: llama.cpp, FFmpeg, Python, Chromium, ...
 npm run dev
 ```
 
