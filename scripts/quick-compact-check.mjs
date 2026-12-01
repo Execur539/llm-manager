@@ -365,7 +365,7 @@ try {
   for (let seed = 1; seed <= 25; seed++) {
     const all = transcript(seed)
     if (all.length < 5 || faults(build(all, null).sent).length) continue
-    const last = all.length - 3
+    const last = all.length - 2
     for (let a = 0; a <= last; a++) {
       for (let la = 1; la <= 5; la++) {
         const specs = [{ v: 2, segments: [{ upto: all[a].id, level: la }] }]
@@ -425,7 +425,13 @@ try {
   const shown3 = qc.quickView(pics, { v: 2, segments: [{ upto: 'a10', level: 3 }] })
   check('what is not sent carries no attachments, so nothing counts them', !shown3.messages.find((m) => m.id === 'u1').attachments && shown3.dropSent.has('u1'))
 
-  check('the last two messages are never inside a stretch, whatever a spec says', qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-1).id, level: 4 }] }).length === 0 && qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-2).id, level: 4 }] }).length === 0 && qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-3).id, level: 4 }] }).length === 1)
+  check('the last message is never inside a stretch, whatever a spec says', qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-1).id, level: 4 }] }).length === 0 && qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-2).id, level: 4 }] }).length === 1 && qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-3).id, level: 4 }] }).length === 1)
+  // Rewind and regenerate: the last answer goes, the question is last, and the stretch planned to end just before it must still stand.
+  const planned = { v: 2, segments: [{ upto: messages.at(-9).id, level: 3 }, { upto: messages.at(-3).id, level: 5 }] }
+  const afterRewind = messages.slice(0, -1)
+  const standingAfter = qc.standing(afterRewind, planned)
+  check('removing the last answer after a plan keeps every stretch standing', qc.standing(messages, planned).length === 2 && standingAfter.length === 2, JSON.stringify(standingAfter))
+  check('and what is sent for it is the stretches and the question, the same as before', build(afterRewind, planned).sent.length < hist.rebuildHistory(afterRewind, { preserveReasoning: false }).length && faults(build(afterRewind, planned).sent).length === 0)
   const rewound = messages.slice(0, 17)
   const atEdit = build(rewound, { v: 2, segments: [{ upto: 'u3', level: 4 }] }).sent
   check('a question rewound to the end of a stretch is sent as the question, not as an account of itself', rewound.at(-1).id === 'u3' && atEdit.at(-1).role === 'user' && atEdit.at(-1).content === rewound.at(-1).content && !atEdit.some((m) => /ended without a written answer/.test(String(m.content))))

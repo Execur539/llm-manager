@@ -542,11 +542,14 @@ function shape(region: AgentMessage[], level: number, w: Wording): AgentMessage[
 
 /**
  * A spec's stretches that still stand: each ends at a message that exists, in order, after the
- * summary, and leaves the two most recent messages out.
+ * summary, and leaves the last message out.
  *
- * Planning keeps those two whatever they cost, but only when the spec is made. A rewind or an edit
- * can later leave a stretch ending on the very last message, the question waiting to be answered,
- * which would then be sent as an account of itself.
+ * Planning keeps the two most recent whatever they cost, but only when the spec is made. A rewind
+ * or an edit can later leave a stretch ending on the very last message, the question waiting to be
+ * answered, which would then be sent as an account of itself. A stretch ending one message earlier
+ * still stands: removing the last answer (rewind and regenerate) leaves the question last without
+ * changing what came before it, and dropping the stretch then would send all of it again, a larger
+ * request than the one the user was shown, and a prompt prefix that changes twice.
  */
 export function standing(all: AgentMessage[], spec: QuickSpec | null | undefined, skip = 0): { end: number; level: number }[] {
   const out: { end: number; level: number }[] = []
@@ -554,7 +557,7 @@ export function standing(all: AgentMessage[], spec: QuickSpec | null | undefined
   for (const seg of spec?.segments ?? []) {
     const end = all.findIndex((m) => m.id === seg.upto)
     // Rewound or deleted: this stretch and any after it no longer describe the conversation.
-    if (end === -1 || end > all.length - 3) break
+    if (end === -1 || end >= all.length - 1) break
     // Wholly behind the summary: nothing of it is sent.
     if (end < from) continue
     out.push({ end, level: Math.max(1, Math.min(QUICK_LEVELS, Math.round(seg.level))) })
