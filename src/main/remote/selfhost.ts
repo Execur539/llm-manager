@@ -10,6 +10,12 @@
  *
  * HTTP-01 needs port 80 reachable from the internet, which means the user must forward it.
  * The guidance for that is in the UI; the mechanics are here.
+ *
+ * What is stored where: the Let's Encrypt account key and the certificate's private key are plain
+ * files under certs/ in the app's data folder, protected by Windows file permissions only. They
+ * are not under DPAPI the way the password hash and saved tokens are (see auth.ts). Ordering a
+ * certificate accepts Let's Encrypt's subscriber agreement on the user's behalf (the
+ * `termsOfServiceAgreed` flag below), which is why the Remote view says so beside the button.
  */
 
 import fs from 'node:fs'
@@ -20,6 +26,9 @@ import { EventEmitter } from 'node:events'
 import acme from 'acme-client'
 import { APPDATA_DIR } from '../storage/paths'
 import { getFreednsToken } from './auth'
+import { logger } from '../log'
+import { createLock, writeFileAtomic } from './lock'
+import { remoteWeb } from './web'
 
 const CERT_DIR = path.join(APPDATA_DIR, 'certs')
 const ACCOUNT_KEY_FILE = path.join(CERT_DIR, 'account.key')
@@ -166,7 +175,7 @@ class CertificateManager extends EventEmitter {
       return await fsp.readFile(ACCOUNT_KEY_FILE)
     } catch {
       const key = await acme.crypto.createPrivateKey()
-      await fsp.writeFile(ACCOUNT_KEY_FILE, key)
+      await writeFileAtomic(ACCOUNT_KEY_FILE, key)
       return key
     }
   }
@@ -197,11 +206,21 @@ class CertificateManager extends EventEmitter {
     }
   }
 
+  /** One order at a time: the renewal timer and a user enabling remote access can both ask, and they share port 80. */
+  private readonly exclusive = createLock()
+
   /**
    * Issue or renew a certificate. Reuses a valid one unless `force`, so calling this on every
    * launch is cheap and safe.
+   *
+   * Orders run one after another. The challenge server on port 80 is shared, and the first
+   * caller to finish used to stop it from under a second order still waiting on Let's Encrypt.
    */
-  async obtain(domain: string, email: string, opts: { force?: boolean; staging?: boolean } = {}): Promise<CertificateInfo> {
+  obtain(domain: string, email: string, opts: { force?: boolean; staging?: boolean } = {}): Promise<CertificateInfo> {
+    return this.exclusive(() => this.order(domain, email, opts))
+  }
+
+  private async order(domain: string, email: string, opts: { force?: boolean; staging?: boolean }): Promise<CertificateInfo> {
     const existing = this.existing(domain)
     const THIRTY_DAYS = 30 * 24 * 60 * 60 * 1000
     if (existing && !opts.force && existing.expiresAt - Date.now() > THIRTY_DAYS) {
@@ -237,8 +256,10 @@ class CertificateManager extends EventEmitter {
 
       const { certPath, keyPath } = this.paths(domain)
       await fsp.mkdir(CERT_DIR, { recursive: true })
-      await fsp.writeFile(certPath, cert)
-      await fsp.writeFile(keyPath, key)
+      // Each file is replaced whole (temp file, then rename), so a crash or a full disk cannot leave
+      // half a certificate. The two renames are still two steps, but they are back to back.
+      await writeFileAtomic(keyPath, key)
+      await writeFileAtomic(certPath, cert)
 
       const info = acme.crypto.readCertificateInfo(cert)
       const result: CertificateInfo = {
@@ -270,7 +291,11 @@ class CertificateManager extends EventEmitter {
           await this.obtain(domain, email, { force: true })
         }
       } catch (err) {
-        this.emit('error', err instanceof Error ? err.message : String(err))
+        const message = err instanceof Error ? err.message : String(err)
+        logger.warn('remote', 'certificate renewal failed', { domain, message })
+        // Not 'error': an EventEmitter throws on that name when nothing listens for it, and this
+        // runs from a timer, so the throw would have surfaced as an unhandled rejection.
+        this.emit('renewal-error', message)
       }
     }
     // Twice daily is what every ACME client does; it is cheap and tolerates downtime.
@@ -285,6 +310,21 @@ class CertificateManager extends EventEmitter {
 }
 
 export const certificates = new CertificateManager()
+
+/*
+ * A renewed certificate is written over the files the web server read when it started. Swapping it
+ * in as soon as it is issued keeps the site from presenting the one that is about to expire until
+ * the app is next restarted. Lives here, not in web.ts, so the web server does not need to load
+ * the ACME client just to be tested or started behind a tunnel.
+ */
+certificates.on('issued', (info: CertificateInfo) => {
+  try {
+    remoteWeb.reloadTls(info.certPath)
+    logger.info('remote', 'serving the renewed certificate', { domain: info.domain })
+  } catch (err) {
+    logger.warn('remote', 'could not load the renewed certificate', { message: err instanceof Error ? err.message : String(err) })
+  }
+})
 
 /** Keep the DDNS record fresh while the app runs. */
 let ddnsTimer: NodeJS.Timeout | null = null

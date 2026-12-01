@@ -124,6 +124,61 @@ console.log('\nA recorded install, as seen by whichever version starts next')
   check('versions compare as numbers, not text', m.compareVersions('1.10.0', '1.9.9') > 0 && m.compareVersions('v1.7.2', '1.7.2') === 0)
 }
 
+console.log('\nVersions order the way semver does')
+{
+  const cv = m.compareVersions
+  check('a release candidate is older than its release', cv('1.7.0-rc.1', '1.7.0') < 0 && cv('1.7.0', '1.7.0-rc.1') > 0)
+  check('a beta is older than its release, not equal', cv('1.7.0-beta', '1.7.0') < 0)
+  check('the next patch is newer than a release candidate of the last', cv('1.7.1', '1.7.0-rc.1') > 0)
+  check('equal versions are equal, with or without a v', cv('1.7.0', '1.7.0') === 0 && cv('v1.7.0', '1.7.0') === 0)
+  check('a fourth zero part changes nothing', cv('1.7.0.0', '1.7.0') === 0)
+  check('pre-release identifiers compare numerically', cv('1.7.0-rc.2', '1.7.0-rc.10') < 0)
+  check('alpha < beta < rc', cv('1.0.0-alpha', '1.0.0-beta') < 0 && cv('1.0.0-beta', '1.0.0-rc.1') < 0)
+  check('a shorter tail is older than a longer one that starts the same', cv('1.0.0-rc', '1.0.0-rc.1') < 0)
+  check('build metadata is ignored', cv('1.7.0+abc', '1.7.0') === 0)
+  check('same pre-release is equal', cv('1.7.0-rc.1', '1.7.0-rc.1') === 0)
+}
+
+console.log('\nA malformed release feed is refused, not read into')
+{
+  const good = { tag_name: 'v1.8.0', body: 'notes', assets: [{ name: 'a.exe', browser_download_url: 'https://x/a.exe', size: 5, digest: 'sha256:' + 'a'.repeat(64) }] }
+  const ok = m.validateRelease(good)
+  check('a real release passes with its assets', ok?.tag_name === 'v1.8.0' && ok.assets.length === 1 && ok.assets[0].size === 5)
+  check('null, a string and an array are refused', m.validateRelease(null) === null && m.validateRelease('x') === null && m.validateRelease([]) === null)
+  check('a rate-limit reply (no tag) is refused', m.validateRelease({ message: 'API rate limit exceeded' }) === null)
+  check('a missing assets list is refused', m.validateRelease({ tag_name: 'v1' }) === null)
+  check('assets that are not a list are refused', m.validateRelease({ tag_name: 'v1', assets: {} }) === null)
+  check('a non-string tag is refused', m.validateRelease({ tag_name: 7, assets: [] }) === null)
+  const sloppy = m.validateRelease({ tag_name: 'v1', assets: [null, { name: 3 }, { name: 'ok.exe', browser_download_url: 'u' }] })
+  check('broken asset entries are dropped, good ones kept', sloppy?.assets.length === 1 && sloppy.assets[0].name === 'ok.exe')
+}
+
+console.log('\nDownload progress is throttled')
+{
+  let clock = 0
+  const seen = []
+  const t = m.throttleProgress((p) => seen.push(p.done), 250, () => clock)
+  for (let i = 1; i <= 1000; i++) {
+    clock = i // 1 ms apart: 1000 chunks in one second
+    t.push({ done: i, total: 1000 })
+  }
+  check('a burst of chunks collapses to a handful of messages', seen.length >= 3 && seen.length <= 6, `${seen.length}`)
+  check('the first chunk goes straight out', seen[0] === 1)
+  t.flush()
+  check('the final value always passes', seen[seen.length - 1] === 1000)
+  const n = seen.length
+  t.flush()
+  check('flushing again repeats nothing', seen.length === n)
+  const two = []
+  const t2 = m.throttleProgress((p) => two.push(p.done), 250, () => clock)
+  clock += 1000
+  t2.push({ done: 1, total: 2 })
+  clock += 1000
+  t2.push({ done: 2, total: 2 })
+  t2.flush()
+  check('well-spaced updates are all delivered once', two.join(',') === '1,2')
+}
+
 // ---------------------------------------------------------------- forwarders
 
 console.log('\nShortcuts to an unpacked copy are recognised')

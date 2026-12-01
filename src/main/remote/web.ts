@@ -23,7 +23,8 @@ import {
   recordSuccess,
   hasPassword,
   verifyPassword,
-  verifySession
+  verifySession,
+  revokeSessions
 } from './auth'
 import { readBodyLimited, closeServer } from '../api/http-util'
 
@@ -89,6 +90,10 @@ export const DESKTOP_ONLY = new Set([
   'credentials:list',
   'credentials:save',
   'credentials:delete',
+  // The Hugging Face and FreeDNS tokens are saved secrets too: a remote session could otherwise
+  // overwrite or clear them (for instance to point the DDNS updater at another account).
+  'settings:set-hf-token',
+  'settings:set-freedns-token',
   /*
    * More native dialogs and window actions, found by listing every handler that opens a dialog
    * rather than by remembering them. The folder pickers hang the request exactly as above, and
@@ -201,14 +206,67 @@ function rendererRoot(): string {
     : path.join(app.getAppPath(), 'out', 'renderer')
 }
 
-function parseCookies(header: string | undefined): Record<string, string> {
+/** Cookies by name. A value that is not valid percent-encoding is kept as it came rather than throwing. */
+export function parseCookies(header: string | undefined): Record<string, string> {
   const out: Record<string, string> = {}
   for (const part of (header ?? '').split(';')) {
     const [k, ...rest] = part.trim().split('=')
-    if (k) out[k] = decodeURIComponent(rest.join('='))
+    if (!k) continue
+    const raw = rest.join('=')
+    try {
+      out[k] = decodeURIComponent(raw)
+    } catch {
+      out[k] = raw
+    }
   }
   return out
 }
+
+/** The headers of a bridge or logout request that tell whether a browser page of another site sent it. */
+interface CrossSiteHeaders {
+  'content-type'?: string
+  origin?: string
+  host?: string
+  'sec-fetch-site'?: string
+}
+
+/**
+ * Why a state-changing request (a bridge call, a logout) must be refused as coming from somewhere
+ * other than this app's own page, or null when it is fine.
+ *
+ * - The body must be declared JSON. A page on another site cannot send that without a preflight,
+ *   which this server never answers, so the browser stops it before it is sent. This is the check
+ *   that does not depend on any header being present.
+ * - `Sec-Fetch-Site` is set by the browser and cannot be forged by page script: when present it
+ *   must say the request is from this origin (or from the user typing the address, "none").
+ * - `Origin` must name the host that was asked. Compared only when serving a domain directly:
+ *   behind a tunnel the Host header is whatever the tunnel passes along, so a mismatch there says
+ *   nothing, and the two checks above already cover it.
+ */
+export function crossSiteRefusal(h: CrossSiteHeaders, mode: 'tunnel' | 'own-domain', needsJson: boolean): string | null {
+  if (needsJson && !/^application\/json\s*(;|$)/i.test(h['content-type'] ?? '')) return 'Bridge calls must be sent as application/json.'
+  const site = h['sec-fetch-site']
+  if (site && site !== 'same-origin' && site !== 'none') return 'This request came from another site.'
+  if (mode === 'own-domain' && h.origin) {
+    let originHost = ''
+    try {
+      originHost = new URL(h.origin).host
+    } catch {
+      return 'This request came from another site.'
+    }
+    if (originHost.toLowerCase() !== (h.host ?? '').toLowerCase()) return 'This request came from another site.'
+  }
+  return null
+}
+
+/**
+ * Sent with every HTML page. Matches the policy the renderer's own index.html carries (so the page
+ * behaves the same either way) and adds what a meta tag cannot: no framing, no base rewrite, forms
+ * that only post back here.
+ */
+const PAGE_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+
 
 /** A request body, or a rejection when it is larger than `limit` bytes. See readBodyLimited. */
 function readBody(req: http.IncomingMessage, limit = 32 * 1024 * 1024): Promise<string> {
@@ -267,6 +325,11 @@ export class RemoteWebServer {
 
     const handler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
       void this.handle(req, res).catch((err) => {
+        // Once the head is out there is no status left to send; cutting the connection is the only honest signal.
+        if (res.headersSent) {
+          res.destroy()
+          return
+        }
         res.writeHead(500, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
       })
@@ -294,7 +357,26 @@ export class RemoteWebServer {
       server.listen(opts.port, host, () => resolve())
     })
     this.server = server
+
     return opts.port
+  }
+
+
+  /**
+   * Make the running HTTPS server serve the certificate now on disk.
+   *
+   * A renewed certificate is written over the old files, but createServer read them once, so the
+   * server went on presenting the expiring one until the app was restarted. New connections get
+   * the new context; ones already open keep what they negotiated.
+   *
+   * selfhost.ts calls this when a certificate is issued. `certPath`, when given, says which file
+   * was renewed, so a certificate for some other name does not replace the one being served.
+   */
+  reloadTls(certPath?: string): void {
+    const tls = this.opts?.tls
+    if (!tls || !this.server || !('setSecureContext' in this.server)) return
+    if (certPath && path.resolve(certPath) !== path.resolve(tls.certPath)) return
+    this.server.setSecureContext({ cert: fs.readFileSync(tls.certPath), key: fs.readFileSync(tls.keyPath) })
   }
 
   /**
@@ -333,35 +415,64 @@ export class RemoteWebServer {
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'no-referrer'
     }
+    // Sign-in, sign-out and bridge replies carry the user's session or data: never stored by anything on the way.
+    const noStore = { ...baseHeaders, 'Cache-Control': 'no-store' }
+    // A tunnel is always reached over https, so the cookie never needs to travel in the clear there.
+    const secure = this.opts?.tls || this.opts?.mode === 'tunnel' ? '; Secure' : ''
+    const mode = this.opts?.mode ?? 'tunnel'
 
     if (url.pathname === '/login' && req.method === 'POST') {
       const locked = isLockedOut(ip)
       if (locked > 0) {
-        res.writeHead(429, { 'Content-Type': 'text/html', ...baseHeaders })
+        res.writeHead(429, { 'Content-Type': 'text/html', 'Content-Security-Policy': PAGE_CSP, ...noStore })
         res.end(loginPage(`Too many attempts. Try again in ${locked}s.`))
         return
       }
       const body = await readBody(req, 4096)
       const password = new URLSearchParams(body).get('password') ?? ''
-      if (verifyPassword(password)) {
+      // Counted before the check and cleared on success: the hash runs off the main thread, so a
+      // burst of simultaneous attempts would otherwise all pass the lockout test above before the
+      // first failure was recorded.
+      recordFailure(ip)
+      if (await verifyPassword(password)) {
         recordSuccess(ip)
         const token = issueSession()
         res.writeHead(302, {
           Location: '/',
-          'Set-Cookie': `llmm_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${7 * 24 * 3600}${this.opts?.tls ? '; Secure' : ''}`,
-          ...baseHeaders
+          'Set-Cookie': `llmm_session=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${7 * 24 * 3600}${secure}`,
+          ...noStore
         })
         res.end()
         return
       }
-      recordFailure(ip)
-      res.writeHead(401, { 'Content-Type': 'text/html', ...baseHeaders })
+      res.writeHead(401, { 'Content-Type': 'text/html', 'Content-Security-Policy': PAGE_CSP, ...noStore })
       res.end(loginPage('Incorrect password.'))
       return
     }
 
     if (url.pathname === '/logout') {
-      res.writeHead(302, { Location: '/', 'Set-Cookie': 'llmm_session=; Max-Age=0; Path=/', ...baseHeaders })
+      // POST only: a link or an image tag on another page must not be able to sign anyone out.
+      if (req.method !== 'POST') {
+        res.writeHead(405, { Allow: 'POST', ...noStore })
+        res.end()
+        return
+      }
+      const refusal = crossSiteRefusal(req.headers, mode, false)
+      if (refusal) {
+        res.writeHead(403, { 'Content-Type': 'application/json', ...noStore })
+        res.end(JSON.stringify({ error: refusal }))
+        return
+      }
+      // Sessions are stateless tokens, so signing out means changing the key they are signed with:
+      // every browser signed in is signed out, which is the right size of answer for a single-user app.
+      if (authed) {
+        try {
+          revokeSessions()
+        } catch {
+          /* the cookie is still cleared below; the key could not be rotated this time */
+        }
+      }
+      res.writeHead(302, { Location: '/', 'Set-Cookie': `llmm_session=; Max-Age=0; Path=/; HttpOnly; SameSite=Strict${secure}`, ...noStore })
       res.end()
       return
     }
@@ -369,7 +480,8 @@ export class RemoteWebServer {
     if (!authed) {
       res.writeHead(url.pathname.startsWith('/bridge') ? 401 : 200, {
         'Content-Type': url.pathname.startsWith('/bridge') ? 'application/json' : 'text/html',
-        ...baseHeaders
+        ...(url.pathname.startsWith('/bridge') ? {} : { 'Content-Security-Policy': PAGE_CSP }),
+        ...noStore
       })
       res.end(url.pathname.startsWith('/bridge') ? JSON.stringify({ error: 'not authenticated' }) : loginPage(null))
       return
@@ -378,12 +490,18 @@ export class RemoteWebServer {
     // ---- authenticated from here on ----
 
     if (url.pathname === '/bridge' && req.method === 'POST') {
+      const crossSite = crossSiteRefusal(req.headers, mode, true)
+      if (crossSite) {
+        res.writeHead(403, { 'Content-Type': 'application/json', ...noStore })
+        res.end(JSON.stringify({ error: crossSite }))
+        return
+      }
       const { channel, args } = JSON.parse(await readBody(req)) as { channel: string; args: unknown[] }
 
       const privileged = channel === 'settings:patch' ? privilegedSettingsIn((args ?? [])[0]) : null
 
       if (DESKTOP_ONLY.has(channel) || privileged) {
-        res.writeHead(403, { 'Content-Type': 'application/json', ...baseHeaders })
+        res.writeHead(403, { 'Content-Type': 'application/json', ...noStore })
         res.end(
           JSON.stringify({
             error: privileged
@@ -396,10 +514,10 @@ export class RemoteWebServer {
 
       try {
         const result = await this.opts!.invoke(channel, args ?? [], { remote: true })
-        res.writeHead(200, { 'Content-Type': 'application/json', ...baseHeaders })
+        res.writeHead(200, { 'Content-Type': 'application/json', ...noStore })
         res.end(JSON.stringify({ result }))
       } catch (err) {
-        res.writeHead(200, { 'Content-Type': 'application/json', ...baseHeaders })
+        res.writeHead(200, { 'Content-Type': 'application/json', ...noStore })
         res.end(JSON.stringify({ error: err instanceof Error ? err.message : String(err) }))
       }
       return
@@ -487,22 +605,34 @@ export class RemoteWebServer {
 
     if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
       const ext = path.extname(filePath)
-      res.writeHead(200, { 'Content-Type': MIME[ext] ?? 'application/octet-stream', ...baseHeaders })
-      fs.createReadStream(filePath).pipe(res)
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] ?? 'application/octet-stream',
+        ...(ext === '.html' ? { 'Content-Security-Policy': PAGE_CSP } : {}),
+        ...baseHeaders
+      })
+      sendFile(filePath, res)
       return
     }
 
     // SPA fallback.
     const index = path.join(root, 'index.html')
     if (fs.existsSync(index)) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...baseHeaders })
-      fs.createReadStream(index).pipe(res)
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': PAGE_CSP, ...baseHeaders })
+      sendFile(index, res)
       return
     }
 
     res.writeHead(404, baseHeaders)
     res.end('Not found')
   }
+}
+
+/** Streams a file; a read that fails (the file went away mid-send) or a client that leaves ends the response and closes the file. */
+function sendFile(file: string, res: http.ServerResponse): void {
+  const stream = fs.createReadStream(file)
+  res.on('close', () => stream.destroy())
+  stream.on('error', () => res.destroy())
+  stream.pipe(res)
 }
 
 function loginPage(error: string | null): string {

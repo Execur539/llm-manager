@@ -16,7 +16,24 @@ export interface TunnelState {
   error: string | null
 }
 
-const URL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/i
+const URL_RE = /https:\/\/([a-z0-9-]+)\.trycloudflare\.com/gi
+
+/**
+ * What cloudflared's output says about the tunnel so far: the public URL, an error, or nothing yet.
+ *
+ * `api.trycloudflare.com` is Cloudflare's own endpoint that cloudflared calls to ask for a tunnel,
+ * and it appears in the log when that call FAILS ("failed to request quick Tunnel: Post
+ * "https://api.trycloudflare.com/tunnel": ..."). It matches the same pattern as a real tunnel
+ * address, so it is skipped, and the failure line itself is reported as the error.
+ */
+export function parseTunnelUrl(text: string): { url: string } | { error: string } | null {
+  for (const m of text.matchAll(URL_RE)) {
+    if (m[1].toLowerCase() !== 'api') return { url: m[0] }
+  }
+  const failed = /failed to request quick Tunnel[^\r\n]*/i.exec(text)
+  if (failed) return { error: failed[0].trim().slice(0, 300) }
+  return null
+}
 
 class TunnelManager extends EventEmitter {
   private child: ChildProcess | null = null
@@ -53,15 +70,25 @@ class TunnelManager extends EventEmitter {
         reject(new Error(this.state.error as string))
       }, 60000)
 
+      // The banner can arrive split across chunks, so what has come so far is searched, not each piece alone.
+      let seen = ''
       const onData = (buf: Buffer): void => {
         const text = buf.toString()
         this.emit('log', text)
-        const match = text.match(URL_RE)
-        if (match && !settled) {
-          settled = true
-          clearTimeout(timer)
-          this.update({ url: match[0], running: true, error: null })
+        if (settled) return
+        seen = (seen + text).slice(-8192)
+        const found = parseTunnelUrl(seen)
+        if (!found) return
+        settled = true
+        clearTimeout(timer)
+        if ('url' in found) {
+          this.update({ url: found.url, running: true, error: null })
           resolve(this.state)
+        } else {
+          this.update({ running: false, error: found.error })
+          reject(new Error(found.error))
+          // cloudflared goes on retrying quietly; a tunnel that was never made is not left running.
+          this.child?.kill()
         }
       }
 

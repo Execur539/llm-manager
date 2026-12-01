@@ -87,7 +87,10 @@ Every turn is checkpointed so it can be rewound.
 
 **Serve.** An OpenAI-compatible API with just-in-time model loading, plus an Anthropic Messages
 endpoint — so Claude-compatible clients can point at a local model. Local requests always take
-priority over remote ones.
+priority over remote ones. The Messages endpoint carries text only: tool-use blocks and images in a
+request are not mapped to the model, and there is no `count_tokens`. With no API key the server
+answers only to `localhost` and refuses requests that come from a web page on another site; set a
+key to allow browsers from elsewhere.
 
 ![The API server page with both endpoints and the request log](docs/screenshots/api-server.png)
 
