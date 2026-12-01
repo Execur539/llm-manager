@@ -36,7 +36,8 @@ export function parseInline(text: string): Inline[] {
       continue
     }
 
-    const link = rest.match(/^\[([^\]]*)\]\(([^)\s]+)[^)]*\)/)
+    // The target may hold one level of balanced parentheses, as Wikipedia-style URLs do.
+    const link = rest.match(/^\[([^\]]*)\]\(((?:[^()\s]|\([^()\s]*\))+)[^)]*\)/)
     if (link) {
       flush()
       tokens.push({ type: 'link', value: link[1] || link[2], href: link[2] })
@@ -82,7 +83,7 @@ export type Block =
   | { kind: 'p'; lines: string[] }
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'code'; lang: string; lines: string[] }
-  | { kind: 'list'; ordered: boolean; items: { text: string; depth: number }[] }
+  | { kind: 'list'; ordered: boolean; start: number; items: { text: string; depth: number }[] }
   | { kind: 'quote'; lines: string[] }
   | { kind: 'table'; header: string[]; rows: string[][] }
   | { kind: 'hr' }
@@ -118,14 +119,19 @@ function parseSpans(lines: string[]): BlockSpan[] {
     }
     const start = i
 
-    // Fenced code. An unterminated fence runs to the end, which is what a streaming reply
-    // looks like mid-block — it should render as code, not as prose.
-    const fence = line.match(/^\s*```(\w*)/)
+    // Fenced code, with either ``` or ~~~ (three or more). Only a fence of the same character at
+    // least as long closes it, so a four-backtick fence can carry a three-backtick one as text.
+    // An unterminated fence runs to the end, which is what a streaming reply looks like
+    // mid-block — it should render as code, not as prose.
+    const fence = line.match(/^\s*(`{3,}|~{3,})(\w*)/)
     if (fence) {
-      const lang = fence[1]
+      const marker = fence[1]
+      const lang = fence[2]
       const body: string[] = []
       i++
-      while (i < lines.length && !/^\s*```/.test(lines[i])) {
+      while (i < lines.length) {
+        const close = lines[i].match(/^\s*(`{3,}|~{3,})\s*$/)
+        if (close && close[1][0] === marker[0] && close[1].length >= marker.length) break
         body.push(lines[i])
         i++
       }
@@ -173,8 +179,24 @@ function parseSpans(lines: string[]): BlockSpan[] {
     const listStart = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/)
     if (listStart) {
       const ordered = /\d/.test(listStart[2])
+      // An ordered list begins at the number its first item carries ("3. c" starts at 3).
+      const firstNumber = ordered ? parseInt(listStart[2], 10) : 1
       const items: { text: string; depth: number }[] = []
       while (i < lines.length) {
+        // Blank lines between items do not end a list: "1. a", a blank line, "2. b" is one loose
+        // list, not two that each restart at 1. They end it only when what follows is not
+        // part of it, which means looking past them to the next line that has text.
+        if (!lines[i].trim() && items.length) {
+          let next = i
+          while (next < lines.length && !lines[next].trim()) next++
+          const after = lines[next]
+          const item = after?.match(/^(\s*)([-*+]|\d+[.)])\s+/)
+          const joins = item
+            ? item[1].length >= 2 || /\d/.test(item[2]) === ordered
+            : after !== undefined && /^\s{2,}\S/.test(after) && !/^\s*(#{1,6}\s|```|~~~|>|---+$)/.test(after)
+          if (!joins) break
+          i = next
+        }
         const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/)
         if (!m) {
           // A plain indented line continues the previous item.
@@ -191,12 +213,12 @@ function parseSpans(lines: string[]): BlockSpan[] {
         items.push({ text: m[3], depth: Math.floor(m[1].length / 2) })
         i++
       }
-      push({ kind: 'list', ordered, items }, start)
+      push({ kind: 'list', ordered, start: Number.isSafeInteger(firstNumber) ? firstNumber : 1, items }, start)
       continue
     }
 
     const para: string[] = []
-    while (i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|```|>|---+$)/.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !/^\s*(#{1,6}\s|```|~~~|>|---+$)/.test(lines[i])) {
       const isListItem = /^(\s*)([-*+]|\d+[.)])\s+/.test(lines[i])
       if (isListItem && para.length) break
       para.push(lines[i])
@@ -225,7 +247,12 @@ export function parseBlocks(source: string): Block[] {
  */
 function settledCount(spans: BlockSpan[], keepLive: number): number {
   for (let k = spans.length - keepLive; k > 0; k--) {
-    if (spans[k].start > spans[k - 1].end) return k
+    if (spans[k].start > spans[k - 1].end) {
+      // A list reads on past blank lines, so a line still being written right after one may yet
+      // turn out to be its next item; only a block with another after it is known not to.
+      if (spans[k - 1].block.kind === 'list' && k === spans.length - 1) continue
+      return k
+    }
   }
   return 0
 }

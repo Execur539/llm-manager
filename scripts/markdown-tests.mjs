@@ -37,12 +37,34 @@ export async function runMarkdownTests(check, section) {
   check('nesting depth is captured', nested.items.map((i) => i.depth).join() === '0,1,2')
   check('a nested marker change does not split', blocks('- a\n  1. b').length === 1)
 
+  // A blank line between items makes a loose list, not two lists that each restart at 1.
+  const loose = blocks('1. a\n\n2. b\n\n3. c')
+  check('a loose ordered list is one list', loose.length === 1 && loose[0].items.length === 3, kinds('1. a\n\n2. b\n\n3. c'))
+  check('a loose bullet list is one list', blocks('- a\n\n- b').length === 1)
+  check('an ordered list starts at its first number', blocks('3. c\n4. d')[0].start === 3)
+  check('an ordinary ordered list starts at 1', blocks('1. a\n2. b')[0].start === 1)
+  check('a bullet list then a blank then prose ends the list', kinds('- a\n\nafter') === 'list,p')
+  check('a bullet list then a blank then the other kind of list splits', kinds('- a\n\n1. b') === 'list,list')
+  const moreOfA = blocks('- a\n\n  more of a\n- b')
+  check('an indented paragraph after a blank line stays in the item', moreOfA.length === 1 && moreOfA[0].items[0].text === 'a more of a')
+  check('a heading after a blank line still ends the list', kinds('1. a\n\n# h') === 'list,heading')
+  check('trailing blank lines do not extend a list', blocks('- a\n\n\n').length === 1)
+
   // An unterminated fence is exactly what a streaming reply looks like mid-block.
   const openFence = blocks('```ts\nconst x = 1')
   check('unterminated code fence still parses as code', openFence[0].kind === 'code')
   check('code fence keeps its language', openFence[0].lang === 'ts')
   check('closed fence excludes its delimiters', blocks('```\nbody\n```')[0].lines.join() === 'body')
   check('markup inside a fence is not parsed', blocks('```\n# not a heading\n```')[0].lines[0] === '# not a heading')
+
+  // Fences: ~~~ works, and a longer fence can carry a shorter one as plain text.
+  const tilde = blocks('~~~py\nprint(1)\n~~~\nafter')
+  check('a tilde fence is code', tilde[0].kind === 'code' && tilde[0].lang === 'py' && tilde[0].lines.join() === 'print(1)' && tilde[1].kind === 'p')
+  check('a backtick fence does not close on tildes', blocks('```\na\n~~~\nb\n```')[0].lines.join() === 'a,~~~,b')
+  const nestedFence = blocks('````md\n```js\nx\n```\n````\nafter')
+  check('a four-backtick fence holds a three-backtick one', nestedFence[0].kind === 'code' && nestedFence[0].lines.join('|') === '```js|x|```' && nestedFence[1].kind === 'p', JSON.stringify(nestedFence))
+  check('a longer closing fence closes a shorter one', blocks('```\na\n````\nb')[1].kind === 'p')
+  check('closing text after a fence does not close it', blocks('```\na\n```js\nb\n```').length === 1)
 
   const table = blocks('| a | b |\n|---|---|\n| 1 | 2 |')[0]
   check('table header parsed', table.kind === 'table' && table.header.join() === 'a,b')
@@ -70,6 +92,10 @@ export async function runMarkdownTests(check, section) {
 
   const link = parseInline('[text](https://example.com)')[0]
   check('link text and href are separated', link.type === 'link' && link.value === 'text' && link.href === 'https://example.com')
+
+  const wiki = parseInline('see [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) now')
+  check('a link target may hold balanced parentheses', wiki[1].type === 'link' && wiki[1].href === 'https://en.wikipedia.org/wiki/Foo_(bar)' && wiki[2].value === ' now', JSON.stringify(wiki))
+  check('a link with a title keeps just the target', parseInline('[a](https://x.dev "title")')[0].href === 'https://x.dev')
 
   // The renderer only turns http(s) into anchors, but the parser should still tokenise it so
   // the label is shown rather than the raw target.
@@ -127,7 +153,8 @@ export async function runMarkdownTests(check, section) {
 
   // Every step of a reply arriving a character at a time renders exactly what parsing it whole would.
   const paragraphs = Array.from({ length: 24 }, (_, i) => `Paragraph ${i} with *some* text${i % 5 ? '' : '\n- and\n- a list'}.`).join('\n\n')
-  const documents = { reply, crlf: reply.replace(/\n/g, '\r\n'), paragraphs }
+  const loosePlan = ['Steps', '', '1. one', '', '2. two', '', '   still two', '', '3. three', '', 'After the list.', '', '- a', '', '  - nested', '', '```', 'x', '```', '', 'End.'].join('\n')
+  const documents = { reply, crlf: reply.replace(/\n/g, '\r\n'), paragraphs, loosePlan }
   for (const [name, doc] of Object.entries(documents)) {
     for (const keep of [1, 2]) {
       const parse = streamingParser(keep)
