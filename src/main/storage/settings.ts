@@ -229,7 +229,8 @@ const NUMERIC_BOUNDS: { path: [keyof AppSettings, string]; min: number; max: num
   { path: ['agent', 'commandTimeoutMs'], min: 1000, max: 3_600_000 },
   { path: ['ultra', 'samples'], min: 1, max: 8 },
   { path: ['ultra', 'maxContinuations'], min: 0, max: 20 },
-  { path: ['server', 'port'], min: 1, max: 65_535 },
+  // 65534, not 65535: the remote web server listens on server.port + 1.
+  { path: ['server', 'port'], min: 1, max: 65_534 },
   { path: ['downloads', 'connections'], min: 1, max: 16 },
   { path: ['runtime', 'threads'], min: 0, max: 256 },
   { path: ['runtime', 'threadsBatch'], min: 0, max: 256 },
@@ -306,8 +307,20 @@ export function loadSettings(): AppSettings {
   try {
     const raw = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8'))
     cache = migrateStateCache(migrateDownloads(sanitizeLists(clampNumerics(merge(DEFAULT_SETTINGS, raw))), raw), raw)
-  } catch {
-    cache = { ...DEFAULT_SETTINGS }
+  } catch (err) {
+    // A missing file is a first run and needs no comment. Anything else — a truncated or
+    // hand-edited file that no longer parses — would be overwritten by the next save, taking
+    // whatever the person had configured with it, so the unreadable file is kept beside it.
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      try {
+        const kept = `${SETTINGS_FILE}.corrupt-${Date.now()}`
+        fs.copyFileSync(SETTINGS_FILE, kept)
+        console.error(`[settings] ${SETTINGS_FILE} could not be read (${(err as Error)?.message}); kept a copy at ${kept} and started from defaults`)
+      } catch (copyErr) {
+        console.error(`[settings] ${SETTINGS_FILE} could not be read and could not be copied aside:`, copyErr)
+      }
+    }
+    cache = structuredClone(DEFAULT_SETTINGS)
   }
   return cache
 }

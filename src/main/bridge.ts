@@ -122,11 +122,13 @@ import { buildContent, type VideoContext, type PreparedMedia } from './chat/mult
 import { classifyAttachment, recordAttachment, toDataUrl, IMAGE_EXT, AUDIO_EXT, VIDEO_EXT, TEXT_EXT } from './chat/repo'
 import { historicalStats, liveStats, requestLog, recordGeneration, clearStats, setContextUsed } from './stats'
 import { buildDiagnostics, logger } from './log'
-import { all, run, get } from './storage/db'
+import { all, run, get, transaction } from './storage/db'
 import { exportChat, writeExport } from './chat/export'
 import * as protection from './protect/convert'
 import { keyOf, osKeyStoreAvailable, readOpen, recordOf, statusOf, type Owner, type OwnerKind } from './protect/keys'
 import { exportFilename, uniquePath } from './storage/filenames'
+import { copyAtomic } from './storage/copy-atomic'
+import { safeExtension, validHfRepo, repoFolderName, clampLimit, cleanTag } from './storage/inputs'
 import { reasoningRequestFields, isUltra, sendableChoice, type ReasoningChoice } from './models/reasoning'
 import { ultraSamples, sampleTemperatures, planSynthesisMessages, planPreamble } from './ultra'
 import { checkForUpdate, applyUpdate } from './update'
@@ -1187,16 +1189,21 @@ function syncAgentOptions(): void {
 
 function persistPermissionRules(): void {
   if (!agent) return
-  run('DELETE FROM permission_rules')
-  for (const rule of agent.exportPermissionRules()) {
-    run(
-      'INSERT INTO permission_rules (tool, exact, scope, created_at) VALUES (?, ?, ?, ?)',
-      rule.tool,
-      rule.exact ?? null,
-      rule.scope,
-      Date.now()
-    )
-  }
+  const rules = agent.exportPermissionRules()
+  // One transaction: a crash between the delete and the inserts would otherwise lose every
+  // remembered approval.
+  transaction(() => {
+    run('DELETE FROM permission_rules')
+    for (const rule of rules) {
+      run(
+        'INSERT INTO permission_rules (tool, exact, scope, created_at) VALUES (?, ?, ?, ?)',
+        rule.tool,
+        rule.exact ?? null,
+        rule.scope,
+        Date.now()
+      )
+    }
+  })
 }
 
 /** Size of the multimodal projector loaded alongside a model, if it has one. */
@@ -2191,13 +2198,18 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
   },
   'library:add-tag': (modelId: string, tag: string) => {
     const m = library.find((x) => x.id === modelId)
-    if (m && !m.tags.includes(tag)) m.tags.push(tag)
+    // An unknown model has no tags to extend; writing a row for it would store an empty list
+    // over whatever its metadata held.
+    if (!m) return []
+    const clean = cleanTag(tag)
+    if (clean === null) return m.tags
+    if (!m.tags.includes(clean)) m.tags.push(clean)
     run(
       'INSERT INTO model_meta (model_id, tags) VALUES (?, ?) ON CONFLICT(model_id) DO UPDATE SET tags = excluded.tags',
       modelId,
-      JSON.stringify(m?.tags ?? [])
+      JSON.stringify(m.tags)
     )
-    return m?.tags ?? []
+    return m.tags
   },
   'library:delete-model': async (modelId: string) => {
     const m = library.find((x) => x.id === modelId)
@@ -2256,7 +2268,10 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
           await fsp.link(src, target)
           linked++
         } catch {
-          await fsp.copyFile(src, target)
+          // Written under a temporary name and renamed when whole, so a copy that fails part way
+          // (a full disk, a drive pulled out) leaves nothing in the models folder to be mistaken
+          // for a model.
+          await copyAtomic(src, target)
         }
         imported.push(target)
       } catch (err) {
@@ -2437,6 +2452,8 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     return peekVariantArch(variant, getHfToken())
   },
   'hf:download': async (repo: string, variantId: string, options?: { skipProjector?: boolean }) => {
+    // The repo id names a folder under the models folder, so it must be exactly owner/name.
+    if (validHfRepo(repo) === null) throw new Error(`"${String(repo)}" is not a HuggingFace repo id (expected owner/name)`)
     const files = await listFiles(repo, getHfToken())
     const variant = groupVariants(files).find((v) => v.id === variantId)
     if (!variant) throw new Error(`${variantId} not found in ${repo}`)
@@ -2447,7 +2464,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       )
     }
 
-    const dir = path.join(modelsDir(), repo.replace('/', '__'))
+    const dir = path.join(modelsDir(), repoFolderName(repo))
     downloadQueue.setToken(getHfToken())
     // Every part of the variant, not just the one a caller happened to click — this is the fix
     // for "part 1 of 8" being its own downloadable-looking row with no indication that seven more
@@ -3952,14 +3969,14 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 
   'attachments:receive': async (name: string, base64: string) => {
     const safe = exportFilename(String(name ?? 'file'), 'attachment')
-    const ext = path.extname(String(name ?? '')) || ''
+    const ext = safeExtension(name)
     const dir = path.join(TOOL_OUTPUT_DIR, 'attachments')
     await fsp.mkdir(dir, { recursive: true })
 
     const dest = uniquePath(
       dir,
       `${Date.now().toString(36)}-${safe.replace(/\.[^.]*$/, '')}`,
-      ext.replace(/^\./, '') || 'bin',
+      ext,
       (p) => fs.existsSync(p)
     )
     await fsp.writeFile(dest, Buffer.from(String(base64 ?? ''), 'base64'))
@@ -4060,7 +4077,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     setApiKey(null)
     return true
   },
-  'server:requests': (limit?: number) => requestLog(limit ?? 100),
+  'server:requests': (limit?: number) => requestLog(clampLimit(limit)),
 
   // ---- remote access
   'remote:status': () => ({
@@ -4082,19 +4099,35 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
       const cert = await certificates.obtain(domain, email ?? `admin@${domain}`)
       certificates.scheduleRenewal(domain, email ?? `admin@${domain}`)
       startDdnsUpdates()
-      await remoteWeb.start({
-        port: 443,
-        invoke: invokeBridge,
-        mode: 'own-domain',
-        tls: { certPath: cert.certPath, keyPath: cert.keyPath }
-      })
+      try {
+        await remoteWeb.start({
+          port: 443,
+          invoke: invokeBridge,
+          mode: 'own-domain',
+          tls: { certPath: cert.certPath, keyPath: cert.keyPath }
+        })
+      } catch (err) {
+        // Not started, so nothing should keep renewing a certificate or updating DNS for it.
+        certificates.clearRenewal()
+        stopDdnsUpdates()
+        await remoteWeb.stop().catch(() => undefined)
+        throw err
+      }
       patchSettings({ remote: { enabled: true, mode, domain } })
       emit('remote:status', { url: `https://${domain}`, mode })
       return { url: `https://${domain}` }
     }
 
     await remoteWeb.start({ port: webPort, invoke: invokeBridge, mode: 'tunnel' })
-    const state = await tunnel.start(webPort)
+    let state: Awaited<ReturnType<typeof tunnel.start>>
+    try {
+      state = await tunnel.start(webPort)
+    } catch (err) {
+      // The tunnel is what makes the web server reachable; without it the server would sit
+      // listening on the port with nothing in the settings or the UI to say so.
+      await remoteWeb.stop().catch(() => undefined)
+      throw err
+    }
     patchSettings({ remote: { enabled: true, mode: 'tunnel', domain: null } })
     emit('remote:status', { url: state.url, mode: 'tunnel' })
     return { url: state.url }

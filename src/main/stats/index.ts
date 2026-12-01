@@ -6,7 +6,7 @@
  * not so anything is reported anywhere.
  */
 
-import { all, get, run } from '../storage/db'
+import { all, get, run, transaction } from '../storage/db'
 import { llama } from '../runtime/llama'
 import { detectHardware } from '../hardware/gpu'
 import type { HardwareSnapshot } from '@shared/types'
@@ -95,7 +95,10 @@ export function requestLog(limit = 100): RequestLogEntry[] {
 
 /** Record a completed generation against today's totals. */
 export function recordGeneration(modelId: string, tokensOut: number, seconds: number): void {
-  const date = new Date().toISOString().slice(0, 10)
+  // The day as the person lives it: a late-evening generation belongs to that evening, not to
+  // tomorrow's UTC date.
+  const now = new Date()
+  const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
   run(
     `INSERT INTO stats_daily (date, model_id, tokens_in, tokens_out, active_seconds)
      VALUES (?, ?, 0, ?, ?)
@@ -115,13 +118,19 @@ export function historicalStats(): HistoricalStats {
   )
   const requests = get<{ n: number }>('SELECT COUNT(*) AS n FROM requests')
 
+  // One grouped count instead of one query per model.
+  const requestsByModel = new Map(
+    all<{ model_id: string | null; n: number }>('SELECT model_id, COUNT(*) AS n FROM requests GROUP BY model_id').map(
+      (r) => [r.model_id, r.n] as const
+    )
+  )
+
   const byModel = all<{ model_id: string; tokens: number; seconds: number }>(
     'SELECT model_id, SUM(tokens_out) AS tokens, SUM(active_seconds) AS seconds FROM stats_daily GROUP BY model_id ORDER BY tokens DESC'
   ).map((r) => ({
     modelId: r.model_id,
     tokensOut: r.tokens,
-    requests:
-      get<{ n: number }>('SELECT COUNT(*) AS n FROM requests WHERE model_id = ?', r.model_id)?.n ?? 0,
+    requests: requestsByModel.get(r.model_id) ?? 0,
     avgTokensPerSecond: r.seconds > 0 ? r.tokens / r.seconds : 0
   }))
 
@@ -139,6 +148,9 @@ export function historicalStats(): HistoricalStats {
 }
 
 export function clearStats(): void {
-  run('DELETE FROM stats_daily')
-  run('DELETE FROM requests')
+  // Together or not at all: half a clear would leave totals that no longer match the request log.
+  transaction(() => {
+    run('DELETE FROM stats_daily')
+    run('DELETE FROM requests')
+  })
 }
