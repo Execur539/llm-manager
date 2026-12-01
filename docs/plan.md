@@ -198,7 +198,7 @@ Two initial assumptions were wrong and were corrected by live lookup:
   correctness feature, not an optimisation.
 - **llama.cpp merged a full MCP client** into its web UI (2026-04). **500+ MCP servers** are publicly
   available covering databases, file storage, scraping, GitHub, Docker, Kubernetes, and more.
-  ([source](https://jasonmoon.dev/blog/2026-04-15-mcp-v21-llama-cpp-local-agents/))
+  (source page no longer online)
 - **MCP v2.1 made tool sandboxing a mandatory spec requirement**, after security research found
   command-injection vulnerabilities in 43% of v2.0 implementations. Any MCP client we ship must
   honour that.

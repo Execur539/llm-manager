@@ -6,6 +6,7 @@ Anthropic-compatible API, and drives them as an agent with real tools.
 
 No telemetry. No cloud providers. Everything runs on your machine.
 
+[![CI](https://github.com/Execur539/llm-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/Execur539/llm-manager/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/github/license/Execur539/llm-manager)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/Execur539/llm-manager)](https://github.com/Execur539/llm-manager/releases/latest)
 ![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)
@@ -130,7 +131,7 @@ node scripts/fetch-vendor.mjs llama       # fetch just one
 
 ```bash
 npm run typecheck        # both tsconfigs
-npm test                 # over 1,500 assertions over the pure logic, no vendor binaries needed
+npm test                 # about 2,400 checks across 28 scripts, no vendor binaries needed
 npm run pack:installer   # NSIS installer
 npm run pack:portable    # single-file portable exe
 ```
@@ -238,7 +239,8 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Contributing
 
-Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md) and the
+[code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 
