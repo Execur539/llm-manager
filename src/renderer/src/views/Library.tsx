@@ -514,7 +514,7 @@ export default function Library({
 
   const visible = models
     .filter((m) => !showFavourites || m.favourite)
-    .filter((m) => !filter || m.filename.toLowerCase().includes(filter.toLowerCase()) || m.tags.some((t) => t.includes(filter)))
+    .filter((m) => !filter || m.filename.toLowerCase().includes(filter.toLowerCase()) || m.tags.some((t) => t.toLowerCase().includes(filter.toLowerCase())))
 
   const importGguf = (): void => {
     void invoke<ImportResult>('library:import')

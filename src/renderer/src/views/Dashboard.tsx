@@ -99,7 +99,9 @@ export default function Dashboard({
               {vendor.rootExists
                 ? 'Some components are absent from that directory.'
                 : 'That directory does not exist.'}{' '}
-              Run <code className="mono">npm run fetch-vendor</code> to download them.
+              <span title="Running from a source checkout? npm run fetch-vendor downloads them.">
+                Reinstall the app, or download the latest release, to get them back.
+              </span>
             </div>
           </div>
         </div>

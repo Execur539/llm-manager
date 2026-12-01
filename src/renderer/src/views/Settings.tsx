@@ -249,8 +249,10 @@ export default function Settings({
               </div>
               <div className="dim">
                 <div className="mono" style={{ margin: '6px 0' }}>{missing.join(', ')}</div>
-                Run <code className="mono">npm run fetch-vendor</code> to download them. Features that need a missing
-                component will say so rather than failing silently.
+                <span title="Running from a source checkout? npm run fetch-vendor downloads them.">
+                  Reinstall the app, or download the latest release, to get them back.
+                </span>{' '}
+                Features that need a missing component will say so rather than failing silently.
               </div>
             </div>
           )}
@@ -1227,7 +1229,7 @@ export default function Settings({
                   }
                 }}
               >
-                Copy diagnostics
+                Save diagnostics
               </button>
             </div>
 
