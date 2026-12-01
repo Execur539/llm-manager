@@ -19,6 +19,7 @@ import path from 'node:path'
 import type { Tool, ToolContext } from './base'
 import { schema, str, int, bool } from './base'
 import { DPI_AWARE } from './screen-space'
+import { psLiteral } from './psquote'
 
 const exec = promisify(execFile)
 
@@ -33,11 +34,6 @@ async function powershell(script: string, ctx: ToolContext, timeoutMs = 60_000):
 
 function resolve(cwd: string, p: string): string {
   return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd, p)
-}
-
-/** Single-quoted PowerShell strings take a doubled quote as a literal one; nothing else escapes. */
-function psLiteral(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`
 }
 
 // ---------------------------------------------------------------- archives
