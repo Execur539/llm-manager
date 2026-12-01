@@ -168,6 +168,7 @@ export default function Documents(): JSX.Element {
           <div className="row" style={{ marginBottom: 10 }}>
             <input
               type="text"
+              aria-label="New collection name"
               placeholder="New collection…"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
@@ -262,6 +263,7 @@ export default function Documents(): JSX.Element {
                   <div className="row" style={{ marginBottom: 10 }}>
                     <input
                       type="text"
+                      aria-label="Test retrieval query"
                       placeholder="Ask something to see which chunks come back…"
                       value={query}
                       onChange={(e) => setQuery(e.target.value)}

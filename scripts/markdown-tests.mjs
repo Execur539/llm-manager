@@ -50,6 +50,16 @@ export async function runMarkdownTests(check, section) {
   check('a heading after a blank line still ends the list', kinds('1. a\n\n# h') === 'list,heading')
   check('trailing blank lines do not extend a list', blocks('- a\n\n\n').length === 1)
 
+  // GitHub-style task items carry their state and lose the marker from the text.
+  const tasks = blocks('- [ ] write it\n- [x] test it\n- [X] ship it\n- [] not a task\n- plain\n  - [ ] nested')[0].items
+  check('an open task item is todo', tasks[0].task === 'todo' && tasks[0].text === 'write it', JSON.stringify(tasks[0]))
+  check('a checked task item is done', tasks[1].task === 'done' && tasks[1].text === 'test it')
+  check('a capital X also counts as done', tasks[2].task === 'done')
+  check('a malformed box is plain text', tasks[3].task === undefined && tasks[3].text === '[] not a task')
+  check('an ordinary item is not a task', tasks[4].task === undefined)
+  check('a nested task keeps its depth', tasks[5].task === 'todo' && tasks[5].depth === 1)
+  check('a link-looking box with a target is not a task', blocks('- [x](https://example.com) here')[0].items[0].task === undefined)
+
   // An unterminated fence is exactly what a streaming reply looks like mid-block.
   const openFence = blocks('```ts\nconst x = 1')
   check('unterminated code fence still parses as code', openFence[0].kind === 'code')

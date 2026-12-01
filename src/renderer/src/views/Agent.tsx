@@ -718,7 +718,16 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
         )}
 
         <div className="messages" data-testid="agent-messages" ref={scrollRef}>
-          <div className="messages-content" ref={contentRef}>
+          {/* A live region so a finished reply is read out; aria-busy holds announcements while it streams, or every token would be. */}
+          <div
+            className="messages-content"
+            ref={contentRef}
+            role="log"
+            aria-label="Conversation"
+            aria-live="polite"
+            aria-relevant="additions"
+            aria-busy={running}
+          >
           {sealed && activeId && <LockedPanel kind="chat" id={activeId} agent password={activeSession?.password !== false} />}
           {!messages.length && !partial && !unsavedCalls.length && !sealed && (
             <EmptyState
@@ -908,6 +917,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
           <AttachmentBar items={attachments.items} onRemove={attachments.remove} disabled={busy} />
           <div className="composer-shell">
             <textarea
+              aria-label="Message to the agent"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={attachments.paste}

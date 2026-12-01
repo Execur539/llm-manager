@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { useModal } from '../lib/useModal'
 
 /**
@@ -34,6 +34,8 @@ export default function ConfirmDialog({
   onCancel: () => void
 }): JSX.Element | null {
   const [typed, setTyped] = useState('')
+  const titleId = useId()
+  const bodyId = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
   const modalRef = useRef<HTMLDivElement>(null)
@@ -76,11 +78,12 @@ export default function ConfirmDialog({
         className="modal confirm-modal"
         role="dialog"
         aria-modal="true"
-        aria-label={title}
+        aria-labelledby={titleId}
+        aria-describedby={bodyId}
         onClick={(e) => e.stopPropagation()}
       >
-        <h2>{title}</h2>
-        <div className="confirm-body">{body}</div>
+        <h2 id={titleId}>{title}</h2>
+        <div className="confirm-body" id={bodyId}>{body}</div>
 
         {requirePhrase && (
           <label className="confirm-phrase">

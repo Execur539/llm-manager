@@ -79,11 +79,18 @@ export function parseInline(text: string): Inline[] {
 
 // ---------------------------------------------------------------- blocks
 
+/** One list item. `task` is set for a GitHub-style task item ("- [ ] a" is todo, "- [x] a" is done). */
+export interface ListItem {
+  text: string
+  depth: number
+  task?: 'todo' | 'done'
+}
+
 export type Block =
   | { kind: 'p'; lines: string[] }
   | { kind: 'heading'; level: number; text: string }
   | { kind: 'code'; lang: string; lines: string[] }
-  | { kind: 'list'; ordered: boolean; start: number; items: { text: string; depth: number }[] }
+  | { kind: 'list'; ordered: boolean; start: number; items: ListItem[] }
   | { kind: 'quote'; lines: string[] }
   | { kind: 'table'; header: string[]; rows: string[][] }
   | { kind: 'hr' }
@@ -181,7 +188,7 @@ function parseSpans(lines: string[]): BlockSpan[] {
       const ordered = /\d/.test(listStart[2])
       // An ordered list begins at the number its first item carries ("3. c" starts at 3).
       const firstNumber = ordered ? parseInt(listStart[2], 10) : 1
-      const items: { text: string; depth: number }[] = []
+      const items: ListItem[] = []
       while (i < lines.length) {
         // Blank lines between items do not end a list: "1. a", a blank line, "2. b" is one loose
         // list, not two that each restart at 1. They end it only when what follows is not
@@ -210,7 +217,12 @@ function parseSpans(lines: string[]): BlockSpan[] {
         // A change of marker type at the top level starts a new list. Without this, "1. a"
         // following "- b" is absorbed into the bulleted list and loses its numbering.
         if (Math.floor(m[1].length / 2) === 0 && /\d/.test(m[2]) !== ordered) break
-        items.push({ text: m[3], depth: Math.floor(m[1].length / 2) })
+        const task = m[3].match(/^\[( |x|X)\]\s+(.*)$/)
+        items.push(
+          task
+            ? { text: task[2], depth: Math.floor(m[1].length / 2), task: task[1] === ' ' ? 'todo' : 'done' }
+            : { text: m[3], depth: Math.floor(m[1].length / 2) }
+        )
         i++
       }
       push({ kind: 'list', ordered, start: Number.isSafeInteger(firstNumber) ? firstNumber : 1, items }, start)

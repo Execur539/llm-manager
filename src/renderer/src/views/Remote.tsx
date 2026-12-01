@@ -137,6 +137,7 @@ export default function RemoteView(): JSX.Element {
         <div className="row">
           <input
             type="password"
+            aria-label="New remote-access password"
             placeholder="New password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
@@ -180,7 +181,7 @@ export default function RemoteView(): JSX.Element {
             <dl className="kv">
               <dt>Domain</dt>
               <dd>
-                <input type="text" placeholder="llm.example.mooo.com" value={domain} onChange={(e) => setDomain(e.target.value)} />
+                <input type="text" aria-label="Domain" placeholder="llm.example.mooo.com" value={domain} onChange={(e) => setDomain(e.target.value)} />
                 <button
                   style={{ marginLeft: 6 }}
                   onClick={async () => {
@@ -200,7 +201,7 @@ export default function RemoteView(): JSX.Element {
               </dd>
               <dt>Email</dt>
               <dd>
-                <input type="text" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
+                <input type="text" aria-label="Email for the certificate" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
                 <span className="faint" style={{ marginLeft: 6 }}>for Let's Encrypt expiry notices</span>
               </dd>
               <dt>FreeDNS token</dt>
@@ -208,6 +209,7 @@ export default function RemoteView(): JSX.Element {
                 {/* A secret: masked, never offered to the browser's autofill, and not kept on screen once saved. */}
                 <input
                   type="password"
+                  aria-label="FreeDNS direct URL token"
                   placeholder="Direct URL token from FreeDNS (empty keeps the saved one)"
                   value={freednsToken}
                   autoComplete="off"

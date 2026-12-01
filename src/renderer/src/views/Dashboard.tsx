@@ -3,6 +3,7 @@ import type { HardwareSnapshot, ModelRecord } from '@shared/types'
 import { VENDOR_FIX_HINT } from '@shared/vendor'
 import { fmtBytes, invoke, displayModelName } from '../lib/api'
 import { Spinner } from '../components/Spinner'
+import Meter from '../components/Meter'
 import type { LoadedModel, View } from '../App'
 import { Toolbar } from '../lib/shell'
 
@@ -227,9 +228,12 @@ export default function Dashboard({
                       {g.utilisation >= 0 && <span className="gpu-busy">{g.utilisation}% busy</span>}
                     </span>
                   </div>
-                  <div className={`meter${measured ? '' : ' unknown'}`} title={g.freeIsMeasured ? 'Read from the driver' : 'Estimated from the total; this driver does not report free memory'}>
-                    {measured && <span style={{ width: `${pct}%` }} />}
-                  </div>
+                  <Meter
+                    percent={measured ? pct : null}
+                    label={`${g.name.replace(/^NVIDIA GeForce /, '')} memory in use`}
+                    className={measured ? undefined : 'unknown'}
+                    title={g.freeIsMeasured ? 'Read from the driver' : 'Estimated from the total; this driver does not report free memory'}
+                  />
                   {unusable && <div className="gpu-note">Shares system memory; not used for models with the CUDA backend.</div>}
                 </div>
               )
@@ -247,13 +251,10 @@ export default function Dashboard({
               {fmtBytes(Math.max(0, (hardware?.totalRam ?? 0) - (hardware?.freeRam ?? 0)))}
               <span className="stat-unit">of {fmtBytes(hardware?.totalRam)} in use</span>
             </div>
-            <div className="meter">
-              <span
-                style={{
-                  width: `${hardware?.totalRam ? Math.min(100, ((hardware.totalRam - (hardware.freeRam ?? 0)) / hardware.totalRam) * 100) : 0}%`
-                }}
-              />
-            </div>
+            <Meter
+              percent={hardware?.totalRam ? ((hardware.totalRam - (hardware.freeRam ?? 0)) / hardware.totalRam) * 100 : 0}
+              label="System memory in use"
+            />
           </div>
           <div className="card dash-tile">
             <div className="stat-label">Processor</div>

@@ -627,6 +627,15 @@ h6.md-heading {
   padding-left: 2px;
 }
 
+.md-list li.md-task {
+  list-style: none;
+}
+
+.md-task input[type='checkbox'] {
+  margin: 0 7px 0 0;
+  vertical-align: -2px;
+}
+
 .md-list li::marker {
   color: var(--text-faint);
 }

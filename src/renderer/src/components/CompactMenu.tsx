@@ -71,12 +71,16 @@ export default function CompactMenu({
    * there before the card has finished sliding; closing at once pulled the card away from it.
    */
   const closing = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // Set by Escape: the card stays up until the pointer and focus have both left, not coming back
+  // down the instant focus returns to the Compact button.
+  const dismissed = useRef(false)
   const open = (): void => {
     if (closing.current) clearTimeout(closing.current)
     closing.current = null
-    setDown(true)
+    if (!dismissed.current) setDown(true)
   }
   const close = (): void => {
+    dismissed.current = false
     if (closing.current) clearTimeout(closing.current)
     closing.current = setTimeout(() => setDown(false), 350)
   }
@@ -123,6 +127,18 @@ export default function CompactMenu({
       onMouseEnter={open}
       onMouseLeave={close}
       onFocus={open}
+      onKeyDown={(e) => {
+        // Escape puts the card away. If focus was on its button, which goes with it, focus returns
+        // to Compact rather than being dropped.
+        if (e.key !== 'Escape' || !down) return
+        e.stopPropagation()
+        dismissed.current = true
+        if (closing.current) clearTimeout(closing.current)
+        closing.current = null
+        setDown(false)
+        const compact = e.currentTarget.querySelector<HTMLButtonElement>('button:not(.compact-drop button)')
+        if (e.target instanceof HTMLElement && e.target.closest('.compact-drop')) compact?.focus()
+      }}
       onBlur={(e) => {
         if (!e.currentTarget.contains(e.relatedTarget as Node | null)) close()
       }}
@@ -133,10 +149,9 @@ export default function CompactMenu({
          * Tucked away, the card is only a shape: its button exists once it is down, so nothing
          * unseen can take focus, be announced, or sit under the Compact button as a second control.
          */
-        <span className="compact-drop" role={shown ? 'menu' : undefined} aria-hidden={!shown || undefined}>
+        <span className="compact-drop" aria-hidden={!shown || undefined}>
           {shown && (
             <button
-              role="menuitem"
               disabled={disabled || working}
               onClick={() => void preview()}
               title="Shorten the older part of the conversation by rules, with no model involved: instant, and the model can still look back into what is left out"
