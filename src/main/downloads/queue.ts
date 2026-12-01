@@ -882,11 +882,13 @@ class DownloadQueue extends EventEmitter {
     this.emit('completed', item)
   }
 
-  /** On launch, mark anything that was mid-flight as paused so it can be resumed deliberately. */
+  /** On launch, mark anything that was mid-flight or waiting as paused so it can be resumed deliberately. */
   recoverOnStart(): void {
     // A download interrupted while verifying has all its bytes; resuming goes straight back to
-    // the hash rather than fetching anything again.
-    run("UPDATE downloads SET status = 'paused' WHERE status IN ('downloading', 'verifying')")
+    // the hash rather than fetching anything again. A queued row is paused too: nothing pumps the
+    // queue at startup, so it would otherwise sit as Queued with nothing running and only Pause
+    // and Cancel on offer.
+    run("UPDATE downloads SET status = 'paused' WHERE status IN ('queued', 'downloading', 'verifying')")
   }
 
   /**
