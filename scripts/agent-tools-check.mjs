@@ -140,20 +140,22 @@ try {
   section('run_command: a process tree, not just the shell')
   if (process.platform === 'win32') {
     const run = tool(execTools, 'run_command')
-    {
+    const tests = []
+    // The four run in parallel: each spends its time waiting on a child.
+    tests.push((async () => {
       // The shell starts a child that outlives it and holds the output pipes open.
       const started = Date.now()
       const out = await run.run(
         {
           command: `& '${NODE}' -e "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{stdio:'inherit'}); setTimeout(()=>{},20000)"`,
-          timeout_ms: 2500
+          timeout_ms: 1500
         },
         ctxFor()
       )
       const took = Date.now() - started
       check('a timeout ends the run while a grandchild holds the pipes', took < 9000 && /timed out/.test(String(out)), `${took} ms ${out}`)
-    }
-    {
+    })())
+    tests.push((async () => {
       const started = Date.now()
       const out = await run.run(
         {
@@ -164,18 +166,18 @@ try {
       )
       const took = Date.now() - started
       check('a shell that exited is not waited on for a grandchild it left running', took < 9000 && /exit code 0/.test(String(out)), `${took} ms ${out}`)
-    }
-    {
+    })())
+    tests.push((async () => {
       const ac = new AbortController()
-      setTimeout(() => ac.abort(), 1500)
+      setTimeout(() => ac.abort(), 800)
       const started = Date.now()
       await run.run(
         { command: `& '${NODE}' -e "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{stdio:'inherit'}); setTimeout(()=>{},20000)"` },
         ctxFor({ signal: ac.signal })
       )
       check('Stop ends the run the same way', Date.now() - started < 9000, `${Date.now() - started} ms`)
-    }
-    {
+    })())
+    tests.push((async () => {
       // A three-byte character split across two writes, a moment apart.
       const out = await run.run(
         {
@@ -184,7 +186,8 @@ try {
         ctxFor()
       )
       check('a character split across two chunks arrives whole', String(out).includes('\u2192') && !String(out).includes('\uFFFD'), JSON.stringify(out))
-    }
+    })())
+    await Promise.all(tests)
   } else {
     console.log('  (skipped: PowerShell tools are Windows-only)')
   }
@@ -226,12 +229,13 @@ try {
     const SECRET = 'hunter2-secret'
     const runBg = tool(execTools, 'run_background')
     const started = await runBg.run(
-      { command: `Write-Output '${SECRET}'; Start-Sleep -Seconds 1` },
-      ctxFor({ secrets: [SECRET], displayArgs: { command: "Write-Output '{{credential:site}}'; Start-Sleep -Seconds 1" } })
+      { command: `Write-Output '${SECRET}'` },
+      ctxFor({ secrets: [SECRET], displayArgs: { command: "Write-Output '{{credential:site}}'" } })
     )
     const id = /job ([0-9a-f]+)/.exec(started)?.[1]
     check('the job is started', !!id, String(started))
-    await sleep(2500)
+    // Until the job has printed and exited (bounded).
+    for (let i = 0; i < 40 && !/exited/.test(String(await tool(execTools, 'read_job').run({ job_id: id }, ctxFor()))); i++) await sleep(250)
     const listed = await tool(execTools, 'list_jobs').run({}, ctxFor())
     const read = await tool(execTools, 'read_job').run({ job_id: id }, ctxFor())
     check('list_jobs shows the reference, not the password', !String(listed).includes(SECRET) && String(listed).includes('{{credential:site}}'), listed)
@@ -372,7 +376,7 @@ try {
     const request = tool(webTools, 'http_request')
     for (const [what, srv] of [['never answers', silent], ['trickles forever', trickle]]) {
       const started = Date.now()
-      const e = await rejects(request.run({ url: `http://127.0.0.1:${srv.address().port}/` }, ctxFor({ timeoutMs: 700 })))
+      const e = await rejects(request.run({ url: `http://127.0.0.1:${srv.address().port}/` }, ctxFor({ timeoutMs: 400 })))
       check(`a server that ${what} is given up on at the timeout`, Date.now() - started < 4000 && /No complete response/.test(e ?? ''), `${Date.now() - started} ms ${e}`)
     }
     const ac = new AbortController()
@@ -451,7 +455,7 @@ try {
 
     // A server that never answers initialize is not left running.
     const silentChild = new McpConnection({ id: 's', name: 'silent', transport: 'stdio', command: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'], enabled: true })
-    const pending = silentChild.connect(1200)
+    const pending = silentChild.connect(600)
     const pid = silentChild.child?.pid
     const e2 = await rejects(pending)
     await sleep(800)
