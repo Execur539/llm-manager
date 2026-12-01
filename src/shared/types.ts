@@ -5,8 +5,6 @@
 
 // ---------------------------------------------------------------- GGUF / models
 
-export type Modality = 'text' | 'vision' | 'audio' | 'video'
-
 export interface GgufTensorInfo {
   name: string
   dims: number[]

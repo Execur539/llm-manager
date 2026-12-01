@@ -480,8 +480,3 @@ export async function peekVariantArch(
     if (tmp) await fsp.rm(tmp, { force: true }).catch(() => undefined)
   }
 }
-
-export function estimateArchFromSize(bytes: number): Partial<ModelArchInfo> {
-  // Only used for display before download; real values come from the header afterwards.
-  return { weightBytes: bytes }
-}
