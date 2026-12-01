@@ -32,8 +32,9 @@ export function exportFilename(title: string, fallback: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/[. ]+$/, '') // a trailing dot or space is dropped by the filesystem
-    .slice(0, 60)
-    .replace(/[. ]+$/, '') // slicing can expose a new trailing dot
+  // By code point: .slice(0, 60) counts UTF-16 units and can leave half of an emoji at the cut, a
+  // lone surrogate that the filesystem turns into U+FFFD, so the saved name lost the character.
+  safe = Array.from(safe).slice(0, 60).join('').replace(/[. ]+$/, '') // slicing can expose a new trailing dot
 
   // Nothing usable survived — a title of "???" or "..." leaves no stem behind.
   if (!safe || /^[-.]+$/.test(safe)) safe = fallback

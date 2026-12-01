@@ -175,6 +175,13 @@ try {
     check(`"${title}" does not become a device name`, !DEVICE.test(device), `${stem}.md`)
   }
   check('an ordinary name is untouched', names.exportFilename('console.log notes', 'fallback') === 'console.log notes')
+  {
+    // An emoji straddling the 60-unit cut used to leave a lone surrogate, which the filesystem writes as U+FFFD.
+    const cut = names.exportFilename(`${'a'.repeat(59)}\u{1F600} tail`, 'fallback')
+    check('an emoji at the cut is kept whole, not split', cut === 'a'.repeat(59) + '\u{1F600}', JSON.stringify(cut))
+    check('and no name carries a lone surrogate', !/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(names.exportFilename('x'.repeat(58) + '\u{1F600}\u{1F600}\u{1F600}', 'fallback')))
+    check('sixty code points of emoji are kept', Array.from(names.exportFilename('\u{1F600}'.repeat(70), 'fallback')).length === 60)
+  }
 
   console.log('\ndatabase')
   const db = await bundle('src/main/storage/db.ts', 'db')
