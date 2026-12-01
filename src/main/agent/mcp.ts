@@ -24,6 +24,8 @@ import { all, run } from '../storage/db'
 import { killTree } from './tools/exec'
 
 const PROTOCOL_VERSION = '2025-06-18'
+/** Most pages of tools/list followed, so a server that never stops paging cannot hold a connect forever. */
+const MAX_TOOL_PAGES = 50
 
 export interface McpServerConfig {
   id: string
@@ -46,6 +48,8 @@ interface McpToolSpec {
 interface JsonRpcResponse {
   jsonrpc: '2.0'
   id?: number | string
+  /** Present on a message the server started itself (a ping, a notification), which is never an answer. */
+  method?: string
   result?: unknown
   error?: { code: number; message: string }
 }
@@ -148,22 +152,21 @@ export class McpConnection {
       if (this.config.transport === 'stdio') await this.connectStdio()
       else await this.connectHttp()
 
-      const init = (await this.request(
-        'initialize',
-        {
-          protocolVersion: PROTOCOL_VERSION,
-          capabilities: {},
-          // Read rather than written down: the literal here said 0.1.0 and would have kept saying
-          // it, telling every MCP server the wrong thing about who it was talking to.
-          clientInfo: { name: 'LLM Manager', version: app.getVersion() }
-        },
-        timeoutMs
-      )) as { protocolVersion?: string } | undefined
-      this.protocolVersion = typeof init?.protocolVersion === 'string' ? init.protocolVersion : PROTOCOL_VERSION
-      await this.notify('notifications/initialized', {})
+      await this.handshake(timeoutMs)
 
-      const listed = (await this.request('tools/list', {}, timeoutMs)) as { tools?: McpToolSpec[] }
-      this.tools = listed.tools ?? []
+      // A server may hand its tools over a page at a time; the first page alone left the rest out.
+      const tools: McpToolSpec[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_TOOL_PAGES; page++) {
+        const listed = (await this.request('tools/list', cursor ? { cursor } : {}, timeoutMs)) as {
+          tools?: McpToolSpec[]
+          nextCursor?: string
+        }
+        tools.push(...(listed.tools ?? []))
+        cursor = typeof listed.nextCursor === 'string' && listed.nextCursor ? listed.nextCursor : undefined
+        if (!cursor) break
+      }
+      this.tools = tools
       this.connected = true
       this.lastError = null
     } catch (err) {
@@ -177,6 +180,23 @@ export class McpConnection {
       this.close()
       throw err
     }
+  }
+
+  /** initialize and notifications/initialized: what opens a session, on first connect and again after an expiry. */
+  private async handshake(timeoutMs: number): Promise<void> {
+    const init = (await this.request(
+      'initialize',
+      {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: {},
+        // Read rather than written down: the literal here said 0.1.0 and would have kept saying
+        // it, telling every MCP server the wrong thing about who it was talking to.
+        clientInfo: { name: 'LLM Manager', version: app.getVersion() }
+      },
+      timeoutMs
+    )) as { protocolVersion?: string } | undefined
+    this.protocolVersion = typeof init?.protocolVersion === 'string' ? init.protocolVersion : PROTOCOL_VERSION
+    await this.notify('notifications/initialized', {})
   }
 
   private async connectStdio(): Promise<void> {
@@ -246,6 +266,15 @@ export class McpConnection {
   }
 
   private handleMessage(msg: JsonRpcResponse): void {
+    // A message the server started (a ping, a log line, a request for something this client does not
+    // offer) is never the answer to ours, even when its id happens to equal one of our pending ids.
+    if (msg.method !== undefined) {
+      if (msg.id !== undefined) {
+        const body = msg.method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'Method not found' } }
+        this.child?.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...body })}\n`)
+      }
+      return
+    }
     if (msg.id === undefined) return // a notification from the server
     const entry = this.pending.get(Number(msg.id))
     if (!entry) return
@@ -254,12 +283,60 @@ export class McpConnection {
     else entry.resolve(msg.result)
   }
 
-  private async request(method: string, params: unknown, timeoutMs = 30000): Promise<unknown> {
+  /**
+   * Tell the server to stop working on a request nobody is waiting for any more
+   * (notifications/cancelled). Best effort: the server may already have answered.
+   */
+  private cancelRequest(id: number, reason: string): void {
+    const message = { jsonrpc: '2.0' as const, method: 'notifications/cancelled', params: { requestId: id, reason } }
+    if (this.config.transport === 'http') {
+      void this.post(message, 5000)
+        .then((res) => res.body?.cancel())
+        .catch(() => undefined)
+    } else {
+      this.child?.stdin?.write(`${JSON.stringify(message)}\n`)
+    }
+  }
+
+  /**
+   * A new session after the server forgot ours. An HTTP server answers 404 to a request that names a
+   * session it no longer has, and every call after that failed until the app was restarted. Nothing was
+   * running on the server for that call, so asking again once the session is open is safe.
+   */
+  private async reopenSession(timeoutMs: number): Promise<boolean> {
+    this.sessionId = null
+    this.protocolVersion = null
+    try {
+      await this.handshake(timeoutMs)
+      return true
+    } catch {
+      this.connected = false
+      return false
+    }
+  }
+
+  private async request(method: string, params: unknown, timeoutMs = 30000, signal?: AbortSignal): Promise<unknown> {
     const id = this.nextId++
     const payload = { jsonrpc: '2.0' as const, id, method, params }
+    const cancellable = method !== 'initialize'
 
     if (this.config.transport === 'http') {
-      const res = await this.post(payload, timeoutMs)
+      if (signal?.aborted) throw new Error(`MCP request ${method} was stopped`)
+      let res: Response
+      try {
+        res = await this.post(payload, timeoutMs, signal)
+        if (res.status === 404 && this.sessionId && method !== 'initialize') {
+          await res.body?.cancel().catch(() => undefined)
+          if (!(await this.reopenSession(timeoutMs))) throw new Error('The MCP session expired and could not be reopened.')
+          res = await this.post(payload, timeoutMs, signal)
+        }
+      } catch (err) {
+        if (signal?.aborted) {
+          if (cancellable) this.cancelRequest(id, 'Stopped by the user')
+          throw new Error(`MCP request ${method} was stopped`)
+        }
+        throw err
+      }
       if (!res.ok) throw new Error(`MCP HTTP ${res.status}`)
       const parsed = pickResponse(await res.text(), res.headers.get('content-type') ?? '', id)
       if (!parsed) throw new Error(`MCP server sent no response to ${method}`)
@@ -269,18 +346,35 @@ export class McpConnection {
 
     if (this.spawnError) throw this.spawnError
     return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error(`MCP request ${method} was stopped`))
+        return
+      }
+      const settle = (): void => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', onAbort)
+      }
+      const onAbort = (): void => {
+        if (!this.pending.delete(id)) return
+        settle()
+        if (cancellable) this.cancelRequest(id, 'Stopped by the user')
+        reject(new Error(`MCP request ${method} was stopped`))
+      }
       const timer = setTimeout(() => {
-        this.pending.delete(id)
+        if (!this.pending.delete(id)) return
+        settle()
+        if (cancellable) this.cancelRequest(id, 'Timed out')
         reject(new Error(`MCP request ${method} timed out`))
       }, timeoutMs)
+      signal?.addEventListener('abort', onAbort, { once: true })
 
       this.pending.set(id, {
         resolve: (v) => {
-          clearTimeout(timer)
+          settle()
           resolve(v)
         },
         reject: (e) => {
-          clearTimeout(timer)
+          settle()
           reject(e)
         }
       })
@@ -289,7 +383,7 @@ export class McpConnection {
   }
 
   /** One POST to a streamable-HTTP server, carrying the session and protocol version once known. */
-  private async post(payload: object, timeoutMs: number): Promise<Response> {
+  private async post(payload: object, timeoutMs: number, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream'
@@ -301,7 +395,7 @@ export class McpConnection {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs)
     })
     const sid = res.headers.get('Mcp-Session-Id')
     if (sid) this.sessionId = sid
@@ -319,8 +413,13 @@ export class McpConnection {
     this.child?.stdin?.write(`${JSON.stringify({ jsonrpc: '2.0', method, params })}\n`)
   }
 
-  async callTool(name: string, args: Record<string, unknown>): Promise<string> {
-    const result = (await this.request('tools/call', { name, arguments: args }, 120000)) as {
+  /**
+   * Call one of the server's tools. Stop ends the wait at once and tells the server to stop too, and
+   * the wait is the user's command timeout rather than a fixed two minutes (which is its default).
+   */
+  async callTool(name: string, args: Record<string, unknown>, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<string> {
+    const timeoutMs = opts.timeoutMs !== undefined && Number.isFinite(opts.timeoutMs) && opts.timeoutMs >= 1000 ? Math.min(opts.timeoutMs, 2_147_483_647) : 120000
+    const result = (await this.request('tools/call', { name, arguments: args }, timeoutMs, opts.signal)) as {
       content?: { type: string; text?: string }[]
       isError?: boolean
     }
@@ -381,8 +480,20 @@ export function pickResponse(text: string, contentType: string, id: number): Jso
   return flat.find((m) => m && Number(m.id) === id && ('result' in m || 'error' in m)) ?? null
 }
 
+interface McpConnectResult {
+  id: string
+  name: string
+  ok: boolean
+  tools: number
+  error?: string
+}
+
 class McpManager {
   private connections = new Map<string, McpConnection>()
+  /** The attempt in flight for each server id, so a second caller shares it. */
+  private connecting = new Map<string, Promise<McpConnectResult>>()
+  /** Bumped by closeAll, so an attempt that was still starting then does not register afterwards. */
+  private epoch = 0
 
   /** Namespaced so an MCP tool can never shadow a built-in one. */
   private qualify(serverId: string, toolName: string): string {
@@ -448,31 +559,48 @@ class McpManager {
   }
 
   /** Connect every enabled server; failures are reported, not thrown. */
-  async connectAll(): Promise<{ id: string; name: string; ok: boolean; tools: number; error?: string }[]> {
-    const results: { id: string; name: string; ok: boolean; tools: number; error?: string }[] = []
+  async connectAll(): Promise<McpConnectResult[]> {
+    const results: McpConnectResult[] = []
     for (const config of this.listConfigs()) {
       if (!config.enabled) continue
-      const existing = this.connections.get(config.id)
-      if (existing?.connected) {
-        results.push({ id: config.id, name: config.name, ok: true, tools: existing.tools.length })
-        continue
-      }
+      results.push(await this.connectOne(config))
+    }
+    return results
+  }
+
+  /**
+   * One server, one attempt at a time. Two overlapping connectAll calls (startup and the Connect
+   * button) each started their own process for the same server and the second overwrote the first,
+   * which was never closed. A caller that arrives while an attempt is running waits for that attempt.
+   */
+  private connectOne(config: McpServerConfig): Promise<McpConnectResult> {
+    const existing = this.connections.get(config.id)
+    if (existing?.connected) return Promise.resolve({ id: config.id, name: config.name, ok: true, tools: existing.tools.length })
+    const running = this.connecting.get(config.id)
+    if (running) return running
+
+    const epoch = this.epoch
+    const attempt = (async (): Promise<McpConnectResult> => {
       const conn = new McpConnection(config)
       try {
         await conn.connect()
-        this.connections.set(config.id, conn)
-        results.push({ id: config.id, name: config.name, ok: true, tools: conn.tools.length })
       } catch (err) {
-        results.push({
-          id: config.id,
-          name: config.name,
-          ok: false,
-          tools: 0,
-          error: err instanceof Error ? err.message : String(err)
-        })
+        return { id: config.id, name: config.name, ok: false, tools: 0, error: err instanceof Error ? err.message : String(err) }
       }
-    }
-    return results
+      // The server may have been removed or switched off while it was starting; it must not come
+      // back to life afterwards and keep offering tools.
+      const row = this.listConfigs().find((c) => c.id === config.id)
+      if (!row || !row.enabled || epoch !== this.epoch) {
+        conn.close()
+        return { id: config.id, name: config.name, ok: false, tools: 0, error: row && row.enabled ? 'Closed while it was connecting.' : row ? 'Switched off while it was connecting.' : 'Removed while it was connecting.' }
+      }
+      // Whatever was under this id (a connection that has since died) is let go, not just replaced.
+      this.connections.get(config.id)?.close()
+      this.connections.set(config.id, conn)
+      return { id: config.id, name: config.name, ok: true, tools: conn.tools.length }
+    })().finally(() => this.connecting.delete(config.id))
+    this.connecting.set(config.id, attempt)
+    return attempt
   }
 
   status(): { id: string; name: string; connected: boolean; tools: string[]; error: string | null }[] {
@@ -524,11 +652,13 @@ class McpManager {
       description: spec.description ?? spec.name,
       tier: spec.annotations?.readOnlyHint ? 'read' : 'write',
       parameters: spec.inputSchema ?? { type: 'object', properties: {} },
-      run: async (args: Record<string, unknown>, _ctx: ToolContext) => conn.callTool(parsed.tool, args)
+      run: async (args: Record<string, unknown>, ctx: ToolContext) =>
+        conn.callTool(parsed.tool, args, { signal: ctx.signal, timeoutMs: ctx.timeoutMs })
     }
   }
 
   closeAll(): void {
+    this.epoch++
     for (const [, conn] of this.connections) conn.close()
     this.connections.clear()
   }

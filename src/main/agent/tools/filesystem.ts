@@ -13,7 +13,7 @@ import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool } from './base'
-import { schema, str, int, bool, asBool, readTextStrict } from './base'
+import { schema, str, int, bool, asBool, readTextStrict, clampInt } from './base'
 import { isSecretPath, withoutSecrets } from '../permissions'
 import { APPDATA_DIR } from '../../storage/paths'
 
@@ -39,8 +39,8 @@ const readFile: Tool = {
   ),
   async run(args, ctx) {
     const file = resolve(ctx.cwd, String(args.path))
-    const offset = Math.max(1, Number(args.offset ?? 1))
-    const limit = Math.max(1, Number(args.limit ?? 2000))
+    const offset = clampInt(args.offset, 1, 1, Number.MAX_SAFE_INTEGER)
+    const limit = clampInt(args.limit, 2000, 1, Number.MAX_SAFE_INTEGER)
 
     const st = await fsp.stat(file)
     if (st.isDirectory()) throw new Error(`${file} is a directory; use list_dir`)
@@ -203,7 +203,7 @@ const grepTool: Tool = {
   async run(args, ctx) {
     const root = resolve(ctx.cwd, String(args.path ?? '.'))
     const pattern = String(args.pattern)
-    const max = Number(args.max_results ?? 200)
+    const max = clampInt(args.max_results, 200, 1, 100000)
 
     const rgArgs = ['--line-number', '--no-heading', '--color=never', '--max-count', String(max)]
     const ignoreCase = asBool(args.case_insensitive)

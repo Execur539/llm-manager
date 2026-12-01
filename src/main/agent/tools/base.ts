@@ -193,6 +193,24 @@ export function asBool(v: unknown): boolean {
   return v === true || v === 1 || (typeof v === 'string' && /^(true|1)$/i.test(v.trim()))
 }
 
+/**
+ * A whole-number argument the model passed, kept inside sane bounds.
+ *
+ * `Number(args.timeout_ms)` went straight to setTimeout, where NaN, 0, a negative value or anything
+ * from 2^31 up is read as one millisecond: the command was killed before it started. A value that
+ * is missing, not a number, or below one means nothing, so it falls back; any other is cut to
+ * [min, max].
+ */
+export function clampInt(value: unknown, fallback: number, min: number, max: number): number {
+  if (value === undefined || value === null || value === '') return fallback
+  const n = Math.trunc(Number(value))
+  if (!Number.isFinite(n) || n < 1) return fallback
+  return Math.min(max, Math.max(min, n))
+}
+
+/** The largest delay setTimeout accepts; anything above it fires at once. */
+export const MAX_TIMER_MS = 2_147_483_647
+
 export function makeResult(
   callId: string,
   raw: string,

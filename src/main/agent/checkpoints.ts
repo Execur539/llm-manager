@@ -190,6 +190,54 @@ export async function checkpointFiles(sessionId: string, paths: string[]): Promi
   return id
 }
 
+/** A file bigger than this is not compared byte for byte, so its checkpoint is kept. */
+const MAX_COMPARE_BYTES = 16 * 1024 * 1024
+
+/**
+ * Drop a checkpoint whose call failed, when the call left everything it snapshotted as it was.
+ *
+ * Every write-tier call is snapshotted before it runs, and a call that then failed (a refused edit, a
+ * path that was not there) kept its copy for as long as the conversation lived. Nothing is dropped
+ * unless it is certain that nothing changed: a file must still be byte for byte what was saved, a path
+ * recorded as absent must still be absent, and a folder, a file too large to compare or anything
+ * unreadable keeps the checkpoint, since a failure part-way through may have changed it.
+ * Returns whether the checkpoint was removed.
+ */
+export async function discardCheckpointIfUnchanged(sessionId: string, checkpointId: string): Promise<boolean> {
+  const checkpoints = await readManifest(sessionId)
+  const checkpoint = checkpoints.find((c) => c.id === checkpointId)
+  if (!checkpoint) return false
+
+  for (const entry of checkpoint.entries) {
+    switch (kindOf(entry)) {
+      case 'absent': {
+        const there = await fsp.lstat(entry.originalPath).then(() => true).catch(() => false)
+        if (there) return false
+        break
+      }
+      case 'file': {
+        if (!entry.storedAs || entry.bytes > MAX_COMPARE_BYTES) return false
+        try {
+          const [before, now] = await Promise.all([fsp.readFile(entry.storedAs), fsp.readFile(entry.originalPath)])
+          if (!before.equals(now)) return false
+        } catch {
+          return false
+        }
+        break
+      }
+      case 'unrestorable':
+        // Nothing was saved of it, so keeping the checkpoint would not bring it back either.
+        break
+      default:
+        return false
+    }
+  }
+
+  await writeManifest(sessionId, checkpoints.filter((c) => c.id !== checkpointId))
+  await fsp.rm(path.join(CHECKPOINTS_DIR, sessionId, checkpointId), { recursive: true, force: true }).catch(() => undefined)
+  return true
+}
+
 /** Restore everything captured at or after the given checkpoint, newest first. */
 export async function rewindTo(sessionId: string, checkpointId: string): Promise<RewindResult> {
   const checkpoints = await readManifest(sessionId)

@@ -10,7 +10,7 @@
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int, asBool, readTextStrict } from './base'
+import { schema, str, int, asBool, readTextStrict, clampInt } from './base'
 
 function resolve(cwd: string, p: string): string {
   return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd, p)
@@ -98,6 +98,9 @@ const multiEdit: Tool = {
 /** Total across all files in one call, so a wide read cannot swallow the context window. */
 const MAX_TOTAL_CHARS = 120_000
 
+/** The biggest single file read_many_files reads whole. */
+const MAX_FILE_BYTES = 20 * 1024 * 1024
+
 const readManyFiles: Tool = {
   name: 'read_many_files',
   description:
@@ -117,7 +120,7 @@ const readManyFiles: Tool = {
     if (!paths.length) throw new Error('No paths given.')
     if (paths.length > 40) throw new Error(`${paths.length} files is too many for one call; ask for at most 40.`)
 
-    const perFile = Math.max(1, Number(args.max_lines_each ?? 400))
+    const perFile = clampInt(args.max_lines_each, 400, 1, Number.MAX_SAFE_INTEGER)
     const sections: string[] = []
     let total = 0
     let stoppedAt = -1
@@ -132,6 +135,11 @@ const readManyFiles: Tool = {
         const stat = await fsp.stat(file)
         if (stat.isDirectory()) {
           sections.push(`===== ${file} =====\n(directory — use list_dir)`)
+          continue
+        }
+        // read_file refuses a huge file and so does this, at a lower line because forty are held at once.
+        if (stat.size > MAX_FILE_BYTES) {
+          sections.push(`===== ${file} =====\n(too large: ${(stat.size / 1e6).toFixed(0)} MB; use read_file with offset and limit, or grep)`)
           continue
         }
         const lines = (await fsp.readFile(file, 'utf8')).split(/\r?\n/)

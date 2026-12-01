@@ -9,7 +9,7 @@ import { DatabaseSync } from 'node:sqlite'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { Tool } from './base'
-import { schema, str, int } from './base'
+import { schema, str, int, clampInt } from './base'
 
 function resolve(cwd: string, p: string): string {
   return path.isAbsolute(p) ? path.normalize(p) : path.resolve(cwd, p)
@@ -57,13 +57,21 @@ const sqliteQuery: Tool = {
 
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      const rows = db.prepare(sql).all() as Record<string, unknown>[]
-      const limit = Number(args.limit ?? 200)
-      const shown = rows.slice(0, limit)
+      const limit = clampInt(args.limit, 200, 1, 10000)
+      // One row at a time, stopping one past the limit. The engine runs on the main thread with no way
+      // to interrupt it, so reading every row first let a recursive query or a huge table freeze the app.
+      const shown: Record<string, unknown>[] = []
+      let more = ''
+      for (const row of db.prepare(sql).iterate() as Iterable<Record<string, unknown>>) {
+        if (shown.length >= limit) {
+          more = '\n\n[more rows not shown; raise limit or narrow the query]'
+          break
+        }
+        shown.push(row)
+      }
       if (!shown.length) return '(no rows)'
       const header = Object.keys(shown[0]).join(' | ')
       const body = shown.map((r) => Object.values(r).map((v) => String(v ?? '')).join(' | ')).join('\n')
-      const more = rows.length > limit ? `\n\n[${rows.length - limit} more rows]` : ''
       return `${header}\n${'-'.repeat(header.length)}\n${body}${more}`
     } finally {
       db.close()
@@ -85,8 +93,9 @@ const sqliteExecute: Tool = {
     const file = resolve(ctx.cwd, String(args.database))
     const db = new DatabaseSync(file)
     try {
-      db.prepare(String(args.sql)).run()
-      return 'Statement executed.'
+      // exec runs every statement in the text; prepare().run() ran only the first and dropped the rest silently.
+      db.exec(String(args.sql))
+      return 'Executed.'
     } finally {
       db.close()
     }
@@ -171,7 +180,7 @@ const parseData: Tool = {
     const text = await fsp.readFile(file, 'utf8')
     const ext = path.extname(file).toLowerCase()
     const format = String(args.format ?? (ext === '.json' ? 'json' : ext === '.tsv' ? 'tsv' : 'csv'))
-    const sample = Number(args.sample ?? 10)
+    const sample = clampInt(args.sample, 10, 1, 10000)
 
     if (format === 'json') {
       const data = JSON.parse(text)

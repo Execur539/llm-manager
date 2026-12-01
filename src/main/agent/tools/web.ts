@@ -10,7 +10,9 @@
  */
 
 import type { Tool } from './base'
-import { schema, str, int } from './base'
+import dns from 'node:dns/promises'
+import net from 'node:net'
+import { schema, str, int, clampInt } from './base'
 import { stopOrTimeoutScope } from '../../stop-or-timeout'
 
 const UA =
@@ -81,7 +83,8 @@ function describeFailure(err: unknown, ctx: { signal: AbortSignal; timeoutMs: nu
  * could have probed this app's own servers (the model's llama-server, the remote UI), a router's
  * admin page or a cloud metadata address with nothing on screen to show for it. http_request is the
  * tool that may reach those, and it asks first. Only the literal host is looked at: a name that
- * resolves to a private address is not caught here.
+ * resolves to a private address is
+ * not caught here; fetchChecked looks those up.
  */
 export function isPrivateHost(hostname: string): boolean {
   let h = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
@@ -137,6 +140,46 @@ export function assertFetchable(raw: string): URL {
 
 const MAX_REDIRECTS = 5
 
+/** Every address a name resolves to. Replaceable so a check can answer without the network. */
+export type HostLookup = (hostname: string) => Promise<string[]>
+const systemLookup: HostLookup = async (hostname) => (await dns.lookup(hostname, { all: true })).map((a) => a.address)
+const LOOKUP_TIMEOUT_MS = 5000
+
+/**
+ * Refuse a public-looking name that resolves to this computer or the local network.
+ *
+ * assertFetchable reads only the literal host, so "intranet.example.com" with an A record of
+ * 192.168.1.1 reached local services from a tool that runs without asking. Every hop is resolved here
+ * and refused if any address is private. A name that does not resolve is let through: the request
+ * itself fails the same way. The name is resolved again when the request connects, so a server that
+ * answers differently the second time (DNS rebinding) is the limit that remains.
+ */
+async function assertNameIsPublic(url: URL, lookup: HostLookup): Promise<void> {
+  const host = url.hostname.replace(/^[|]$/g, '')
+  if (net.isIP(host)) return
+  let addresses: string[]
+  let timer: NodeJS.Timeout | undefined
+  try {
+    addresses = await Promise.race([
+      lookup(host),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('lookup timed out')), LOOKUP_TIMEOUT_MS)
+      })
+    ])
+  } catch {
+    return
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+  const bad = addresses.find((a) => isPrivateHost(a))
+  if (bad) {
+    throw new Error(
+      `fetch_url does not open addresses on this computer or its local network (${url.hostname} resolves to ${bad}). ` +
+        'If that is what the task needs, use http_request, which asks the user first.'
+    )
+  }
+}
+
 /**
  * GET a URL, following redirects by hand so that every hop is checked, not just the first. A public
  * page that redirects to http://169.254.169.254/ would otherwise walk straight past the check.
@@ -144,10 +187,12 @@ const MAX_REDIRECTS = 5
 export async function fetchChecked(
   raw: string,
   init: RequestInit,
-  doFetch: typeof fetch = fetch
+  doFetch: typeof fetch = fetch,
+  lookup: HostLookup = systemLookup
 ): Promise<{ res: Response; finalUrl: string }> {
   let current = assertFetchable(raw).href
   for (let hop = 0; ; hop++) {
+    await assertNameIsPublic(new URL(current), lookup)
     const res = await doFetch(current, { ...init, redirect: 'manual' })
     const location = res.status >= 300 && res.status < 400 ? res.headers.get('location') : null
     if (!location) return { res, finalUrl: current }
@@ -207,7 +252,7 @@ const webSearch: Tool = {
   parameters: schema({ query: str('Search query'), max_results: int('Maximum results (default 8)') }, ['query']),
   async run(args, ctx) {
     const query = String(args.query)
-    const max = Math.min(25, Number(args.max_results ?? 8))
+    const max = clampInt(args.max_results, 8, 1, 25)
     const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
 
     let res: Response
@@ -278,7 +323,7 @@ const fetchUrl: Tool = {
     const cut = truncated ? '\n\n[response exceeded the read limit and was cut short]' : ''
 
     if (!type.includes('html')) {
-      return `[${type || 'unknown type'}] ${url}\n\n${body.slice(0, Number(args.max_chars ?? 60000))}${cut}`
+      return `[${type || 'unknown type'}] ${url}\n\n${body.slice(0, clampInt(args.max_chars, 60000, 1000, MAX_RESPONSE_BYTES))}${cut}`
     }
 
     // Strip the parts of a page that are never content, then flatten to text.
@@ -305,7 +350,7 @@ const fetchUrl: Tool = {
       .filter(Boolean)
       .join('\n')
 
-    const limit = Number(args.max_chars ?? 60000)
+    const limit = clampInt(args.max_chars, 60000, 1000, MAX_RESPONSE_BYTES)
     return `# ${title}\nSource: ${url}\n\n${text.slice(0, limit)}${cut}`
   }
 }
@@ -319,13 +364,19 @@ const httpRequest: Tool = {
       url: str('Request URL'),
       method: str('HTTP method (default GET)'),
       headers: { type: 'object', description: 'Request headers' },
-      body: str('Request body')
+      body: str('Request body (text; a JSON object passed here is sent as JSON)')
     },
     ['url']
   ),
   async run(args, ctx) {
     const method = String(args.method ?? 'GET').toUpperCase()
-    const headers = (args.headers as Record<string, string>) ?? {}
+    // Header values must be strings, and an object body is sent as JSON, not as "[object Object]".
+    const headers: Record<string, string> = {}
+    if (args.headers && typeof args.headers === 'object') {
+      for (const [k, v] of Object.entries(args.headers as Record<string, unknown>)) if (v !== undefined && v !== null) headers[k] = String(v)
+    }
+    const objectBody = args.body !== null && typeof args.body === 'object'
+    if (objectBody && !Object.keys(headers).some((k) => k.toLowerCase() === 'content-type')) headers['Content-Type'] = 'application/json'
     let res: Response
     let text: string
     let truncated: boolean
@@ -333,7 +384,7 @@ const httpRequest: Tool = {
       res = await fetch(String(args.url), {
         method,
         headers: { 'User-Agent': UA, ...headers },
-        body: args.body === undefined || method === 'GET' || method === 'HEAD' ? undefined : String(args.body),
+        body: args.body === undefined || args.body === null || method === 'GET' || method === 'HEAD' ? undefined : objectBody ? JSON.stringify(args.body) : String(args.body),
         signal: requestSignal(ctx)
       })
       ;({ text, truncated } = await readCapped(res))
