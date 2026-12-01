@@ -57,7 +57,7 @@ export default function PermissionPrompt(): JSX.Element | null {
         </h2>
 
         {current.hardBlocked && (
-          <div className="card error-card">
+          <div role="alert" className="card error-card">
             <span className="badge bad">normally blocked</span> {current.blockReason}
             <div className="faint tiny-note">
               This is on the hard-block list and would normally be refused outright. You have hard

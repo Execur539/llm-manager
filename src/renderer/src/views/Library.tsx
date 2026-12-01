@@ -633,7 +633,7 @@ export default function Library({
         * backdrop, so the load would appear to do nothing at all.
         */}
       {error && !selected && (
-        <div className="card error-card">
+        <div role="alert" className="card error-card">
           <span className="badge bad">error</span> {error}
         </div>
       )}
@@ -790,7 +790,7 @@ export default function Library({
 
             <div className="plan-body">
               {error && (
-                <div className="card error-card">
+                <div role="alert" className="card error-card">
                   <span className="badge bad">error</span> {error}
                 </div>
               )}

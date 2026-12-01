@@ -118,7 +118,7 @@ export default function ServerView(): JSX.Element {
       </p>
 
       {error && (
-        <div className="card error-card">
+        <div role="alert" className="card error-card">
           <span className="badge bad">error</span> {error}
         </div>
       )}

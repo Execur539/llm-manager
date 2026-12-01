@@ -706,7 +706,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
           </div>
         )}
         {error && (
-          <div className="card error-card">
+          <div role="alert" className="card error-card">
             <span className="badge bad">error</span> {error}
             {/* The reply that failed is kept, so carrying on from it is one click from the report. */}
             {canContinue && (

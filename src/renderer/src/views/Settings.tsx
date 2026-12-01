@@ -197,7 +197,7 @@ export default function Settings({
   if (!settings) {
     if (!loadError) return <div className="empty">Loading…</div>
     return (
-      <div className="card error-card">
+      <div role="alert" className="card error-card">
         <span className="badge bad">error</span> Settings could not be read: {loadError}
         <div style={{ marginTop: 10 }}>
           <button onClick={() => void refresh()}>Try again</button>
@@ -1309,7 +1309,7 @@ export default function Settings({
                 {/* Here, not in the banner at the top of the page: that is a screen away from this
                     button, and a press that only changed something out of sight looked like nothing. */}
                 {updateError && (
-                  <div className="card error-card" style={{ marginTop: 10 }} data-testid="update-error">
+                  <div role="alert" className="card error-card" style={{ marginTop: 10 }} data-testid="update-error">
                     <span className="badge bad">not installed</span> {updateError}
                   </div>
                 )}
