@@ -4,6 +4,8 @@ All notable changes to LLM Manager, condensed from the [GitHub release notes](ht
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [1.9.0] - 2026-12-01
 ### Added
 - The agent can edit images. An `image` tool opens a picture once at full precision (including 16-bit files, HEIC and AVIF) and applies steps to it with a preview and measurements after each call: about 120 operations covering colour and tone, retouching and effects, cropping and resizing, masks, layers and text, combining several images, animation frames, and measurements that say what would fix a colour cast, plus a solver that matches one picture's colour to another's and short scripts of its own. Steps can be undone, and a session survives a restart. `image_export` writes the result as lossless PNG, TIFF, WebP and more (a JPEG original is left alone unless you say otherwise) and shows a before and after; a replaced original can be rewound like any file the agent writes. A set of steps can be saved as a recipe and run on another image, on every image in a folder, or on a video frame by frame with its sound kept. Settings has an Image editing section to rename and delete recipes and saved sessions.
 
