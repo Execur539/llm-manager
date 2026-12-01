@@ -4,7 +4,7 @@ import { useShell } from '../lib/shell'
 import { closeRail, useStream } from '../lib/store'
 import { DRAWER_QUERY, useMediaQuery } from '../lib/media'
 import { fmtRelative } from '../lib/api'
-import { isActivateKey, isPlainEnter } from '../lib/keys'
+import { isPlainEnter } from '../lib/keys'
 import Icon from './Icon'
 
 export interface ChatSummary {
@@ -109,25 +109,8 @@ export default function ConversationList({
           <div
             key={item.id}
             className={`side-item ${activeId === item.id ? 'active' : ''}`}
-            // A row is a button for the keyboard and for assistive tech too: focusable, opened
-            // with Enter or Space. Keys that land on the rename box or a row action are theirs.
-            role="button"
-            tabIndex={0}
-            aria-current={activeId === item.id ? 'true' : undefined}
-            onKeyDown={(e) => {
-              if (!isActivateKey(e) || isEditing || isConfirming) return
-              e.preventDefault()
-              onOpen(item.id)
-              closeRail()
-            }}
-            onClick={() => {
-              if (isEditing || isConfirming) return
-              onOpen(item.id)
-              closeRail()
-            }}
             data-testid="conversation-item"
             data-id={item.id}
-            title={item.title}
           >
             {isEditing ? (
               <input
@@ -146,8 +129,20 @@ export default function ConversationList({
                 data-testid="rename-input"
               />
             ) : (
-              <>
-                <div className="side-item-row">
+              // The row is a plain container. Opening is its own button, stretched over the whole
+              // row by CSS, so the Rename and Delete buttons are siblings of it rather than
+              // children of a role="button", which assistive tech flattens to a single control.
+              <button
+                className="side-item-open"
+                aria-current={activeId === item.id ? 'true' : undefined}
+                title={item.title}
+                onClick={() => {
+                  if (isConfirming) return
+                  onOpen(item.id)
+                  closeRail()
+                }}
+              >
+                <span className="side-item-row">
                   {item.protected && (
                     <span className={`side-lock${item.locked ? ' locked' : ''}`} title={item.locked ? 'Locked' : 'Protected'} data-testid="conversation-lock">
                       <Icon name="lock" size={12} />
@@ -155,12 +150,12 @@ export default function ConversationList({
                   )}
                   <span className="truncate">{item.title}</span>
                   {runningIds[item.id] && <span className="dot-pulse" title="Response in progress" />}
-                </div>
-                <div className="faint side-item-meta">
+                </span>
+                <span className="faint side-item-meta">
                   {item.locked ? 'Locked' : `${item.messageCount} ${item.messageCount === 1 ? 'message' : 'messages'}`} ·{' '}
                   {fmtRelative(item.updatedAt)}
-                </div>
-              </>
+                </span>
+              </button>
             )}
 
             {/*

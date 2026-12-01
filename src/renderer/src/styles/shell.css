@@ -257,6 +257,46 @@ html.desktop .brand .badge {
   color: #e8f2ff;
 }
 
+/*
+ * The button that opens a conversation: the row's title and meta, with a transparent layer over the
+ * whole row so a click anywhere on it opens the conversation. The Rename and Delete buttons come
+ * later in the row and sit above that layer.
+ */
+.side-item-open,
+.side-item-open:hover:not(:disabled),
+.side-item-open:active:not(:disabled) {
+  display: block;
+  width: 100%;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  transform: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: normal;
+}
+
+.side-item-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--r-md);
+}
+
+/* The focus ring goes round the whole row, not just the words inside it. */
+.side-item-open:focus-visible {
+  outline: none;
+}
+
+.side-item:has(.side-item-open:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
 .side-item-row {
   display: flex;
   align-items: center;
@@ -265,6 +305,7 @@ html.desktop .brand .badge {
 }
 
 .side-item-meta {
+  display: block;
   margin-top: 1px;
   font-size: 11px;
 }
@@ -514,13 +555,17 @@ html.desktop .brand .badge {
 }
 
 .sidebar-resizer:hover::after,
-.sidebar-resizer:focus-visible::after,
 .resizing-sidebar .sidebar-resizer::after {
   background: var(--accent-dim);
 }
 
+/* Keyboard focus is a solid accent bar: the faint hover tint is too weak to be the only indicator. */
 .sidebar-resizer:focus-visible {
   outline: none;
+}
+
+.sidebar-resizer:focus-visible::after {
+  background: var(--accent);
 }
 
 .resizing-sidebar,
