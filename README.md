@@ -65,7 +65,7 @@ and is built specifically to beat four things other apps get wrong:
 When the target genuinely cannot be met, it never silently degrades — it shows the tradeoffs with
 predicted speed and context and lets you choose.
 
-**Chat.** Streaming conversations with history, search and export. Images, audio and video
+**Chat.** Streaming conversations with history and export. Images, audio and video
 attachments on capable models. Document collections for retrieval-grounded answers.
 
 **Effort.** Reasoning models expose their own effort levels, read out of the model's chat template
@@ -102,7 +102,7 @@ auth, rate limiting, and destructive actions gated to the desktop.
 
 ## Development
 
-You need Node 22 and npm. This is an Electron app (electron-vite, React, TypeScript).
+You need Node 22.13 or newer and npm. This is an Electron app (electron-vite, React, TypeScript).
 
 ```bash
 npm install
@@ -124,7 +124,7 @@ node scripts/fetch-vendor.mjs llama       # fetch just one
 
 ```bash
 npm run typecheck        # both tsconfigs
-npm test                 # about 800 assertions over the pure logic, no vendor binaries needed
+npm test                 # over 1,500 assertions over the pure logic, no vendor binaries needed
 npm run pack:installer   # NSIS installer
 npm run pack:portable    # single-file portable exe
 ```

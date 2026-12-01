@@ -198,8 +198,14 @@ try {
     const ms = await timed(() => server.stop())
     check('stop() resolves promptly with event streams attached', ms < 2000, `${ms} ms`)
     check('server is not listening afterwards', !server.running)
-    server.broadcast('x', {}) // the client set was cleared: nothing to write to, and no throw
-    check('broadcast after stop is a no-op', true)
+    // The client set was cleared: nothing to write to, so broadcasting must not throw.
+    let broadcastThrew = false
+    try {
+      server.broadcast('x', {})
+    } catch {
+      broadcastThrew = true
+    }
+    check('broadcast after stop is a no-op', !broadcastThrew)
   }
 
   // ------------------------------------------------------------ api stop() (NET-01)
