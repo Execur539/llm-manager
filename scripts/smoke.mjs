@@ -83,6 +83,32 @@ function section(title) {
   console.log(`\n${title}`)
 }
 
+section("Every channel the renderer sends fire-and-forget reaches a handler")
+{
+  // `send` in the renderer is ipcRenderer.send, which only an ipcMain.on listener hears; an
+  // ipcMain.handle registration does not. The agent-question answer was sent this way with no
+  // listener, so it vanished and the turn waited until it was stopped.
+  const sent = new Set()
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) walk(p)
+      else if (/\.tsx?$/.test(e.name)) {
+        for (const m of fs.readFileSync(p, 'utf8').matchAll(/\bsend\(\s*'([^']+)'/g)) sent.add(m[1])
+      }
+    }
+  }
+  walk(path.join(ROOT, 'src/renderer/src'))
+  const bridge = fs.readFileSync(path.join(ROOT, 'src/main/bridge.ts'), 'utf8')
+  const missing = [...sent].filter((ch) => !bridge.includes(`'${ch}':`))
+  check('the renderer sends on at least the question and permission channels', sent.has('agent:answer') && sent.has('agent:permission-response'), [...sent].join())
+  check('every sent channel is a bridge handler', missing.length === 0, missing.join())
+  const main = fs.readFileSync(path.join(ROOT, 'src/main/index.ts'), 'utf8')
+  const loop = /for \(const channel of Object\.keys\(handlers\)\) \{([\s\S]*?)\n  \}/.exec(main)?.[1] ?? ''
+  check('registerIpc listens for the fire-and-forget form of every handler channel', /ipcMain\.handle\(channel,/.test(loop) && /ipcMain\.on\(channel,/.test(loop))
+}
+
+
 // ---------------------------------------------------------------- fixtures
 
 // Qwen3.8-27B-shaped: dense 27B, 62 layers, GQA with 8 KV heads, 262K trained context.

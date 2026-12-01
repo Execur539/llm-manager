@@ -266,11 +266,15 @@ function createTray(): void {
 function registerIpc(): void {
   for (const channel of Object.keys(handlers)) {
     ipcMain.handle(channel, async (_event, ...args: unknown[]) => invokeBridge(channel, args))
+    // The fire-and-forget form (`send` in the renderer) reaches the same handler. It used to be
+    // registered for the permission reply alone, so the answer to an agent question, also sent
+    // this way, was dropped: the dialog closed and the turn waited until it was stopped.
+    ipcMain.on(channel, (_event, ...args: unknown[]) => {
+      invokeBridge(channel, args).catch((err: unknown) =>
+        logger.warn('ipc', `fire-and-forget ${channel} failed`, { error: err instanceof Error ? err.message : String(err) })
+      )
+    })
   }
-  // Fire-and-forget variant for the permission reply, which must not block the renderer.
-  ipcMain.on('agent:permission-response', (_e, id: string, decision: string) => {
-    void invokeBridge('agent:permission-response', [id, decision])
-  })
 }
 
 async function firstRunChecks(): Promise<void> {
