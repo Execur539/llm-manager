@@ -11,7 +11,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int, bool, asBool } from './base'
+import { schema, str, int, bool, asBool, clampInt, MAX_TIMER_MS } from './base'
 import { runtimeBinary } from '../../runtime/binaries'
 import { redactSecrets } from '../credential-refs'
 import { psLiteral } from './psquote'
@@ -144,7 +144,9 @@ function runToCompletion(
   env?: NodeJS.ProcessEnv
 ): Promise<{ stdout: string; stderr: string; code: number | null; timedOut: boolean }> {
   return new Promise((resolve) => {
-    const child = spawn(file, args, { cwd, windowsHide: true, env: { ...process.env, ...env } })
+    // stdin is not a pipe: a program that reads it (an installer's prompt, `node -` or `cat`) would wait on a
+    // pipe nothing ever writes to or closes, until the timeout. run_background keeps its own stdin for write_job.
+    const child = spawn(file, args, { cwd, windowsHide: true, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
     let stdout = ''
     let stderr = ''
     let timedOut = false
@@ -252,7 +254,7 @@ const runCommand: Tool = {
   async run(args, ctx) {
     const cwd = args.cwd ? path.resolve(ctx.cwd, String(args.cwd)) : ctx.cwd
     const { file, args: shellArgs, cleanup } = shellFor(String(args.command))
-    const timeout = Number(args.timeout_ms ?? ctx.timeoutMs)
+    const timeout = clampInt(args.timeout_ms, ctx.timeoutMs, 1000, MAX_TIMER_MS)
     try {
       return formatRun(await runToCompletion(file, shellArgs, cwd, timeout, ctx.signal))
     } finally {
@@ -271,6 +273,12 @@ const runBackground: Tool = {
   parameters: schema({ command: str('Command to run'), cwd: str('Working directory') }, ['command']),
   async run(args, ctx) {
     const cwd = args.cwd ? path.resolve(ctx.cwd, String(args.cwd)) : ctx.cwd
+    // A folder that is not there would otherwise report 'Started' and fail later as an uncaught exception.
+    try {
+      if (!fs.statSync(cwd).isDirectory()) throw new Error('not a folder')
+    } catch {
+      throw new Error(`Working directory ${cwd} does not exist or is not a folder, so nothing was started.`)
+    }
     const { file, args: shellArgs, cleanup } = shellFor(String(args.command))
     const id = crypto.randomBytes(4).toString('hex')
 
@@ -296,6 +304,16 @@ const runBackground: Tool = {
     }
     child.stdout?.on('data', push)
     child.stderr?.on('data', push)
+    // A process that could not start never closes, and write_job into one that has gone is not an error to crash on.
+    child.stdin?.on('error', () => undefined)
+    child.on('error', (err) => {
+      push(`[could not start: ${err.message}]`)
+      if (child.pid === undefined) {
+        cleanup()
+        job.exitCode = -1
+        job.exitedAt = Date.now()
+      }
+    })
     child.on('close', (code) => {
       cleanup()
       job.exitCode = code
@@ -518,7 +536,7 @@ const runElevated: Tool = {
     const output = path.join(dir, `elevated-${id}.log`)
     const { launcher } = buildElevatedLauncher(command, output)
     const { file, args: shellArgs, cleanup } = shellFor(launcher)
-    const timeout = Number(args.timeout_ms ?? ctx.timeoutMs)
+    const timeout = clampInt(args.timeout_ms, ctx.timeoutMs, 1000, MAX_TIMER_MS)
     try {
       const run = await runToCompletion(file, shellArgs, ctx.cwd, timeout, ctx.signal)
       let printed = ''
