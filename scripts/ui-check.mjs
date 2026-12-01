@@ -29,7 +29,9 @@ const check = (name, cond, extra = '') => {
 }
 
 const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-ui-'))
-const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.ts') }
+const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.ts'),
+  optimistic: path.join(R, 'lib/optimistic.ts')
+}
 await build({
   entryPoints: entries,
   outdir: work,
@@ -41,6 +43,7 @@ await build({
 const load = (name) => import(pathToFileURL(path.join(work, `${name}.js`)).href)
 const keys = await load('keys')
 const api = await load('api')
+const opt = await load('optimistic')
 
 try {
   // ---- keys: Enter-to-send and Enter/Space activation
@@ -90,6 +93,54 @@ try {
   check('missing content type reported', !!noType.error)
   const broken = api.readBridgeReply(200, 'application/json', '{"result":')
   check('truncated JSON reported', /could not be read/.test(broken.error ?? ''))
+  // ---- optimistic settings and the stale-answer guard
+  console.log('optimistic')
+  {
+    const shown = []
+    const failures = []
+    const okSave = await opt.commitSetting({
+      previous: false,
+      next: true,
+      show: (v) => shown.push(v),
+      save: async () => ({ agent: { remoteToolsEnabled: true } }),
+      read: (r) => r.agent.remoteToolsEnabled,
+      fail: (e) => failures.push(e)
+    })
+    check('a saved toggle stays on', okSave === true && shown.at(-1) === true && failures.length === 0)
+
+    const shown2 = []
+    const failures2 = []
+    const badSave = await opt.commitSetting({
+      previous: false,
+      next: true,
+      show: (v) => shown2.push(v),
+      save: async () => {
+        throw new Error('"agent" must be changed on the desktop app.')
+      },
+      read: () => true,
+      fail: (e) => failures2.push(e.message)
+    })
+    check('a rejected toggle goes back to its old value', badSave === false && shown2.join() === 'true,false')
+    check('and reports why', failures2[0] === '"agent" must be changed on the desktop app.')
+
+    const shown3 = []
+    await opt.commitSetting({
+      previous: 8080,
+      next: 99999,
+      show: (v) => shown3.push(v),
+      save: async () => ({ port: 65535 }),
+      read: (r) => r.port,
+      fail: () => {}
+    })
+    check('the value on screen is the one the save reported', shown3.at(-1) === 65535)
+
+    const guard = opt.latestOnly()
+    const first = guard.next()
+    const second = guard.next()
+    check('an older request is no longer current', !guard.isCurrent(first) && guard.isCurrent(second))
+    guard.cancel()
+    check('cancel invalidates the one in flight', !guard.isCurrent(second))
+  }
 } finally {
   fs.rmSync(work, { recursive: true, force: true })
 }

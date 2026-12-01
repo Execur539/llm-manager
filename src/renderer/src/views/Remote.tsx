@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { invoke, on } from '../lib/api'
+import { errorMessage, invoke, on } from '../lib/api'
+import { commitSetting } from '../lib/optimistic'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { Toolbar } from '../lib/shell'
 
@@ -34,9 +35,9 @@ export default function RemoteView(): JSX.Element {
 
   useEffect(() => {
     void refresh()
-    void invoke<{ agent: { remoteToolsEnabled: boolean } }>('settings:get').then((s) =>
-      setRemoteTools(s.agent.remoteToolsEnabled)
-    )
+    void invoke<{ agent: { remoteToolsEnabled: boolean } }>('settings:get')
+      .then((s) => setRemoteTools(s.agent.remoteToolsEnabled))
+      .catch((err: unknown) => setError(errorMessage(err)))
     const off = on<{ url: string | null }>('remote:status', (s) => {
       setUrl(s.url)
       void refresh()
@@ -52,7 +53,7 @@ export default function RemoteView(): JSX.Element {
       setInfo('Password set. Any existing remote sessions were signed out.')
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     }
   }
 
@@ -65,7 +66,7 @@ export default function RemoteView(): JSX.Element {
       setUrl(result.url)
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -73,10 +74,13 @@ export default function RemoteView(): JSX.Element {
 
   const disable = async (): Promise<void> => {
     setBusy(true)
+    setError(null)
     try {
       await invoke('remote:disable')
       setUrl(null)
       await refresh()
+    } catch (err) {
+      setError(errorMessage(err))
     } finally {
       setBusy(false)
     }
@@ -84,10 +88,24 @@ export default function RemoteView(): JSX.Element {
 
   const active = status?.settings.enabled && (status.tunnel.running || status.web)
 
+  // Shows the new value at once and puts the old one back, with the reason, if it is not saved:
+  // a remote session is refused this setting by the server, and a failed write must not leave
+  // the switch reading "ENABLED" for something that is not in force.
   const applyRemoteTools = async (enabled: boolean): Promise<void> => {
-    setRemoteTools(enabled)
-    const current = await invoke<{ agent: Record<string, unknown> }>('settings:get')
-    await invoke('settings:patch', { agent: { ...current.agent, remoteToolsEnabled: enabled } })
+    setError(null)
+    await commitSetting({
+      previous: remoteTools,
+      next: enabled,
+      show: setRemoteTools,
+      save: async (value) => {
+        const current = await invoke<{ agent: Record<string, unknown> }>('settings:get')
+        return invoke<{ agent: { remoteToolsEnabled: boolean } }>('settings:patch', {
+          agent: { ...current.agent, remoteToolsEnabled: value }
+        })
+      },
+      read: (saved) => saved.agent.remoteToolsEnabled,
+      fail: (err) => setError(errorMessage(err))
+    })
   }
 
   return (
@@ -165,9 +183,15 @@ export default function RemoteView(): JSX.Element {
                 <button
                   style={{ marginLeft: 6 }}
                   onClick={async () => {
-                    const check = await invoke<{ ok: boolean; message: string }>('remote:check-domain', domain)
-                    if (check.ok) setInfo(check.message)
-                    else setError(check.message)
+                    setError(null)
+                    setInfo(null)
+                    try {
+                      const check = await invoke<{ ok: boolean; message: string }>('remote:check-domain', domain)
+                      if (check.ok) setInfo(check.message)
+                      else setError(check.message)
+                    } catch (err) {
+                      setError(errorMessage(err))
+                    }
                   }}
                 >
                   Check
@@ -180,19 +204,33 @@ export default function RemoteView(): JSX.Element {
               </dd>
               <dt>FreeDNS token</dt>
               <dd>
+                {/* A secret: masked, never offered to the browser's autofill, and not kept on screen once saved. */}
                 <input
-                  type="text"
-                  placeholder="Direct URL token from FreeDNS"
+                  type="password"
+                  placeholder="Direct URL token from FreeDNS (empty keeps the saved one)"
                   value={freednsToken}
+                  autoComplete="off"
+                  spellCheck={false}
                   onChange={(e) => setFreednsToken(e.target.value)}
                 />
                 <button
                   style={{ marginLeft: 6 }}
                   onClick={async () => {
-                    await invoke('settings:set-freedns-token', freednsToken)
-                    const r = await invoke<{ ok: boolean; message: string }>('remote:ddns-update')
-                    if (r.ok) setInfo(r.message)
-                    else setError(r.message)
+                    setError(null)
+                    setInfo(null)
+                    try {
+                      // Only a token that was typed replaces the saved one; saving an empty field
+                      // would erase it, which "update now" must not do.
+                      if (freednsToken.trim()) {
+                        await invoke('settings:set-freedns-token', freednsToken.trim())
+                        setFreednsToken('')
+                      }
+                      const r = await invoke<{ ok: boolean; message: string }>('remote:ddns-update')
+                      if (r.ok) setInfo(r.message)
+                      else setError(r.message)
+                    } catch (err) {
+                      setError(errorMessage(err))
+                    }
                   }}
                 >
                   Save & update
@@ -220,11 +258,11 @@ export default function RemoteView(): JSX.Element {
           <input
             type="checkbox"
             checked={remoteTools}
-            onChange={async (e) => {
-              if (e.target.checked && !confirm('Enable full tool access for remote sessions?\n\nA leaked password would then allow arbitrary commands on this machine.')) return
-              setRemoteTools(e.target.checked)
-              const s = await invoke<{ agent: Record<string, unknown> }>('settings:get')
-              await invoke('settings:patch', { agent: { ...s.agent, remoteToolsEnabled: e.target.checked } })
+            onChange={(e) => {
+              // Turning it off is always safe and applies at once. Turning it on opens the typed
+              // confirmation; the switch stays off until that is answered.
+              if (e.target.checked) setConfirmRemoteTools(true)
+              else void applyRemoteTools(false)
             }}
           />
           <span>Allow remote sessions to use write and execute tools</span>
