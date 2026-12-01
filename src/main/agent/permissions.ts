@@ -137,6 +137,30 @@ export function isSecretPath(p: string, appDataDir: string): boolean {
   return SECRET_FILES.some((f) => target === canonicalPath(path.join(appDataDir, f)))
 }
 
+/**
+ * Lines of search output (`file:line:text`) with the ones from the app's secrets file removed.
+ *
+ * A search that starts above the app's data folder is allowed, so what it returns is filtered
+ * instead. The file part of a line is everything before the first `:<digits>:`, which a Windows
+ * drive-letter path never contains.
+ */
+export function withoutSecrets(output: string, appDataDir: string): string {
+  const cache = new Map<string, boolean>()
+  return output
+    .split(/\r?\n/)
+    .filter((line) => {
+      const m = /^(.*?):\d+:/.exec(line)
+      if (!m) return true
+      let secret = cache.get(m[1])
+      if (secret === undefined) {
+        secret = isSecretPath(m[1], appDataDir)
+        cache.set(m[1], secret)
+      }
+      return !secret
+    })
+    .join('\n')
+}
+
 /** Arguments that name a file or folder a call reads or changes. */
 const PATH_KEYS = ['path', 'to', 'from', 'file', 'dest', 'database', 'cwd', 'dir']
 
@@ -163,14 +187,15 @@ export function secretTouched(tool: string, args: Record<string, unknown>, cwd: 
   const direct = paths.find((p) => isSecretPath(p, appDataDir))
   if (direct) return direct
   if (tool === 'grep') {
-    // grep walks everything under its root, secrets file included.
+    // grep walks everything under its root. A root that is the app's data folder, or inside it, is
+    // refused. A root that merely contains the folder (the home folder, a drive, the default
+    // working directory) is the normal case and stays allowed: the grep tool itself drops the
+    // secrets file from what it returns (`withoutSecrets`). A root that is the secrets file is
+    // already refused above, as it is inside the data folder.
     const root = typeof args.path === 'string' && args.path.trim() ? path.resolve(cwd, args.path) : path.resolve(cwd)
     const rootCanon = canonicalPath(root)
-    const prefix = rootCanon.endsWith(path.sep) ? rootCanon : rootCanon + path.sep
-    for (const f of SECRET_FILES) {
-      const secret = canonicalPath(path.join(appDataDir, f))
-      if (secret === rootCanon || secret.startsWith(prefix)) return root
-    }
+    const appCanon = canonicalPath(appDataDir)
+    if (rootCanon === appCanon || rootCanon.startsWith(appCanon.endsWith(path.sep) ? appCanon : appCanon + path.sep)) return root
   }
   return undefined
 }

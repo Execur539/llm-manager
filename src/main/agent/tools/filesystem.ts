@@ -14,6 +14,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool } from './base'
 import { schema, str, int, bool, asBool, readTextStrict } from './base'
+import { isSecretPath, withoutSecrets } from '../permissions'
+import { APPDATA_DIR } from '../../storage/paths'
 
 const exec = promisify(execFile)
 
@@ -213,12 +215,14 @@ const grepTool: Tool = {
 
     try {
       const { stdout } = await exec('rg', rgArgs, { timeout: ctx.timeoutMs, maxBuffer: 32 * 1024 * 1024 })
-      return capLines(stdout.trim(), max) || `No matches for /${pattern}/ under ${root}`
+      // The permission gate lets a search start above the app's data folder; the secrets file is
+      // dropped from what comes back here (before the cap, so it cannot use up the lines).
+      return capLines(withoutSecrets(stdout.trim(), APPDATA_DIR), max) || `No matches for /${pattern}/ under ${root}`
     } catch (err) {
       const e = err as { code?: number; stdout?: string }
       // ripgrep exits 1 when there are simply no matches.
       if (e.code === 1) return `No matches for /${pattern}/ under ${root}`
-      if (e.stdout) return capLines(e.stdout, max)
+      if (e.stdout) return capLines(withoutSecrets(e.stdout, APPDATA_DIR), max)
       return fallbackGrep(root, pattern, ignoreCase, max)
     }
   }
@@ -248,6 +252,7 @@ async function fallbackGrep(root: string, pattern: string, ignoreCase: boolean, 
       const full = path.join(dir, e.name)
       if (e.isDirectory()) await walk(full, depth + 1)
       else {
+        if (isSecretPath(full, APPDATA_DIR)) continue
         try {
           const st = await fsp.stat(full)
           if (st.size > 8 * 1024 * 1024) continue
@@ -264,6 +269,7 @@ async function fallbackGrep(root: string, pattern: string, ignoreCase: boolean, 
 
   const st = await fsp.stat(root)
   if (st.isFile()) {
+    if (isSecretPath(root, APPDATA_DIR)) return `No matches for /${pattern}/ under ${root}`
     const text = await fsp.readFile(root, 'utf8')
     text.split(/\r?\n/).forEach((line, i) => {
       if (out.length < max && re.test(line)) out.push(`${root}:${i + 1}:${line.trim()}`)

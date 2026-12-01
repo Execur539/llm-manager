@@ -307,6 +307,13 @@ try {
     check('a pattern that looks like an option is searched for, not obeyed', found.includes('line 0 --pre=x'), found.slice(0, 200))
     const capped = String(await grep.run({ pattern: 'pre', path: gdir, max_results: 7 }, ctxFor()))
     check('max_results bounds the total, not each file', capped.split(/\r?\n/).filter(Boolean).length === 7, String(capped.split(/\r?\n/).length))
+
+    // A search that starts above the app's data folder is allowed; the secrets file is not in it.
+    fs.writeFileSync(path.join(APPDATA, 'secrets.json'), '{"needle": "hunter2"}')
+    fs.writeFileSync(path.join(WORK, 'visible.txt'), 'a needle in plain sight')
+    const above = String(await grep.run({ pattern: 'needle', path: WORK }, ctxFor()))
+    check('a search above the data folder finds ordinary files', above.includes('visible.txt'), above.slice(0, 300))
+    check('a search above the data folder never returns the secrets file', !above.includes('secrets.json') && !above.includes('hunter2'), above.slice(0, 300))
   }
 
   // ------------------------------------------------------------ git_commit

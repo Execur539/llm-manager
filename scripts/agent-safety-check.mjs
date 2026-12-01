@@ -41,7 +41,7 @@ await build({
 })
 
 const { psLiteral } = await import(`file:///${path.join(WORK, 'built/psquote.js').replace(/\\/g, '/')}`)
-const { checkHardBlock, describeCall, isSecretPath, secretTouched, exactKey, PermissionEngine } = await import(
+const { checkHardBlock, describeCall, isSecretPath, secretTouched, withoutSecrets, exactKey, PermissionEngine } = await import(
   `file:///${path.join(WORK, 'built/permissions.js').replace(/\\/g, '/')}`
 )
 const { checkpointFiles, rewindTo, listCheckpoints } = await import(`file:///${path.join(WORK, 'built/checkpoints.js').replace(/\\/g, '/')}`)
@@ -173,8 +173,16 @@ try {
     check('sqlite_query: the database argument is checked', !!touch('sqlite_query', { database: secrets, sql: 'select 1' }))
     check('an ordinary call is left alone', touch('read_many_files', { paths: ['a.txt', 'b.txt'] }) === undefined)
     check('grep over the folder holding the secrets is refused', !!touch('grep', { pattern: 'x', path: APPDATA }))
-    check('grep over a parent of that folder is refused', !!touch('grep', { pattern: 'x', path: WORK }))
-    check('grep with no folder searches the working directory, which holds it', !!secretTouched('grep', { pattern: 'x' }, WORK, APPDATA))
+    check('grep over a folder inside it is refused', !!touch('grep', { pattern: 'x', path: path.join(APPDATA, 'sub') }))
+    check('grep over the secrets file itself is refused', !!touch('grep', { pattern: 'x', path: secrets }))
+    // A parent folder is an ordinary place to search (a new session starts in the home folder), so it
+    // is allowed; the grep tool keeps the secrets file out of what it returns.
+    check('grep over a parent of that folder is allowed', touch('grep', { pattern: 'x', path: WORK }) === undefined)
+    check('grep with no folder searches the working directory, which holds it, and is allowed', secretTouched('grep', { pattern: 'x' }, WORK, APPDATA) === undefined)
+    check('grep over a sibling folder with a similar name is allowed', touch('grep', { pattern: 'x', path: APPDATA + '-other' }) === undefined)
+    const lines = [`${secrets}:1:token`, `${path.join(WORK, 'a.txt')}:3:fine`, `${secrets.toUpperCase()}:9:token again`, 'a line with no file part']
+    const kept = withoutSecrets(lines.join('\n'), APPDATA).split('\n')
+    check('search output drops the secrets file, in any case, and keeps the rest', kept.length === 2 && kept[0].includes('a.txt') && kept[1] === lines[3], kept.join(' | '))
     check('grep over a folder that does not hold it is allowed', touch('grep', { pattern: 'x', path: path.join(WORK, 'other') }) === undefined)
     check('glob over the folder only lists names and is allowed', touch('glob', { pattern: '*', path: APPDATA }) === undefined)
   }
