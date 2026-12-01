@@ -213,8 +213,10 @@ filesystem:
   the temp folder, swept weekly. They are not encrypted.
 - **Remote tools are off by default** — remote sessions can read and chat but not write or execute
   unless you explicitly enable it.
-- **The inference server never binds beyond loopback.** Everything from outside goes through the
-  authenticated layer.
+- **llama-server always stays on loopback.** The process that actually runs the model binds to
+  127.0.0.1 on an ephemeral port. The API server and the remote web server listen beyond loopback only
+  when remote access over your own domain is running, and the API server additionally requires an API
+  key to do so. Everything from outside passes through authentication.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

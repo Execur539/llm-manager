@@ -16,8 +16,10 @@ The parts of the app that face an untrusted party:
 
 - The remote access layer: authentication, sessions, rate limiting, the web server, and the
   tunnel / DDNS / certificate handling.
-- The local API server (OpenAI and Anthropic endpoints), including anything that would let it be
-  reached from beyond loopback or by a web page in your browser.
+- The local API server (OpenAI and Anthropic endpoints). It is meant to be reachable beyond loopback
+  only while remote access over your own domain is running and an API key is set. Reaching it beyond
+  loopback without those conditions, reaching it without the key once it is exposed, or reaching it
+  from a web page on another site when no key is set are all vulnerabilities.
 - The agent's permission system: ways to make a write or command run without the approval prompt,
   to get around the hard-block list, or to act on a target other than the one shown in the prompt.
 - Handling of secrets (`secrets.json`, API keys, tokens) and of files the app downloads or opens.
