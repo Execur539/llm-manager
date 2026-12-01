@@ -25,6 +25,7 @@ import {
   verifyPassword,
   verifySession
 } from './auth'
+import { readBodyLimited, closeServer } from '../api/http-util'
 
 /**
  * Where a bridge call came from.
@@ -209,30 +210,9 @@ function parseCookies(header: string | undefined): Record<string, string> {
   return out
 }
 
-/*
- * Read a request body, refusing one that is too large.
- *
- * Rejecting is not enough on its own: the promise settles but the `data` listener keeps firing
- * and keeps concatenating, so an oversized upload carried on growing the string long after the
- * caller had given up on it. The socket is destroyed and the listener detached, which is what
- * makes the limit an actual limit.
- */
+/** A request body, or a rejection when it is larger than `limit` bytes. See readBodyLimited. */
 function readBody(req: http.IncomingMessage, limit = 32 * 1024 * 1024): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let data = ''
-    const onData = (c: Buffer): void => {
-      data += c
-      if (data.length > limit) {
-        req.off('data', onData)
-        data = ''
-        req.destroy()
-        reject(new Error('body too large'))
-      }
-    }
-    req.on('data', onData)
-    req.on('end', () => resolve(data))
-    req.on('error', reject)
-  })
+  return readBodyLimited(req, limit, () => new Error('body too large'))
 }
 
 const LOGIN_PAGE = `<!doctype html><html><head><meta charset="utf-8">
@@ -336,9 +316,7 @@ export class RemoteWebServer {
     }
     this.clients.clear()
     if (!server) return
-    const closed = new Promise<void>((resolve) => server.close(() => resolve()))
-    server.closeAllConnections()
-    await closed
+    await closeServer(server)
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
