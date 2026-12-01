@@ -14,17 +14,32 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int, bool, asBool } from './base'
+import { schema, str, int, bool, asBool, clampInt } from './base'
 
 const exec = promisify(execFile)
 
 /** Output above this is truncated by the caller anyway; this stops a huge diff arriving at all. */
 const MAX_BUFFER = 8 * 1024 * 1024
 
+/**
+ * Settings that make git run a program named in the repository's own .git/config. The read tools run
+ * without asking, so a cloned repository must not be able to start code through them.
+ *
+ * - core.fsmonitor names a program git runs on status and diff;
+ * - GIT_OPTIONAL_LOCKS=0 stops status writing the index, which can run the post-index-change hook;
+ * - diff and show callers add --no-ext-diff and --no-textconv (see DIFF_SAFE) for diff.external and textconv.
+ *
+ * Hooks that belong to a commit are left alone: git_commit asks first and a repository's hooks are
+ * part of how its owner wants commits made.
+ */
+const SAFE_CONFIG = ['-c', 'core.fsmonitor=false']
+const DIFF_SAFE = ['--no-ext-diff', '--no-textconv']
+
 async function git(args: string[], ctx: ToolContext): Promise<string> {
   try {
-    const { stdout, stderr } = await exec('git', args, {
+    const { stdout, stderr } = await exec('git', [...SAFE_CONFIG, ...args], {
       cwd: ctx.cwd,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
       windowsHide: true,
       maxBuffer: MAX_BUFFER,
       timeout: ctx.timeoutMs,
@@ -80,7 +95,7 @@ const gitDiff: Tool = {
     ref: str('Compare against this commit or branch instead of the working tree')
   }),
   async run(args, ctx) {
-    const argv = ['diff']
+    const argv = ['diff', ...DIFF_SAFE]
     if (asBool(args.staged)) argv.push('--staged')
     if (args.ref) argv.push(safeRef(args.ref, 'ref'))
     if (args.path) argv.push('--', String(args.path))
@@ -100,8 +115,8 @@ const gitLog: Tool = {
     path: str('Only commits touching this file or directory')
   }),
   async run(args, ctx) {
-    const limit = Math.max(1, Math.min(200, Number(args.limit ?? 20)))
-    const argv = ['log', `-n${limit}`, '--pretty=format:%h  %an  %ar  %s']
+    const limit = clampInt(args.limit, 20, 1, 200)
+    const argv = ['log', `-n${limit}`, ...DIFF_SAFE, '--pretty=format:%h  %an  %ar  %s']
     if (args.path) argv.push('--', String(args.path))
     return git(argv, ctx)
   }
@@ -113,7 +128,7 @@ const gitShow: Tool = {
   tier: 'read',
   parameters: schema({ ref: str('Commit hash, tag or branch (default HEAD)') }),
   async run(args, ctx) {
-    return git(['show', args.ref ? safeRef(args.ref, 'ref') : 'HEAD'], ctx)
+    return git(['show', ...DIFF_SAFE, args.ref ? safeRef(args.ref, 'ref') : 'HEAD'], ctx)
   }
 }
 
@@ -143,10 +158,12 @@ const gitCommit: Tool = {
     else if (asBool(args.all)) await git(['add', '-u'], ctx)
     else throw new Error('Nothing staged: pass paths, or set all to stage every tracked change. New files need their paths.')
 
-    const staged = await git(['diff', '--cached', '--name-only'], ctx)
+    // With paths, only those paths are committed: whatever else is already staged stays staged.
+    const only = paths.length ? ['--', ...paths] : []
+    const staged = await git(['diff', '--cached', '--name-only', ...only], ctx)
     if (staged === '(no output)') return 'Nothing to commit — the staged set is empty.'
 
-    const out = await git(['commit', '-m', message], ctx)
+    const out = await git(['commit', '-m', message, ...only], ctx)
     let note = ''
     if (!paths.length) {
       // `all` stages tracked files only; say what that left out so the model can commit it by path.
