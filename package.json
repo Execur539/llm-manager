@@ -91,7 +91,9 @@
     },
     "asar": true,
     "asarUnpack": [
-      "**/node_modules/playwright-core/**"
+      "**/node_modules/playwright-core/**",
+      "out/main/imageWorker.js",
+      "out/main/chunks/**"
     ],
     "compression": "maximum"
   }

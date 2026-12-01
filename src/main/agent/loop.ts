@@ -63,6 +63,7 @@ import { browserTools } from './tools/browser'
 import { dataTools } from './tools/data'
 import { visionTools } from './tools/vision'
 import { recallTools } from './tools/recall'
+import { imageTools } from './tools/image'
 import { costOf, quickView, standing, withPreface, type QuickSpec } from '../chat/quick-compact'
 import { estimateRequest } from '../chat/token-estimate'
 import { totalOf } from '../runtime/request-count'
@@ -260,6 +261,7 @@ export class Agent extends EventEmitter {
       ...dataTools,
       ...visionTools,
       ...recallTools,
+      ...imageTools,
       ...gitTools,
       ...workflowTools,
       ...desktopTools,

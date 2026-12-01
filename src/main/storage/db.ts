@@ -402,6 +402,32 @@ export const MIGRATIONS: { id: number; sql: string }[] = [
     `
   },
   {
+    id: 16,
+    sql: `
+    -- Image editing sessions (the image toolkit): which file a session opened and the steps applied to
+    -- it, so a session survives a restart by replaying them. Steps are encrypted for protected chats.
+    CREATE TABLE IF NOT EXISTS image_sessions (
+      id TEXT PRIMARY KEY,
+      chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      path TEXT NOT NULL,
+      source TEXT,
+      steps TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_image_sessions_chat ON image_sessions(chat_id);
+    -- Recipes: a session's steps saved by name, to apply to other images (app-wide).
+    CREATE TABLE IF NOT EXISTS image_recipes (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      steps TEXT NOT NULL,
+      note TEXT,
+      created_at INTEGER NOT NULL
+    );
+    `
+  },
+  {
     id: 17, // 16 is reserved for the image toolkit's tables
     sql: `
     -- The statistics view counts requests per model; without this that is a scan of the whole log.

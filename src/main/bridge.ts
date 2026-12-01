@@ -71,6 +71,7 @@ import { Agent } from './agent/loop'
 import { describeVideo, lookAtVideo, videoFacts } from './agent/tools/video'
 import { makeResult, splitOutput, type ToolOutput } from './agent/tools/base'
 import { rebuildHistory } from './agent/history'
+import * as images from './image/service'
 import { scratchpad, scratchServer, idleMinutes, scratchpadChanged, onScratchpadChange, stopScratchpad } from './scratchpad'
 import { CHAT_TOOLS, runChatTool } from './scratchpad/tools'
 import { killAllJobs } from './agent/tools/exec'
@@ -2897,6 +2898,8 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
     // A turn still writing into this conversation would otherwise write into a deleted one.
     refuseWhileBusy({ kind: 'chat', id })
     chats.deleteChat(id)
+    // Its open images are memory the worker would otherwise hold until it is dropped.
+    images.forgetChat(id)
     // Its saved state is gigabytes nothing will ever load again.
     const stateDir = llama.stateStore?.dir ?? stateCacheFolder()
     if (stateDir) for (const key of [`chat:${id}`, `agent:${id}`]) removeState(stateDir, key)
