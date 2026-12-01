@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage, fmtBytes, invoke, on, fmtRelative } from '../lib/api'
 import { isPlainEnter } from '../lib/keys'
+import { latestOnly } from '../lib/optimistic'
 import { DOWNLOAD_ACTIONS, groupDownloads, variantInQueue, type DownloadGroup, type DownloadItem } from '../lib/downloads'
 import Icon from '../components/Icon'
 import { Skeleton, Spinner } from '../components/Spinner'
@@ -112,17 +113,22 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
     return off
   }, [onDownloaded])
 
+  // Enter starts a search while one is in flight, so only the newest one may show its answer.
+  const searches = useRef(latestOnly())
+
   const search = async (): Promise<void> => {
     if (!query.trim()) return
+    const token = searches.current.next()
     setSearching(true)
     setError(null)
     closeRepo()
     try {
-      setResults(await invoke<HfModelSummary[]>('hf:search', query))
+      const found = await invoke<HfModelSummary[]>('hf:search', query)
+      if (searches.current.isCurrent(token)) setResults(found)
     } catch (err) {
-      setError(errorMessage(err))
+      if (searches.current.isCurrent(token)) setError(errorMessage(err))
     } finally {
-      setSearching(false)
+      if (searches.current.isCurrent(token)) setSearching(false)
     }
   }
 
