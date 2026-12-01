@@ -54,6 +54,13 @@ function adminLine(admin: boolean): string {
   return admin ? 'yes, commands already run elevated' : 'no, use run_elevated for a command that needs them'
 }
 
+function sameNotes(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  const x = [...a].sort()
+  const y = [...b].sort()
+  return x.every((v, i) => v === y[i])
+}
+
 function memoryLines(memories: string[]): string {
   return memories.map((m) => `- ${m}`).join('\n')
 }
@@ -86,7 +93,9 @@ export function factsUpdate(told: SessionFacts, now: SessionFacts): string | nul
   if (told.cwd !== now.cwd) lines.push(`- The working directory is now ${now.cwd}`)
   if (told.scratch !== now.scratch) lines.push(`- The scratch folder is now ${now.scratch}`)
   if (told.admin !== now.admin) lines.push(`- Administrator rights: now ${adminLine(now.admin)}.`)
-  if (told.memories.join('\n') !== now.memories.join('\n')) {
+  // The set of notes, not their order: saving a note the model already has only refreshes its time,
+  // which reorders the list, and that is not something the model needs to be told again.
+  if (!sameNotes(told.memories, now.memories)) {
     lines.push(
       now.memories.length
         ? `- The things you have remembered are now, in full:\n${memoryLines(now.memories)}`
