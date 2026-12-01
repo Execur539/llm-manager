@@ -400,8 +400,28 @@ export const MIGRATIONS: { id: number; sql: string }[] = [
     -- as JSON. Only how the older messages are sent changes; the messages themselves are untouched.
     ALTER TABLE chats ADD COLUMN quick_compact TEXT;
     `
+  },
+  {
+    id: 16,
+    sql: `
+    -- The statistics view counts requests per model; without this that is a scan of the whole log.
+    CREATE INDEX IF NOT EXISTS idx_requests_model ON requests(model_id);
+    `
   }
 ]
+
+/**
+ * Roll back after a failure, without letting a failing rollback replace the error that caused it.
+ * SQLite sometimes has already rolled the transaction back itself (a full disk, an interrupted
+ * statement), in which case ROLLBACK throws "no transaction is active" and hides the real reason.
+ */
+function rollbackQuietly(d: DatabaseSync): void {
+  try {
+    d.exec('ROLLBACK')
+  } catch {
+    /* already rolled back */
+  }
+}
 
 export function getDb(): DatabaseSync {
   if (db) return db
@@ -431,7 +451,7 @@ export function getDb(): DatabaseSync {
       db.prepare('INSERT INTO _migrations (id, applied_at) VALUES (?, ?)').run(m.id, Date.now())
       db.exec('COMMIT')
     } catch (err) {
-      db.exec('ROLLBACK')
+      rollbackQuietly(db)
       throw err
     }
   }
@@ -469,7 +489,7 @@ export function transaction<T>(fn: () => T): T {
     d.exec('COMMIT')
     return result
   } catch (err) {
-    d.exec('ROLLBACK')
+    rollbackQuietly(d)
     throw err
   }
 }
