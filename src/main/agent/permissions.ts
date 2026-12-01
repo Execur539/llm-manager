@@ -81,6 +81,8 @@ const HARD_BLOCK_PATTERNS: HardBlock[] = [
   { re: /\brm\s+(-[a-z-]*[rf][a-z-]*\s+)+["']?\/\*?["']?(\s|$)/i, reason: 'Recursive delete of the filesystem root' },
   { test: deletesARoot, reason: 'Recursive delete of a drive root' },
   { re: /\bSet-MpPreference\b[^\n]*\bDisableRealtimeMonitoring\s+\$?true/i, reason: 'Disables Windows Defender' },
+  // The PowerShell-native ways to wipe a disk, which is where run_command steers a model.
+  { re: /\b(Format-Volume|Clear-Disk|Remove-Partition|Initialize-Disk|Reset-PhysicalDisk)\b/i, reason: 'Formats or wipes a disk' },
   { re: /\bbcdedit\b/i, reason: 'Modifies the boot configuration' },
   { re: /\bbootrec\b/i, reason: 'Modifies the bootloader' },
   { re: /\b(vssadmin\s+delete\s+shadows)\b/i, reason: 'Deletes shadow copies, destroying restore points' },
@@ -258,21 +260,21 @@ export function describeCall(tool: string, args: Record<string, unknown>, cwd: s
     case 'run_background':
       return `Run in ${args.cwd ? resolvePath(args.cwd) : cwd}:\n${String(args.command ?? '')}`
     case 'run_python':
-      return `Execute Python (${byteLabel(args.code)})`
+      return `Execute Python (${byteLabel(args.code)}):\n${shown(args.code, CODE_SHOWN)}`
     case 'run_node':
-      return `Execute Node (${byteLabel(args.code)})`
+      return `Execute Node (${byteLabel(args.code)}):\n${shown(args.code, CODE_SHOWN)}`
     case 'http_request':
-      return `${String(args.method ?? 'GET')} ${String(args.url ?? '')}`
+      return `${String(args.method ?? 'GET')} ${String(args.url ?? '')}${args.body === undefined || args.body === null || args.body === '' ? '' : `\nBody:\n${shown(args.body, CODE_SHOWN)}`}`
     case 'browser_navigate':
       return `Open ${String(args.url ?? '')} in the automation browser`
     case 'type_text':
-      return `Type into the focused window: ${truncate(String(args.text ?? ''), 120)}`
+      return `Type into the focused window:\n${shown(args.text, CODE_SHOWN)}`
     case 'click_mouse':
       return `${args.double ? 'Double-click' : 'Click'} at (${args.x}, ${args.y})${String(args.coords ?? '') === 'image' ? ' in the last screenshot' : ''}`
     case 'ui_click':
       return `${String(args.action ?? 'click')} ${args.name ? `"${String(args.name)}"` : `control ${String(args.element ?? '')}`}${args.window ? ` in window "${String(args.window)}"` : ''}`
     case 'ui_set_text':
-      return `Put ${byteLabel(args.text)} of text into ${args.name ? `"${String(args.name)}"` : `control ${String(args.element ?? '')}`}${args.window ? ` in window "${String(args.window)}"` : ''}:\n${truncate(String(args.text ?? ''), 200)}`
+      return `Put ${byteLabel(args.text)} of text into ${args.name ? `"${String(args.name)}"` : `control ${String(args.element ?? '')}`}${args.window ? ` in window "${String(args.window)}"` : ''}:\n${shown(args.text, CODE_SHOWN)}`
     default: {
       // Whatever names a file or folder is shown where it really points, and whole: a shortened
       // path is a different path.
@@ -282,7 +284,8 @@ export function describeCall(tool: string, args: Record<string, unknown>, cwd: s
           if (k === 'paths' && Array.isArray(v) && v.every((p) => typeof p === 'string')) {
             return `${k}=[${(v as string[]).map(resolvePath).join(', ')}]`
           }
-          return `${k}=${truncate(typeof v === 'string' ? v : JSON.stringify(v), 80)}`
+          // What a call will run or send is shown whole enough to read; the rest is a summary.
+          return `${k}=${truncate(typeof v === 'string' ? v : JSON.stringify(v), PAYLOAD_KEYS.has(k) ? CODE_SHOWN : 80)}`
         })
         .join(', ')
       return `${tool}(${summary})`
@@ -320,6 +323,21 @@ function truncate(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n)}...` : s
 }
 
+/** How much of a call's code, SQL, script or text the approval prompt shows before saying how much more there is. */
+const CODE_SHOWN = 4000
+
+/** Arguments that are what a call will run or send, as against a name or a setting. */
+const PAYLOAD_KEYS = new Set(['sql', 'script', 'text', 'body', 'message', 'code', 'command', 'keys'])
+
+/**
+ * Text for the prompt, whole up to `cap` characters and then said to be cut, with how many characters
+ * are not shown. A prompt that hid the end of a script asked for approval of code nobody had read.
+ */
+function shown(v: unknown, cap: number): string {
+  const text = typeof v === 'string' ? v : v === undefined || v === null ? '' : JSON.stringify(v)
+  return text.length > cap ? `${text.slice(0, cap)}\n[${(text.length - cap).toLocaleString()} more characters not shown]` : text
+}
+
 export class PermissionEngine {
   private rules: PermissionRule[] = []
   /**
@@ -354,6 +372,13 @@ export class PermissionEngine {
 
   export(): PermissionRule[] {
     return this.rules
+  }
+
+  /** Take on rules another engine remembered (a sub-agent's), skipping any already held. */
+  merge(rules: PermissionRule[]): void {
+    for (const r of rules) {
+      if (!this.rules.some((x) => x.tool === r.tool && x.exact === r.exact && pathsEqual(x.scope, r.scope))) this.rules.push(r)
+    }
   }
 
   private matches(tool: string, key: string, cwd: string, exactOnly = false): boolean {
@@ -397,7 +422,9 @@ export class PermissionEngine {
      * nothing on screen.
      */
     const usesLogin = /\{\{\s*credential\s*:/i.test(JSON.stringify(args))
-    if (this.matches(tool, key, cwd, usesLogin)) return { allowed: true }
+    // A command the hard-block list refuses (only reachable here with blocks switched off) is decided every
+    // time, whatever rule exists: its prompt offers no Remember, so no rule was ever meant to cover it.
+    if (!hard.blocked && this.matches(tool, key, cwd, usesLogin)) return { allowed: true }
 
     const signature = key
     if (this.deniedThisTurn.has(signature)) {
@@ -423,9 +450,11 @@ export class PermissionEngine {
       case 'allow-once':
         return { allowed: true }
       case 'allow-tool':
+        if (hard.blocked) return { allowed: true }
         this.rules.push({ tool, scope: cwd })
         return { allowed: true }
       case 'allow-exact':
+        if (hard.blocked) return { allowed: true }
         this.rules.push({ tool, exact: key, scope: cwd })
         return { allowed: true }
       case 'deny':
