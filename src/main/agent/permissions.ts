@@ -18,14 +18,49 @@
 
 import path from 'node:path'
 import fs from 'node:fs'
+import crypto from 'node:crypto'
 import type { PermissionDecision, PermissionRequest, ToolTier } from '@shared/types'
 
 export interface PermissionRule {
   tool: string
-  /** when set, the rule only matches this exact resolved command/argument string */
+  /**
+   * When set, the rule only matches a call whose whole arguments are the ones that were approved:
+   * `args:` and a hash of them (see exactKey). Rules saved before that keyed on the text shown in
+   * the prompt, which for a write is only a byte count, and are dropped on load.
+   */
   exact?: string
   /** folder the rule applies to; rules are remembered per working directory */
   scope: string
+}
+
+interface HardBlock {
+  re?: RegExp
+  /** for the blocks one expression cannot say */
+  test?: (text: string) => boolean
+  reason: string
+}
+
+/**
+ * A drive root or the filesystem root as one argument: `C:`, `C:\`, `C:/`, `C:\*`, `\`, `/`, `/*`,
+ * with or without quotes around it. It has to stand alone, so `C:\Users` and `./dist` are not it.
+ */
+const ROOT_TARGET = /(?:^|[\s"'=(])(?:[a-z]:(?:[\\/]+(?:\*(?:\.\*)?)?)?|[\\/]+\*?)["']?(?=[\s;|&)}]|$)/i
+
+/**
+ * Recursive deletion of a drive or filesystem root, in any of the spellings a shell takes.
+ *
+ * Judged one statement at a time, since the flag and the target can come in either order and
+ * with other arguments between them: `Remove-Item -Recurse -Force C:\`, `Remove-Item C:\ -Recurse`,
+ * `rd /s /q C:\`, `rmdir /q /s "C:\"`, `del /s /q C:\*`, `rm -r -Force /`.
+ */
+function deletesARoot(command: string): boolean {
+  for (const statement of command.split(/[;\n|]|&&?/)) {
+    if (!/\b(?:Remove-Item|ri|rm|del|erase|rmdir|rd)\b/i.test(statement)) continue
+    // PowerShell takes -Recurse, or any unambiguous start of it; cmd takes /s.
+    const recursive = /(?<![\w-])-r[a-z]*(?![\w-])/i.test(statement) || /(?<![\w\\/])\/s(?!\w)/i.test(statement)
+    if (recursive && ROOT_TARGET.test(statement)) return true
+  }
+  return false
 }
 
 /**
@@ -34,14 +69,17 @@ export interface PermissionRule {
  * Deliberately narrow: this is protection against a confused 7B model calling the wrong
  * tool, not an attempt to stop a determined user. Everything here is either unrecoverable
  * or disables the machine's own defences.
+ *
+ * Shell commands are matched reliably. Code handed to an interpreter (Python, Node, a page
+ * script) is matched on the same text, which only catches the plain spelling of a command and is
+ * best effort: code can always build a command string the patterns never see.
  */
-const HARD_BLOCK_PATTERNS: { re: RegExp; reason: string }[] = [
+const HARD_BLOCK_PATTERNS: HardBlock[] = [
   { re: /\bformat\s+[a-z]:/i, reason: 'Formats a drive' },
   { re: /\bdiskpart\b/i, reason: 'Low-level disk partitioning' },
   { re: /\b(mkfs|fdisk)\b/i, reason: 'Filesystem/partition destruction' },
-  { re: /\brm\s+(-[a-z]*[rf][a-z]*\s+)+\/(\s|$)/i, reason: 'Recursive delete of the filesystem root' },
-  { re: /\bRemove-Item\b[^\n]*\b-Recurse\b[^\n]*\b([a-z]:\\?|\\)\s*(["']|$)/i, reason: 'Recursive delete of a drive root' },
-  { re: /\brd\s+\/s\s+\/q\s+[a-z]:\\?\s*$/i, reason: 'Recursive delete of a drive root' },
+  { re: /\brm\s+(-[a-z-]*[rf][a-z-]*\s+)+["']?\/\*?["']?(\s|$)/i, reason: 'Recursive delete of the filesystem root' },
+  { test: deletesARoot, reason: 'Recursive delete of a drive root' },
   { re: /\bSet-MpPreference\b[^\n]*\bDisableRealtimeMonitoring\s+\$?true/i, reason: 'Disables Windows Defender' },
   { re: /\bbcdedit\b/i, reason: 'Modifies the boot configuration' },
   { re: /\bbootrec\b/i, reason: 'Modifies the bootloader' },
@@ -58,19 +96,103 @@ const HARD_BLOCK_PATTERNS: { re: RegExp; reason: string }[] = [
   }
 ]
 
-/** Directories the agent may never read, regardless of tier — app secrets live here. */
+/** Files the agent may never read or write, regardless of tier — app secrets live here. */
 const SECRET_FILES = ['secrets.json']
 
+/**
+ * The same file under every spelling Windows accepts for it.
+ *
+ * Comparing resolved strings was defeated by the `\\?\` prefix, an `::$DATA` or other stream
+ * suffix, trailing dots and spaces, 8.3 short names and junctions, all of which name the file the
+ * plain path names. The prefix, stream and trailing characters are stripped first; the rest is
+ * settled by asking the filesystem for the real path, falling back to the real path of the
+ * nearest existing parent when the file itself is not there.
+ */
+function canonicalPath(p: string): string {
+  const s = path.resolve(p.replace(/^\\\\[?.]\\UNC\\/i, '\\\\').replace(/^\\\\[?.]\\/, ''))
+  // A colon after the drive letter starts a stream name (`secrets.json::$DATA`, `secrets.json:x`),
+  // and Win32 ignores trailing dots and spaces on a name.
+  const base = path.basename(s).replace(/:.*$/, '').replace(/[. ]+$/, '')
+  return realOrNearest(path.join(path.dirname(s), base)).toLowerCase()
+}
+
+/** The real path of `abs`, or of its nearest existing ancestor with the missing part put back. */
+function realOrNearest(abs: string): string {
+  const missing: string[] = []
+  let current = abs
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(current), ...missing.reverse())
+    } catch {
+      const parent = path.dirname(current)
+      if (parent === current) return abs
+      missing.push(path.basename(current))
+      current = parent
+    }
+  }
+}
+
 export function isSecretPath(p: string, appDataDir: string): boolean {
-  const resolved = path.resolve(p).toLowerCase()
-  return SECRET_FILES.some((f) => resolved === path.join(appDataDir, f).toLowerCase())
+  const target = canonicalPath(p)
+  return SECRET_FILES.some((f) => target === canonicalPath(path.join(appDataDir, f)))
+}
+
+/** Arguments that name a file or folder a call reads or changes. */
+const PATH_KEYS = ['path', 'to', 'from', 'file', 'dest', 'database', 'cwd', 'dir']
+
+/** Every filesystem path a call names, resolved against the working directory. */
+export function guardedPaths(args: Record<string, unknown>, cwd: string): string[] {
+  const out: string[] = []
+  const add = (v: unknown): void => {
+    if (typeof v === 'string' && v.trim()) out.push(path.isAbsolute(v) ? path.normalize(v) : path.resolve(cwd, v))
+  }
+  for (const k of PATH_KEYS) add(args[k])
+  if (Array.isArray(args.paths)) for (const v of args.paths) add(v)
+  return out
+}
+
+/**
+ * The first path in a call that is the app's secrets file, or a search folder that contains it.
+ *
+ * Covers the arguments of file-handling tools (including the lists taken by read_many_files,
+ * create_archive and git_commit) and the folder grep walks. It cannot see inside a shell command
+ * or interpreter code: those are the user's to approve, which is what their tier is for.
+ */
+export function secretTouched(tool: string, args: Record<string, unknown>, cwd: string, appDataDir: string): string | undefined {
+  const paths = guardedPaths(args, cwd)
+  const direct = paths.find((p) => isSecretPath(p, appDataDir))
+  if (direct) return direct
+  if (tool === 'grep') {
+    // grep walks everything under its root, secrets file included.
+    const root = typeof args.path === 'string' && args.path.trim() ? path.resolve(cwd, args.path) : path.resolve(cwd)
+    const rootCanon = canonicalPath(root)
+    const prefix = rootCanon.endsWith(path.sep) ? rootCanon : rootCanon + path.sep
+    for (const f of SECRET_FILES) {
+      const secret = canonicalPath(path.join(appDataDir, f))
+      if (secret === rootCanon || secret.startsWith(prefix)) return root
+    }
+  }
+  return undefined
 }
 
 export function checkHardBlock(commandOrPath: string): { blocked: boolean; reason?: string } {
-  for (const { re, reason } of HARD_BLOCK_PATTERNS) {
-    if (re.test(commandOrPath)) return { blocked: true, reason }
+  for (const { re, test, reason } of HARD_BLOCK_PATTERNS) {
+    if (re ? re.test(commandOrPath) : test?.(commandOrPath)) return { blocked: true, reason }
   }
   return { blocked: false }
+}
+
+/**
+ * The text of a call that is checked against the hard-block list: what could be run as a command.
+ *
+ * Shell commands, interpreter code, page scripts, keys and text sent to a running job. Paths are
+ * left out on purpose: a file called `shutdown` is not the command.
+ */
+export function hardBlockProbe(tool: string, args: Record<string, unknown>): string {
+  const fields = ['command', 'code', 'script', 'keys']
+  // Typed text only reaches a shell when it is typed into one.
+  if (tool === 'write_job' || tool === 'type_text') fields.push('text')
+  return fields.map((k) => (typeof args[k] === 'string' ? (args[k] as string) : '')).join('\n')
 }
 
 /**
@@ -81,13 +203,9 @@ export function checkHardBlock(commandOrPath: string): { blocked: boolean; reaso
 export function describeCall(tool: string, args: Record<string, unknown>, cwd: string): string {
   const resolvePath = (v: unknown): string => {
     if (typeof v !== 'string') return String(v)
-    try {
-      const abs = path.resolve(cwd, v)
-      // Resolve symlinks so the prompt shows the true destination.
-      return fs.existsSync(abs) ? fs.realpathSync.native(abs) : abs
-    } catch {
-      return path.resolve(cwd, v)
-    }
+    // Resolve links so the prompt shows the true destination, including for a file that does
+    // not exist yet: the nearest existing folder above it is what a junction would redirect.
+    return realOrNearest(path.resolve(cwd, v))
   }
 
   switch (tool) {
@@ -131,12 +249,41 @@ export function describeCall(tool: string, args: Record<string, unknown>, cwd: s
     case 'ui_set_text':
       return `Put ${byteLabel(args.text)} of text into ${args.name ? `"${String(args.name)}"` : `control ${String(args.element ?? '')}`}${args.window ? ` in window "${String(args.window)}"` : ''}:\n${truncate(String(args.text ?? ''), 200)}`
     default: {
+      // Whatever names a file or folder is shown where it really points, and whole: a shortened
+      // path is a different path.
       const summary = Object.entries(args)
-        .map(([k, v]) => `${k}=${truncate(typeof v === 'string' ? v : JSON.stringify(v), 80)}`)
+        .map(([k, v]) => {
+          if (PATH_KEYS.includes(k) && typeof v === 'string') return `${k}=${resolvePath(v)}`
+          if (k === 'paths' && Array.isArray(v) && v.every((p) => typeof p === 'string')) {
+            return `${k}=[${(v as string[]).map(resolvePath).join(', ')}]`
+          }
+          return `${k}=${truncate(typeof v === 'string' ? v : JSON.stringify(v), 80)}`
+        })
         .join(', ')
       return `${tool}(${summary})`
     }
   }
+}
+
+/**
+ * What "this exact call" means: the tool and a hash of every argument, in a fixed order.
+ *
+ * The prompt's description is made to be read, so it leaves things out: a write shows how many
+ * bytes and not which, an edit shows the file and not the edit. Keying an approval on it let one
+ * yes cover any later call that happened to read the same.
+ */
+export function exactKey(tool: string, args: Record<string, unknown>): string {
+  const canonical = (v: unknown): unknown =>
+    Array.isArray(v)
+      ? v.map(canonical)
+      : v && typeof v === 'object'
+        ? Object.fromEntries(
+            Object.entries(v as Record<string, unknown>)
+              .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+              .map(([k, x]) => [k, canonical(x)])
+          )
+        : v
+  return `args:${crypto.createHash('sha256').update(JSON.stringify([tool, canonical(args)])).digest('hex')}`
 }
 
 function byteLabel(v: unknown): string {
@@ -175,19 +322,21 @@ export class PermissionEngine {
 
   /** Restore remembered rules (persisted per working directory). */
   load(rules: PermissionRule[]): void {
-    this.rules = rules
+    // A rule keyed on the old display text no longer matches anything; it is dropped rather than
+    // kept as a rule nobody can see failing to apply.
+    this.rules = rules.filter((r) => r.exact === undefined || r.exact.startsWith('args:'))
   }
 
   export(): PermissionRule[] {
     return this.rules
   }
 
-  private matches(tool: string, resolved: string, cwd: string, exactOnly = false): boolean {
+  private matches(tool: string, key: string, cwd: string, exactOnly = false): boolean {
     return this.rules.some(
       (r) =>
         r.tool === tool &&
         pathsEqual(r.scope, cwd) &&
-        (r.exact === undefined ? !exactOnly : r.exact === resolved)
+        (r.exact === undefined ? !exactOnly : r.exact === key)
     )
   }
 
@@ -202,14 +351,10 @@ export class PermissionEngine {
     cwd: string
   ): Promise<{ allowed: boolean; reason?: string }> {
     const resolved = describeCall(tool, args, cwd)
+    const key = exactKey(tool, args)
 
     // Hard blocks apply to every tier and outrank every remembered rule.
-    const probe = [
-      typeof args.command === 'string' ? args.command : '',
-      typeof args.path === 'string' ? args.path : '',
-      typeof args.to === 'string' ? args.to : ''
-    ].join(' ')
-    const hard = checkHardBlock(probe)
+    const hard = checkHardBlock(hardBlockProbe(tool, args))
     if (hard.blocked && !this.opts.hardBlocksDisabled()) {
       return {
         allowed: false,
@@ -227,9 +372,9 @@ export class PermissionEngine {
      * nothing on screen.
      */
     const usesLogin = /\{\{\s*credential\s*:/i.test(JSON.stringify(args))
-    if (this.matches(tool, resolved, cwd, usesLogin)) return { allowed: true }
+    if (this.matches(tool, key, cwd, usesLogin)) return { allowed: true }
 
-    const signature = `${tool}::${resolved}`
+    const signature = key
     if (this.deniedThisTurn.has(signature)) {
       return {
         allowed: false,
@@ -256,7 +401,7 @@ export class PermissionEngine {
         this.rules.push({ tool, scope: cwd })
         return { allowed: true }
       case 'allow-exact':
-        this.rules.push({ tool, exact: resolved, scope: cwd })
+        this.rules.push({ tool, exact: key, scope: cwd })
         return { allowed: true }
       case 'deny':
       default:
