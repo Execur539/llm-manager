@@ -124,6 +124,22 @@ try {
     await clear()
   }
 
+  // The back-off note does not outlive the retry it described.
+  {
+    const dest = path.join(models, 'o__r', 'noted.gguf')
+    let retrying = false
+    fakeFetch((call, signal) => {
+      if (!retrying) throw new Error('connection reset')
+      return hang(call, signal)
+    })
+    const item = q.enqueue({ repo: 'o/r', filename: 'noted.gguf', url: 'http://x/noted', dest, bytesTotal: 1000 })
+    check('a failed attempt writes its back-off note', await waitFor(() => /retrying/.test(status(item.id)?.error ?? '')))
+    retrying = true
+    check('the note is gone once the next attempt is under way', await waitFor(() => status(item.id)?.error == null && status(item.id)?.status === 'downloading'),
+      JSON.stringify(status(item.id)))
+    await clear()
+  }
+
   // Remove during a back-off is the same hole.
   {
     const dest = path.join(models, 'o__r', 'removed.gguf')

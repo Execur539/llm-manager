@@ -1017,7 +1017,7 @@ export class LlamaRuntime extends EventEmitter {
     settle: (outcome: 'saved' | 'missed', err?: unknown) => void
   } | null = null
   /** The reply being streamed for a person right now, and how to stop it for a save. */
-  private liveStream: { key: string; generating: boolean; toolStarted: boolean; pause: () => void } | null = null
+  private liveStream: { key: string; generating: boolean; toolStarted: boolean; finished: boolean; pause: () => void } | null = null
 
   /**
    * Save conversation `key` in the middle of its turn.
@@ -1035,7 +1035,7 @@ export class LlamaRuntime extends EventEmitter {
     return new Promise((resolve, reject) => {
       this.turnSave = { key, run, running: null, settle: (outcome, err) => (err ? reject(err) : resolve(outcome)) }
       const live = this.liveStream
-      if (live?.key === key && live.generating && !live.toolStarted) live.pause()
+      if (live?.key === key && live.generating && !live.toolStarted && !live.finished) live.pause()
     })
   }
 
@@ -1094,7 +1094,11 @@ export class LlamaRuntime extends EventEmitter {
         key: key ?? '',
         generating: false,
         toolStarted: false,
+        // Set once the reply's finish event is out. A reply that is complete is not paused: there
+        // is nothing to continue, and the save is answered 'missed' when the turn ends.
+        finished: false,
         pause: () => {
+          if (live.finished) return
           paused = true
           pauser.abort()
         }
@@ -1111,10 +1115,12 @@ export class LlamaRuntime extends EventEmitter {
             live.generating = true
           } else if (ev.type === 'tool_call_partial' || ev.type === 'tool_call') {
             live.toolStarted = true
+          } else if (ev.type === 'finish') {
+            live.finished = true
           }
           yield ev
           // A save asked for before the model had started writing: its first word is the moment.
-          if (pausable && !paused && this.turnSave?.key === key && !this.turnSave.running && live.generating && !live.toolStarted) live.pause()
+          if (pausable && !paused && this.turnSave?.key === key && !this.turnSave.running && live.generating && !live.toolStarted && !live.finished) live.pause()
         }
       } catch (err) {
         if (!paused || opts.signal?.aborted) throw err

@@ -109,7 +109,7 @@ export function variantInQueue(list: DownloadItem[], repo: string, filenames: st
  * and marks the entry cancelled, which drops it from the list.
  */
 export const DOWNLOAD_ACTIONS = {
-  pause: ['downloading', 'queued'],
+  pause: ['downloading', 'queued', 'verifying'],
   resume: ['paused', 'failed'],
   cancel: ['queued', 'downloading', 'verifying', 'paused', 'failed']
 } as const

@@ -327,6 +327,55 @@ section('The summariser fails cleanly without a server binary')
   await summarizer.stop()
 }
 
+// ---------------------------------------------------------------- a save asked for as the reply ends
+section('A save asked for while the final event is handled does not pause a finished reply')
+{
+  const rt = new LlamaRuntime()
+  let requests = 0
+  rt.streamOnce = async function* () {
+    requests++
+    yield { type: 'text', text: 'all of it' }
+    yield { type: 'finish', reason: 'stop' }
+  }
+  const opts = { cacheKey: 'conv-1', messages: [{ role: 'user', content: 'hi' }] }
+  let ran = false
+  let outcome = null
+  const seen = []
+  for await (const ev of rt.streamEvents(opts)) {
+    seen.push(ev.type)
+    if (ev.type === 'finish') {
+      // The consumer reacts to the end of the reply by asking for a save.
+      rt.saveDuringTurn('conv-1', async () => void (ran = true)).then((o) => (outcome = o), () => undefined)
+    }
+  }
+  check('the reply is whole and is not continued as a second request', requests === 1 && seen.join() === 'text,finish', `${requests} requests, ${seen.join()}`)
+  rt.missTurnSave('conv-1')
+  await sleep(20)
+  check('the save is answered as missed rather than run against a finished reply', outcome === 'missed' && !ran, `${outcome} ran=${ran}`)
+
+  // The ordinary case still pauses a reply that is being written.
+  requests = 0
+  let resumedWith = null
+  rt.streamOnce = async function* (o) {
+    requests++
+    if (requests === 1) {
+      yield { type: 'text', text: 'part one ' }
+      if (!o.signal.aborted) await new Promise((resolve) => o.signal.addEventListener('abort', resolve, { once: true }))
+      return
+    }
+    resumedWith = o
+    yield { type: 'text', text: 'and two' }
+    yield { type: 'finish', reason: 'stop' }
+  }
+  let saved = null
+  for await (const ev of rt.streamEvents({ cacheKey: 'conv-2', messages: [{ role: 'user', content: 'hi' }] })) {
+    if (ev.type === 'text' && ev.text === 'part one ') {
+      rt.saveDuringTurn('conv-2', async ({ reply }) => void (saved = reply.content)).catch(() => undefined)
+    }
+  }
+  check('a reply still being written is paused, saved and continued', requests === 2 && saved === 'part one ' && resumedWith?.continueFinal === true, `${requests} ${saved}`)
+}
+
 fs.rmSync(work, { recursive: true, force: true })
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

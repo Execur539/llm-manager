@@ -8,6 +8,7 @@
  */
 
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -152,6 +153,34 @@ section('Library: stray shards, projector pairing, and a failing index save')
   const sibling = [P('sub', 'qwen.gguf'), P('other', 'mmproj-x.gguf')]
   check('a projector in another folder is never used', lib.findMmproj(P('sub', 'qwen.gguf'), sibling) === null)
 
+  // Sibling versions that share a long name prefix each keep their own projector.
+  const versions = [
+    P('mistral-small-3.1-24b-q4_k_m.gguf'),
+    P('mistral-small-3.2-24b-q4_k_m.gguf'),
+    P('mmproj-mistral-small-3.1-24b-f16.gguf'),
+    P('mmproj-mistral-small-3.2-24b-f16.gguf')
+  ]
+  check('sibling versions each get their own projector',
+    lib.findMmproj(versions[0], versions) === versions[2] && lib.findMmproj(versions[1], versions) === versions[3])
+
+  // Partial downloads sit in a .partial folder beside each repo's files, not at the top.
+  {
+    const models = path.join(SCRATCH, 'diskusage')
+    const put = (rel, size) => {
+      const f = path.join(models, rel)
+      fs.mkdirSync(path.dirname(f), { recursive: true })
+      fs.writeFileSync(f, Buffer.alloc(size))
+    }
+    put('org-repo/.partial/x.gguf.part', 1000)
+    put('org-repo/.partial/x.gguf.part.parts', 24)
+    put('.partial/y.gguf.part', 100)
+    put('org-repo/.partial/notes.txt', 5000) // not one of the queue's files
+    put('org-repo/done.gguf', 7)
+    const usage = await lib.libraryDiskUsage(models)
+    check('the partial-download figure counts every .partial folder', usage.partialBytes === 1124, String(usage.partialBytes))
+    check('and the finished models are counted apart', usage.fileCount === 1 && usage.totalBytes === 7)
+  }
+
   // A real scan over a folder with strays, then one whose index cannot be written.
   const dir = path.join(SCRATCH, 'scan')
   fs.mkdirSync(dir, { recursive: true })
@@ -222,6 +251,29 @@ section('Relocation: never overwrites, never leaves partial files, never loses a
     check('a failure part way is reported', /disk went away/.test(result.error ?? ''), JSON.stringify(result))
     check('and leaves no partial copy behind', !fs.existsSync(to) || fs.readdirSync(to).length === 0)
     check('with the source intact', fs.readdirSync(from).length === 2)
+  }
+
+  // The source cannot be fully removed after a verified copy: the copies are the only whole set.
+  {
+    const from = make('rmfail-from', { 'a.gguf': 'A', 'b.gguf': 'BB', 'sub/c.gguf': 'CCC' })
+    const to = path.join(SCRATCH, 'reloc', 'rmfail-to')
+    const realRm = fsp.rm
+    fsp.rm = async (target) => {
+      // What a locked file does: the files before it are gone, then the removal stops.
+      fs.rmSync(path.join(target, 'a.gguf'))
+      throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+    }
+    let result
+    try {
+      result = await performMove(proposal(from, to), () => undefined, never)
+    } finally {
+      fsp.rm = realRm
+    }
+    check('a removal that stops half way keeps every copy at the destination',
+      fs.readFileSync(path.join(to, 'a.gguf'), 'utf8') === 'A' && fs.readFileSync(path.join(to, 'b.gguf'), 'utf8') === 'BB' &&
+        fs.readFileSync(path.join(to, 'sub/c.gguf'), 'utf8') === 'CCC')
+    check('and is a finished move with a warning, not a failure',
+      result.done === true && !result.error && /could not be fully removed/.test(result.warning ?? ''), JSON.stringify(result))
   }
 
   // A link the copy cannot carry.

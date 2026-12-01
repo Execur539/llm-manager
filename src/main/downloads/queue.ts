@@ -378,7 +378,7 @@ class DownloadQueue extends EventEmitter {
     try {
       for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
         if (controller.signal.aborted) return
-        const outcome = await this.attempt(item, attempt, controller)
+        const outcome = await this.attempt(item, controller)
         if (outcome.settled) return
         // The reason was only ever shown in the row, where the next attempt overwrote it.
         logger.warn('download', `${item.filename}: attempt ${attempt} of ${MAX_ATTEMPTS} failed`, { error: outcome.error })
@@ -417,10 +417,11 @@ class DownloadQueue extends EventEmitter {
 
   private async attempt(
     item: DownloadItem,
-    attemptNumber: number,
     controller: AbortController
   ): Promise<{ settled: boolean; error: string }> {
-    if (attemptNumber === 1) this.setStatus(item.id, 'downloading')
+    // Every attempt, not only the first: a retry's "retrying in Ns" note is written into the row's
+    // error and would otherwise stay on it, in red, for as long as the next attempt runs.
+    this.setStatus(item.id, 'downloading')
 
     const partial = this.partialPath(item.dest)
     const partsFile = `${partial}.parts`

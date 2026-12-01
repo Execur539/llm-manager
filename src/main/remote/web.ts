@@ -18,6 +18,7 @@ import { loadSettings } from '../storage/settings'
 import { resolveMedia, resolveSentImage, mediaHeaders, mediaStream } from '../chat/media'
 import {
   isLockedOut,
+  normaliseClientKey,
   issueSession,
   recordFailure,
   recordSuccess,
@@ -139,7 +140,11 @@ export const DESKTOP_ONLY = new Set([
  * handler map stays transport-agnostic.
  */
 const PRIVILEGED_SETTINGS: Record<string, string[]> = {
-  agent: ['hardBlocksDisabled', 'remoteToolsEnabled']
+  agent: ['hardBlocksDisabled', 'remoteToolsEnabled'],
+  // Where and whether this app is reachable from outside is the desktop's decision: rewriting it
+  // from a remote page would let that page change who can reach the API (the API follows these).
+  remote: ['enabled', 'mode', 'domain'],
+  server: ['enabled', 'apiKey']
 }
 
 /*
@@ -422,7 +427,8 @@ export class RemoteWebServer {
     const mode = this.opts?.mode ?? 'tunnel'
 
     if (url.pathname === '/login' && req.method === 'POST') {
-      const locked = isLockedOut(ip)
+      const lockKey = normaliseClientKey(ip)
+      const locked = isLockedOut(lockKey)
       if (locked > 0) {
         res.writeHead(429, { 'Content-Type': 'text/html', 'Content-Security-Policy': PAGE_CSP, ...noStore })
         res.end(loginPage(`Too many attempts. Try again in ${locked}s.`))
@@ -433,9 +439,9 @@ export class RemoteWebServer {
       // Counted before the check and cleared on success: the hash runs off the main thread, so a
       // burst of simultaneous attempts would otherwise all pass the lockout test above before the
       // first failure was recorded.
-      recordFailure(ip)
+      recordFailure(lockKey)
       if (await verifyPassword(password)) {
-        recordSuccess(ip)
+        recordSuccess(lockKey)
         const token = issueSession()
         res.writeHead(302, {
           Location: '/',

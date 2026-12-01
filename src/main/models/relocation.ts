@@ -50,6 +50,8 @@ export interface MoveProgress {
   done: boolean
   cancelled: boolean
   error?: string
+  /** The move worked and the models are in the new folder, but something about it needs saying (e.g. the old folder could not be fully removed). */
+  warning?: string
 }
 
 function volumeOf(p: string): string {
@@ -260,6 +262,9 @@ export async function performMove(
     return true
   }
 
+  // Once the source starts coming away, the destination is the only complete copy of whatever
+  // is already gone from it, so from there a failure must never delete the destination.
+  let sourceRemovalStarted = false
   try {
     await preflight(from, to)
     const completed = await copyDir(from, to)
@@ -272,12 +277,32 @@ export async function performMove(
     }
 
     // Only now, with every file copied and size-verified, is it safe to drop the source.
+    sourceRemovalStarted = true
     await fsp.rm(from, { recursive: true, force: true })
     writeBreadcrumb(to)
     const done: MoveProgress = { copiedBytes: copied, totalBytes, currentFile: '', done: true, cancelled: false }
     onProgress(done)
     return done
   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    if (sourceRemovalStarted) {
+      // Every file was copied and size-verified; only the old folder could not be fully emptied
+      // (a model still loaded, a file open elsewhere). Removal goes file by file, so some of the
+      // models may already be gone from it and exist only at the destination: keep it, point the
+      // app at it, and say the leftovers are safe to delete by hand.
+      writeBreadcrumb(to)
+      const done: MoveProgress = {
+        copiedBytes: copied,
+        totalBytes,
+        currentFile: '',
+        done: true,
+        cancelled: false,
+        warning: `The models were copied to ${to}, but the old folder could not be fully removed (${message}). It is safe to delete what is left of ${from} yourself.`
+      }
+      logger.warn('relocation', 'source folder not fully removed after a verified copy', message)
+      onProgress(done)
+      return done
+    }
     // A half-written library at the destination would be refused by the next attempt's preflight.
     await cleanUp()
     const failed: MoveProgress = {
@@ -286,7 +311,7 @@ export async function performMove(
       currentFile: '',
       done: false,
       cancelled: false,
-      error: err instanceof Error ? err.message : String(err)
+      error: message
     }
     onProgress(failed)
     return failed
