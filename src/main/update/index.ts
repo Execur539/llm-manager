@@ -41,6 +41,8 @@ import {
   pendingVerdict,
   replaceWithRetry,
   stagedPath,
+  throttleProgress,
+  validateRelease,
   type PendingUpdate
 } from './install'
 
@@ -121,6 +123,9 @@ function userFile(name: string): string {
   return path.join(app.getPath('userData'), name)
 }
 
+/** The failure note last written to the log, so an unchanged one is not logged again on every read. */
+let lastLoggedFailure = ''
+
 /**
  * Read the note a failed install leaves behind, if there is one.
  *
@@ -131,11 +136,19 @@ function userFile(name: string): string {
 function readFailureMarker(): string | null {
   try {
     const text = fs.readFileSync(userFile(FAILURE_MARKER), 'utf8').trim()
-    if (!text) return null
+    if (!text) {
+      lastLoggedFailure = ''
+      return null
+    }
     // Also in the log, so a diagnostics bundle shows it whether or not anyone opened Settings.
-    logger.warn('update', 'the last update did not finish', { note: text.slice(0, 300) })
+    // Once per distinct note: this is read on every check and twice per apply.
+    if (text !== lastLoggedFailure) {
+      lastLoggedFailure = text
+      logger.warn('update', 'the last update did not finish', { note: text.slice(0, 300) })
+    }
     return text.slice(0, 500)
   } catch {
+    lastLoggedFailure = ''
     return null
   }
 }
@@ -169,12 +182,8 @@ export async function checkForUpdate(): Promise<UpdateInfo> {
     })
     if (!res.ok) return { ...none, error: `Update feed returned HTTP ${res.status}` }
 
-    const release = (await res.json()) as {
-      tag_name: string
-      body?: string
-      published_at?: string
-      assets: { name: string; browser_download_url: string; size: number; digest?: string | null }[]
-    }
+    const release = validateRelease(await res.json())
+    if (!release) return { ...none, error: 'The update feed returned something unexpected' }
 
     // The portable exe by name first: a release could carry other executables one day.
     const asset =
@@ -328,13 +337,16 @@ async function installUpdate(
     const hash = crypto.createHash('sha256')
     let head = Buffer.alloc(0)
     const body = Readable.fromWeb(res.body as Parameters<typeof Readable.fromWeb>[0])
+    const progress = throttleProgress(onProgress)
     body.on('data', (chunk: Buffer) => {
       done += chunk.length
       hash.update(chunk)
       if (head.length < 2) head = Buffer.concat([head, chunk.subarray(0, 2 - head.length)])
-      onProgress({ done, total })
+      progress.push({ done, total })
     })
     await pipeline(body, fs.createWriteStream(partial))
+    // The last chunk may have fallen inside the throttle window; the bar still ends at the end.
+    progress.flush()
 
     // Every check passes before the file even gets the name the hand-off uses.
     if (total > 0 && done !== total) throw new Error(`The download was cut short (${done} of ${total} bytes).`)

@@ -44,15 +44,123 @@ export const FORWARDER_MARKER = '.forwarder'
  */
 export const START_GRACE_MS = 10 * 60_000
 
+/**
+ * Splits "v1.7.0-rc.1+build5" into its numeric core ([1, 7, 0]) and its pre-release identifiers
+ * (["rc", "1"]). Build metadata after a plus sign never counts toward precedence.
+ */
+function parseVersion(v: string): { core: number[]; pre: string[] } {
+  const text = v.trim().replace(/^v/i, '').replace(/\+.*$/, '')
+  const dash = text.indexOf('-')
+  const core = (dash < 0 ? text : text.slice(0, dash)).split('.').map((x) => Number(x) || 0)
+  const pre = dash < 0 ? [] : text.slice(dash + 1).split('.').filter((x) => x !== '')
+  return { core, pre }
+}
+
+/**
+ * Orders two versions the way semver does: the numeric core first, and then a version with a
+ * pre-release tail ("1.7.0-rc.1") sorts BEFORE the same core without one ("1.7.0"). Tails are
+ * compared identifier by identifier: numbers numerically, numbers below words, a shorter run of
+ * identifiers below a longer one that starts the same. Negative when a is older, positive when newer.
+ */
 export function compareVersions(a: string, b: string): number {
-  const pa = a.replace(/^v/, '').split(/[.-]/).map((x) => Number(x) || 0)
-  const pb = b.replace(/^v/, '').split(/[.-]/).map((x) => Number(x) || 0)
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0
-    const y = pb[i] ?? 0
+  const pa = parseVersion(a)
+  const pb = parseVersion(b)
+  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i++) {
+    const x = pa.core[i] ?? 0
+    const y = pb.core[i] ?? 0
     if (x !== y) return x - y
   }
+  if (!pa.pre.length || !pb.pre.length) return pb.pre.length - pa.pre.length
+  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
+    const x = pa.pre[i]
+    const y = pb.pre[i]
+    if (x === undefined) return -1
+    if (y === undefined) return 1
+    if (x === y) continue
+    const xn = /^\d+$/.test(x)
+    const yn = /^\d+$/.test(y)
+    if (xn && yn) return Number(x) - Number(y)
+    if (xn !== yn) return xn ? -1 : 1
+    return x < y ? -1 : 1
+  }
   return 0
+}
+
+export interface ReleaseAsset {
+  name: string
+  browser_download_url: string
+  size: number
+  digest?: string | null
+}
+
+export interface ReleaseFeed {
+  tag_name: string
+  body?: string
+  published_at?: string
+  assets: ReleaseAsset[]
+}
+
+/**
+ * Checks the shape of what the release feed returned before anything reads into it, so a feed
+ * that answers with something else (an error object, a rate-limit page, a release with no assets
+ * list) becomes a sentence for Settings rather than a raw TypeError.
+ */
+export function validateRelease(value: unknown): ReleaseFeed | null {
+  if (!value || typeof value !== 'object') return null
+  const r = value as Record<string, unknown>
+  if (typeof r.tag_name !== 'string' || !r.tag_name.trim()) return null
+  if (!Array.isArray(r.assets)) return null
+  const assets: ReleaseAsset[] = []
+  for (const a of r.assets) {
+    if (!a || typeof a !== 'object') continue
+    const x = a as Record<string, unknown>
+    if (typeof x.name !== 'string' || typeof x.browser_download_url !== 'string') continue
+    assets.push({
+      name: x.name,
+      browser_download_url: x.browser_download_url,
+      size: typeof x.size === 'number' && Number.isFinite(x.size) ? x.size : 0,
+      digest: typeof x.digest === 'string' ? x.digest : null
+    })
+  }
+  return {
+    tag_name: r.tag_name,
+    body: typeof r.body === 'string' ? r.body : undefined,
+    published_at: typeof r.published_at === 'string' ? r.published_at : undefined,
+    assets
+  }
+}
+
+/**
+ * Wraps a progress callback so it fires at most once per `intervalMs`, and always delivers the
+ * final value (done === total) so the bar never stops short of the end. A 1.2 GB download arrives
+ * in about nineteen thousand network chunks; each one used to be an IPC message and an SSE frame.
+ */
+export function throttleProgress<T extends { done: number; total: number }>(
+  emit: (p: T) => void,
+  intervalMs = 250,
+  now: () => number = Date.now
+): { push: (p: T) => void; flush: () => void } {
+  let last = -Infinity
+  let pending: T | null = null
+  return {
+    push(p) {
+      const t = now()
+      if (t - last >= intervalMs) {
+        last = t
+        pending = null
+        emit(p)
+      } else {
+        pending = p
+      }
+    },
+    flush() {
+      if (pending) {
+        const p = pending
+        pending = null
+        emit(p)
+      }
+    }
+  }
 }
 
 function isInside(root: string, target: string): boolean {
