@@ -30,7 +30,8 @@ import {
   sentContentFiles,
   setAttachmentStored
 } from './repo'
-import { bytesFor, chatBox, keyOf, readOpen } from '../protect/keys'
+import { bytesFor, chatBox, keyOf, LockedError, readOpen } from '../protect/keys'
+import { sealFile } from '../protect/cipher'
 import type { BlobStore } from './sent-content'
 
 /** Media a message sent that is not one of its kept attachments, one folder per conversation, named by content. */
@@ -114,6 +115,26 @@ async function moveFile(from: string, to: string): Promise<void> {
 }
 
 /**
+ * Keep one prepared file in a conversation's folder, taking it out of the scratch folder.
+ *
+ * A protected conversation's file is encrypted on the way in, a chunk at a time since a clip can
+ * be large, and the plain scratch original is removed — the same promise storeAttachment makes for
+ * images and audio. Anything that serves or sends the file reads it back through the protect layer.
+ */
+async function keepFile(chatId: string, from: string, to: string): Promise<void> {
+  if (!chatBox(chatId).on) return moveFile(from, to)
+  const key = keyOf({ kind: 'chat', id: chatId })
+  if (!key) throw new LockedError('chat')
+  try {
+    await sealFile(key, from, to)
+  } catch (err) {
+    await fsp.rm(to, { force: true }).catch(() => undefined)
+    throw err
+  }
+  await fsp.rm(from, { force: true })
+}
+
+/**
  * Move the clip and stills made from a video out of the folder that is swept every week.
  *
  * Moved rather than copied: they were made for this message alone, and nothing else refers to them.
@@ -131,7 +152,7 @@ export async function keepPrepared(
   for (const [i, file] of pending.entries()) {
     const dest = path.join(dir, `${i}-${path.basename(file)}`)
     try {
-      await moveFile(file, dest)
+      await keepFile(chatId, file, dest)
       moved.set(file, dest)
     } catch (err) {
       logger.warn('attachments', `could not keep ${file}`, err)

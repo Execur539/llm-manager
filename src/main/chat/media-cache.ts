@@ -16,7 +16,7 @@
 import type { AgentMessage, ModelCapabilities } from '@shared/types'
 import type { ContentPart } from '../runtime/llama'
 import { logger } from '../log'
-import { attachmentRowsForMessage, loadSentContent, saveSentContent } from './repo'
+import { attachmentRowsForMessage, loadSentContent, onMessagesRemoved, saveSentContent } from './repo'
 import { sentBlobs } from './attachment-store'
 import { forCaps, fromStored, textOf, toStored, type StoredContent } from './sent-content'
 
@@ -58,6 +58,19 @@ function remember(messageId: string, content: Sent): void {
     cache.delete(id)
   }
 }
+
+/** Let go of what messages sent, once the messages themselves are gone. */
+export function forgetSent(messageIds: string[]): void {
+  for (const id of messageIds) {
+    const entry = cache.get(id)
+    if (entry === undefined) continue
+    totalChars -= sizeOf(entry)
+    cache.delete(id)
+  }
+}
+
+// A deleted conversation or a rewind removes messages; their entries would otherwise sit until the cap evicts them.
+onMessagesRemoved(forgetSent)
 
 /**
  * What a message sent, as far as the loaded model can take it; undefined when it sent only its

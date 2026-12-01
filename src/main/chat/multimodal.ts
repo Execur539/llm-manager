@@ -20,7 +20,8 @@ import crypto from 'node:crypto'
 import { spawn } from 'node:child_process'
 import type { ContentPart } from '../runtime/llama'
 import type { ModelCapabilities } from '@shared/types'
-import { planVideo, chooseTimestamps, type VideoDetail } from './video-plan'
+import { planVideo, chooseTimestamps, concatList, type VideoDetail } from './video-plan'
+import { fenced } from './fence'
 import { safeSlice } from './quick-compact'
 import { runtimeBinary } from '../runtime/binaries'
 import { TOOL_OUTPUT_DIR } from '../storage/paths'
@@ -757,12 +758,7 @@ async function encodeCondensed(frames: string[], dir: string): Promise<string | 
   const dur = (1 / SERVER_DECODE_FPS).toFixed(4)
   // Concat demuxer rather than a numbered pattern: the frames are already named in order and
   // this avoids re-deriving a glob that has to match exactly.
-  await fsp.writeFile(
-    listFile,
-    frames.map((f) => `file '${f.replace(/\\/g, '/')}'\nduration ${dur}`).join('\n') +
-      `\nfile '${frames[frames.length - 1].replace(/\\/g, '/')}'\n`,
-    'utf8'
-  )
+  await fsp.writeFile(listFile, concatList(frames, dur), 'utf8')
   const out = path.join(dir, 'condensed.mp4')
   await runTool(
     exe,
@@ -951,7 +947,7 @@ export async function sampleVideo(
      * The stills branch writes one for every scene change it finds, which is usually more than
      * the budget can carry. Spread across the clip rather than taking the first few, because the
      * last minute of a video matters as much as the first — and the rest are deleted rather than
-     * left behind, since nothing prunes the scratch directory.
+     * left behind, since the folder is only swept for what is a week old.
      */
     keyframes = pickSpread(sampled.stills, maxStills)
     const keep = new Set(keyframes)
@@ -1002,10 +998,6 @@ export async function sampleVideo(
 }
 
 /**
- * Turn a user message plus attachments into multimodal content parts, refusing clearly
- * (rather than silently dropping) anything the loaded model cannot accept.
- */
-/**
  * What a video may spend, and whether the server can take one.
  *
  * Passed in rather than read here: the context length belongs to the loaded plan and the server's
@@ -1039,6 +1031,10 @@ const DEFAULT_VIDEO: VideoContext = {
   serverTakesVideo: false
 }
 
+/**
+ * Turn a user message plus attachments into multimodal content parts, refusing clearly
+ * (rather than silently dropping) anything the loaded model cannot accept.
+ */
 export async function buildContent(
   text: string,
   attachments: string[],
@@ -1204,7 +1200,7 @@ export async function buildContent(
 
       parts.push({
         type: 'text',
-        text: `Attached file \`${name}\`:\n\n\`\`\`${lang}\n${body}\n\`\`\``
+        text: `Attached file \`${name}\`:\n\n${fenced(body, lang)}`
       })
 
       if (truncated) {

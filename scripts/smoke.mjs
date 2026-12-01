@@ -199,7 +199,13 @@ section('Titles the model gives are tidied for the sidebar')
     ['<think>\n\n</think>\n\nFixing Pandas OOM on 2GB CSV', 'Fixing Pandas OOM on 2GB CSV'],
     ['# Rust borrow checker help.', 'Rust borrow checker help'],
     ['  Planning a trip to Japan  ', 'Planning a trip to Japan'],
-    ['“Kochrezept für Lasagne”', 'Kochrezept für Lasagne']
+    ['“Kochrezept für Lasagne”', 'Kochrezept für Lasagne'],
+    ['Fix read_file tool timeout', 'Fix read_file tool timeout'],
+    ['Rename *.ts files to *.mts', 'Rename *.ts files to *.mts'],
+    ['**Bold** and _soft_ and `code`', 'Bold and soft and code'],
+    ['Fix `read_file` and write_file', 'Fix read_file and write_file'],
+    ['<think>\nThe user wants a title for', ''],
+    ['<think>\n\n</think>\nUnclosed ones are not mistaken for it', 'Unclosed ones are not mistaken for it']
   ]
   for (const [input, want] of cases) check(`${JSON.stringify(input).slice(0, 40)} becomes ${JSON.stringify(want)}`, cleanTitle(input) === want, cleanTitle(input))
   check('an answer with no text gives no title', cleanTitle('\n\n  ') === '')

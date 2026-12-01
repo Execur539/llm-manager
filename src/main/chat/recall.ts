@@ -107,15 +107,29 @@ function callText(m: AgentMessage): string {
   return [`[call] ${call.name}`, ...args, '[result]', m.content].join('\n')
 }
 
+function unitOf(message: AgentMessage, index: number, turn: number, sentText?: (id: string) => string | undefined): Unit {
+  const call = message.role === 'tool' ? message.toolCalls?.[0] : undefined
+  const body = message.role === 'tool' ? callText(message) : ((message.role === 'user' ? sentText?.(message.id) : undefined) ?? message.content)
+  const text = message.role === 'assistant' && message.reasoning ? `${body}\n[thinking]\n${message.reasoning}` : body
+  return { message, turn: Math.max(1, turn), index, tool: call?.name, detail: callDetail(call), text, low: text.toLowerCase() }
+}
+
 function unitsOf(messages: AgentMessage[], sentText?: (id: string) => string | undefined): Unit[] {
   let turn = 0
   return messages.map((message, index) => {
     if (message.role === 'user') turn++
-    const call = message.role === 'tool' ? message.toolCalls?.[0] : undefined
-    const body = message.role === 'tool' ? callText(message) : ((message.role === 'user' ? sentText?.(message.id) : undefined) ?? message.content)
-    const text = message.role === 'assistant' && message.reasoning ? `${body}\n[thinking]\n${message.reasoning}` : body
-    return { message, turn: Math.max(1, turn), index, tool: call?.name, detail: callDetail(call), text, low: text.toLowerCase() }
+    return unitOf(message, index, turn, sentText)
   })
+}
+
+/** One message's unit, built alone: reading it should not lowercase the whole conversation. */
+function unitById(messages: AgentMessage[], id: string, sentText?: (id: string) => string | undefined): Unit | undefined {
+  let turn = 0
+  for (const [index, message] of messages.entries()) {
+    if (message.role === 'user') turn++
+    if (message.id === id) return unitOf(message, index, turn, sentText)
+  }
+  return undefined
 }
 
 const label = (u: Unit): string =>
@@ -452,7 +466,7 @@ export function recallRead(
   // An id as a note gave it, with or without brackets; a shortened turn's own id belongs to its first message.
   const id = String(args.id ?? '').trim().replace(/^\[|\]$/g, '').replace(/:(steps|end)$/, '')
   if (!id) return 'Give the id of what to read: the one recall_search listed, or the one in a "left out" note.'
-  const unit = unitsOf(messages, opts.sentText).find((u) => u.message.id === id)
+  const unit = unitById(messages, id, opts.sentText)
   if (!unit) return `Nothing in this conversation has the id ${id}. Find it with recall_search.`
   const lines = unit.text.split('\n')
   let start = 1
@@ -464,8 +478,12 @@ export function recallRead(
     start = Math.max(1, at + 1 - 15)
     end = Math.min(lines.length, at + 1 + 25)
   } else if (args.start_line != null || args.end_line != null) {
-    start = Math.max(1, Math.round(Number(args.start_line) || 1))
-    end = Math.min(lines.length, Math.round(Number(args.end_line) || start + 80))
+    let first = Math.max(1, Math.round(Number(args.start_line) || 1))
+    let last = Math.round(Number(args.end_line) || first + 80)
+    // A range given back to front is read forwards, not as an empty body that points at itself.
+    if (last < first) [first, last] = [last, first]
+    start = Math.max(1, first)
+    end = Math.min(lines.length, last)
     if (start > lines.length) return `${id} has only ${lines.length} lines.`
   }
   const out: string[] = []

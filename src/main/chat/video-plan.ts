@@ -290,3 +290,21 @@ export function chooseTimestamps(scenes: number[], duration: number, count: numb
 
   return picked.sort((a, b) => a - b).slice(0, count)
 }
+
+/**
+ * A path as the concat demuxer wants it inside `file '...'`: forward slashes, and an apostrophe
+ * closed, escaped and reopened. Left bare, a profile folder such as C:\Users\O'Brien ended the
+ * quoted name early, the list failed to parse and the condensed clip silently became stills.
+ */
+export function concatQuote(file: string): string {
+  return file.replace(/\\/g, '/').replace(/'/g, "'\\''")
+}
+
+/** The concat-demuxer list for frames shown `dur` seconds each; the last is named twice, as the demuxer needs. */
+export function concatList(frames: string[], dur: string): string {
+  if (!frames.length) return ''
+  return (
+    frames.map((f) => `file '${concatQuote(f)}'\nduration ${dur}`).join('\n') +
+    `\nfile '${concatQuote(frames[frames.length - 1])}'\n`
+  )
+}
