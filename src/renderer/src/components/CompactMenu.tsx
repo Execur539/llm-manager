@@ -131,7 +131,8 @@ export default function CompactMenu({
       // drop the card, and Escape in the dialog would be swallowed before it could cancel.
       onFocus={(e) => {
         if (e.currentTarget.contains(e.target as Node)) open()
-      }}      onKeyDown={(e) => {
+      }}
+      onKeyDown={(e) => {
         // Escape puts the card away. If focus was on its button, which goes with it, focus returns
         // to Compact rather than being dropped.
         if (!e.currentTarget.contains(e.target as Node)) return

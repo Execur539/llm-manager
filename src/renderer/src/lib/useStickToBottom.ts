@@ -145,7 +145,9 @@ export function useStickToBottom(resetKey: string | null): StickToBottom {
       cancelAnimationFrame(frame)
       observer.disconnect()
     }
-  }, [pin])
+    // resetKey too: Chat and Agent key the content element by conversation, so a new conversation
+    // mounts a new element and the observer has to move to it.
+  }, [pin, resetKey])
 
   /*
    * A different conversation opens at the bottom, following again.
