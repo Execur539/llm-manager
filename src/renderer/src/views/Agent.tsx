@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { AgentMessage, ToolCall } from '@shared/types'
 import { continuedMessage } from '@shared/continuation'
-import { invoke, on, toolImageUrl } from '../lib/api'
+import { errorMessage, invoke, on, toolImageUrl } from '../lib/api'
+import { commitSetting } from '../lib/optimistic'
+import { isPlainEnter } from '../lib/keys'
 import {
   select,
   setRunning,
@@ -208,7 +210,13 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
   }, [loadedPath])
 
   const refreshSessions = async (): Promise<void> => {
-    setSessions(await invoke<ChatSummary[]>('chat:list', 'agent'))
+    try {
+      setSessions(await invoke<ChatSummary[]>('chat:list', 'agent'))
+    } catch (err) {
+      // Called after nearly every action and from events: a failure here must not become an
+      // unhandled rejection in each of them. The list on screen is still the last good one.
+      toast(`Could not refresh the session list: ${errorMessage(err)}`, 'error')
+    }
   }
 
   // The agent names its session with set_title, mid-turn, and renames it as the task moves on.
@@ -230,7 +238,9 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
     void invoke<typeof tools>('agent:tools')
       .then(setTools)
       .catch(() => undefined)
-    void invoke<{ agent: { planMode: boolean } }>('settings:get').then((s) => setPlanMode(s.agent.planMode))
+    void invoke<{ agent: { planMode: boolean } }>('settings:get')
+      .then((s) => setPlanMode(s.agent.planMode))
+      .catch(() => undefined)
   }, [])
 
   // Reload history when the selected session changes, including on remount.
@@ -242,11 +252,16 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
     }
     let cancelled = false
     void (async () => {
-      const session = await invoke<{
-        messages: AgentMessage[]
-        cwd: string
-        contextUsed?: number
-      } | null>('chat:load', activeId)
+      let session: { messages: AgentMessage[]; cwd: string; contextUsed?: number } | null
+      try {
+        session = await invoke<{ messages: AgentMessage[]; cwd: string; contextUsed?: number } | null>(
+          'chat:load',
+          activeId
+        )
+      } catch (err) {
+        if (!cancelled) toast(`Could not open this session: ${errorMessage(err)}`, 'error')
+        return
+      }
       if (cancelled) return
       setMessages(session?.messages ?? [])
       setCwd(session?.cwd ?? '')
@@ -268,7 +283,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
       cancelled = true
     }
     // Re-seeded when a model loads, since the window's size comes from the model, not the session.
-  }, [activeId, loaded?.plan.contextLength, reloadTick])
+  }, [activeId, loaded?.plan.contextLength, reloadTick, stream.resyncTick])
 
   /*
    * Absorb anything that streamed in while this view was unmounted.
@@ -297,20 +312,37 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
   }
 
   const newSession = async (): Promise<void> => {
-    const s = await invoke<ChatSummary>('chat:create', {
-      kind: 'agent',
-      title: 'New session'
-    })
-    await refreshSessions()
-    setMessages([])
-    adoptReasoning(DRAFT_AGENT, s.id)
-    select('agent', s.id)
+    try {
+      const s = await invoke<ChatSummary>('chat:create', {
+        kind: 'agent',
+        title: 'New session'
+      })
+      await refreshSessions()
+      setMessages([])
+      adoptReasoning(DRAFT_AGENT, s.id)
+      select('agent', s.id)
+    } catch (err) {
+      toast(`Could not start a new session: ${errorMessage(err)}`, 'error')
+    }
   }
 
   const deleteSession = async (id: string): Promise<void> => {
-    await invoke('chat:delete', id)
-    clearFor(id)
-    await refreshSessions()
+    try {
+      await invoke('chat:delete', id)
+      clearFor(id)
+      await refreshSessions()
+    } catch (err) {
+      toast(`Could not delete the session: ${errorMessage(err)}`, 'error')
+    }
+  }
+
+  const renameSession = async (id: string, title: string): Promise<void> => {
+    try {
+      await invoke('chat:rename', id, title)
+      await refreshSessions()
+    } catch (err) {
+      toast(`Could not rename the session: ${errorMessage(err)}`, 'error')
+    }
   }
 
   const send = async (): Promise<void> => {
@@ -318,11 +350,17 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
 
     let sessionId = activeId
     if (!sessionId) {
-      const s = await invoke<ChatSummary>('chat:create', {
-        kind: 'agent',
-        title: 'New session'
-      })
-      sessionId = s.id
+      try {
+        const s = await invoke<ChatSummary>('chat:create', {
+          kind: 'agent',
+          title: 'New session'
+        })
+        sessionId = s.id
+      } catch (err) {
+        // Nothing was sent, so the draft stays in the box.
+        toast(`Could not start a session: ${errorMessage(err)}`, 'error')
+        return
+      }
       setMessages([])
       adoptReasoning(DRAFT_AGENT, sessionId)
       select('agent', sessionId)
@@ -340,6 +378,20 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
       const files = attachments.items.map((a) => a.path)
       attachments.clear()
       await invoke('agent:run', sessionId, text, effort, files)
+    } catch (err) {
+      toast(errorMessage(err), 'error')
+      /*
+       * Give the words back only if the session never stored them.
+       *
+       * A turn can fail before the message is written (no such session, the model went away) or
+       * after it (the loop crashed), and putting the text back in the second case would send it
+       * twice. The stored transcript is what says which one happened.
+       */
+      const stored = await invoke<{ messages: AgentMessage[] } | null>('chat:load', sessionId).catch(() => null)
+      if (stored) {
+        const lastUser = [...stored.messages].reverse().find((m) => m.role === 'user')
+        if (!lastUser?.content.startsWith(text)) setInput((now) => now || text)
+      }
     } finally {
       setRunning(sessionId, false)
       await refreshSessions()
@@ -479,15 +531,27 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
   }
 
   const togglePlanMode = async (): Promise<void> => {
-    const next = !planMode
-    setPlanMode(next)
-    const s = await invoke<{ agent: Record<string, unknown> }>('settings:get')
-    await invoke('settings:patch', { agent: { ...s.agent, planMode: next } })
+    // Shown at once, put back with the reason if it is not saved.
+    await commitSetting({
+      previous: planMode,
+      next: !planMode,
+      show: setPlanMode,
+      save: async (value) => {
+        const s = await invoke<{ agent: Record<string, unknown> }>('settings:get')
+        return invoke<{ agent: { planMode: boolean } }>('settings:patch', { agent: { ...s.agent, planMode: value } })
+      },
+      read: (saved) => saved.agent.planMode,
+      fail: (err) => toast(`Could not change plan mode: ${errorMessage(err)}`, 'error')
+    })
   }
 
   const pickCwd = async (): Promise<void> => {
-    const dir = await invoke<string | null>('agent:set-cwd', activeId ?? undefined)
-    if (dir) setCwd(dir)
+    try {
+      const dir = await invoke<string | null>('agent:set-cwd', activeId ?? undefined)
+      if (dir) setCwd(dir)
+    } catch (err) {
+      toast(`Could not change the folder: ${errorMessage(err)}`, 'error')
+    }
   }
 
   // Tool calls already saved as messages, plus any still streaming this turn.
@@ -516,7 +580,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
         onNew={() => void newSession()}
         onOpen={(id) => openSession(id)}
         onDelete={(id) => void deleteSession(id)}
-        onRename={(id, title) => void invoke('chat:rename', id, title).then(refreshSessions)}
+        onRename={(id, title) => void renameSession(id, title)}
       />
 
       <DropZone onFiles={(f) => void attachments.addFiles(f)} disabled={busy}>
@@ -577,7 +641,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
                 // The main process settles any outstanding question when the turn is drained;
                 // clearing here takes the dialog off screen at the same moment.
                 clearQuestions()
-                void invoke('agent:stop')
+                void invoke('agent:stop').catch((err: unknown) => toast(`Could not stop: ${errorMessage(err)}`, 'error'))
               }} data-testid="agent-stop">
               Stop
             </button>
@@ -855,7 +919,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
                 void invoke('agent:warm', activeId ?? undefined, effort).catch(() => undefined)
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (isPlainEnter(e)) {
                   e.preventDefault()
                   // Enter on an empty box carries the last answer on, which saves typing "continue".
                   if (!input.trim() && canContinue) void continueAnswer()
@@ -907,7 +971,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
                 onClick={() => {
                   if (!running) return void send()
                   clearQuestions()
-                  void invoke('agent:stop')
+                  void invoke('agent:stop').catch((err: unknown) => toast(`Could not stop: ${errorMessage(err)}`, 'error'))
                 }}
                 disabled={!loaded || (!running && (!!compacting || (!input.trim() && !attachments.items.length)))}
                 title={running ? 'Stop the agent' : 'Send  (Enter)'}

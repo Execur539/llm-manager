@@ -1,0 +1,168 @@
+/**
+ * Checks the renderer's plain-logic helpers, in plain Node (no app, no windows, no DOM).
+ *
+ *   node scripts/ui-check.mjs
+ *
+ * The React components are not rendered here; what is tested is the logic they were changed to
+ * call: keyboard predicates, IPC error cleaning, the remote reply reader, the optimistic-setting
+ * helper and the stale-result guard.
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const R = path.join(ROOT, 'src/renderer/src')
+let pass = 0
+let fail = 0
+const check = (name, cond, extra = '') => {
+  if (cond) {
+    pass++
+    console.log(`  PASS  ${name}`)
+  } else {
+    fail++
+    console.log(`  FAIL  ${name} ${extra}`)
+  }
+}
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-ui-'))
+const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.ts'),
+  optimistic: path.join(R, 'lib/optimistic.ts'),
+  downloads: path.join(R, 'lib/downloads.ts')
+}
+await build({
+  entryPoints: entries,
+  outdir: work,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  logLevel: 'error'
+})
+const load = (name) => import(pathToFileURL(path.join(work, `${name}.js`)).href)
+const keys = await load('keys')
+const api = await load('api')
+const opt = await load('optimistic')
+const dl = await load('downloads')
+
+try {
+  // ---- keys: Enter-to-send and Enter/Space activation
+  console.log('keys')
+  check('plain Enter sends', keys.isPlainEnter({ key: 'Enter' }))
+  check('Shift+Enter does not', !keys.isPlainEnter({ key: 'Enter', shiftKey: true }))
+  check('another key does not', !keys.isPlainEnter({ key: 'a' }))
+  check('IME composing (native flag) does not', !keys.isPlainEnter({ key: 'Enter', nativeEvent: { isComposing: true } }))
+  check('IME composing (event flag) does not', !keys.isPlainEnter({ key: 'Enter', isComposing: true }))
+  check('keyCode 229 does not', !keys.isPlainEnter({ key: 'Enter', keyCode: 229 }))
+  check('keyCode 229 on the native event does not', !keys.isPlainEnter({ key: 'Enter', nativeEvent: { keyCode: 229 } }))
+  check('a real Enter keyCode sends', keys.isPlainEnter({ key: 'Enter', keyCode: 13, nativeEvent: { isComposing: false, keyCode: 13 } }))
+
+  const row = {}
+  const inner = {}
+  check('Enter on the row activates', keys.isActivateKey({ key: 'Enter', target: row, currentTarget: row }))
+  check('Space on the row activates', keys.isActivateKey({ key: ' ', target: row, currentTarget: row }))
+  check('Enter inside a nested control does not', !keys.isActivateKey({ key: 'Enter', target: inner, currentTarget: row }))
+  check('Tab does not', !keys.isActivateKey({ key: 'Tab', target: row, currentTarget: row }))
+
+  // ---- api: IPC error cleaning and remote replies
+  console.log('api')
+  check(
+    'IPC wrapper stripped',
+    api.cleanIpcError("Error invoking remote method 'chat:send': Error: No model loaded") === 'No model loaded'
+  )
+  check(
+    'IPC wrapper stripped with another error class',
+    api.cleanIpcError("Error invoking remote method 'x:y': TypeError: bad thing") === 'bad thing'
+  )
+  check(
+    'wrapper without a class stripped',
+    api.cleanIpcError("Error invoking remote method 'x:y': plain reason") === 'plain reason'
+  )
+  check('a plain message is left alone', api.cleanIpcError('Session expired') === 'Session expired')
+  check('a message that merely mentions the wrapper is left alone', api.cleanIpcError("see: Error invoking remote method 'a': b") === "see: Error invoking remote method 'a': b")
+  check('errorMessage of an Error', api.errorMessage(new Error("Error invoking remote method 'a': Error: boom")) === 'boom')
+  check('errorMessage of a string', api.errorMessage('nope') === 'nope')
+
+  const ok = api.readBridgeReply(200, 'application/json; charset=utf-8', '{"result":{"a":1}}')
+  check('JSON result read', ok.result?.a === 1 && !ok.error)
+  const err = api.readBridgeReply(200, 'application/json', '{"error":"bad"}')
+  check('JSON error read', err.error === 'bad')
+  const html = api.readBridgeReply(502, 'text/html', '<html>Bad gateway</html>')
+  check('HTML reply reported with its status, not a parse error', /HTTP 502/.test(html.error ?? '') && !/Unexpected token/.test(html.error ?? ''))
+  const noType = api.readBridgeReply(200, null, '')
+  check('missing content type reported', !!noType.error)
+  const broken = api.readBridgeReply(200, 'application/json', '{"result":')
+  check('truncated JSON reported', /could not be read/.test(broken.error ?? ''))
+  // ---- optimistic settings and the stale-answer guard
+  console.log('optimistic')
+  {
+    const shown = []
+    const failures = []
+    const okSave = await opt.commitSetting({
+      previous: false,
+      next: true,
+      show: (v) => shown.push(v),
+      save: async () => ({ agent: { remoteToolsEnabled: true } }),
+      read: (r) => r.agent.remoteToolsEnabled,
+      fail: (e) => failures.push(e)
+    })
+    check('a saved toggle stays on', okSave === true && shown.at(-1) === true && failures.length === 0)
+
+    const shown2 = []
+    const failures2 = []
+    const badSave = await opt.commitSetting({
+      previous: false,
+      next: true,
+      show: (v) => shown2.push(v),
+      save: async () => {
+        throw new Error('"agent" must be changed on the desktop app.')
+      },
+      read: () => true,
+      fail: (e) => failures2.push(e.message)
+    })
+    check('a rejected toggle goes back to its old value', badSave === false && shown2.join() === 'true,false')
+    check('and reports why', failures2[0] === '"agent" must be changed on the desktop app.')
+
+    const shown3 = []
+    await opt.commitSetting({
+      previous: 8080,
+      next: 99999,
+      show: (v) => shown3.push(v),
+      save: async () => ({ port: 65535 }),
+      read: (r) => r.port,
+      fail: () => {}
+    })
+    check('the value on screen is the one the save reported', shown3.at(-1) === 65535)
+
+    const guard = opt.latestOnly()
+    const first = guard.next()
+    const second = guard.next()
+    check('an older request is no longer current', !guard.isCurrent(first) && guard.isCurrent(second))
+    guard.cancel()
+    check('cancel invalidates the one in flight', !guard.isCurrent(second))
+  }
+
+  // ---- downloads: a failed row can be dismissed
+  console.log('downloads')
+  {
+    const item = (over) => ({ id: 'a', repo: 'o/r', filename: 'm.gguf', bytesTotal: 100, bytesDone: 10, status: 'failed', error: 'boom', speed: 0, ...over })
+    const groups = dl.groupDownloads([item({})])
+    check('a failed download keeps its row', groups.length === 1 && groups[0].status === 'failed')
+    check('Cancel acts on a failed entry', groups[0].items.every((d) => dl.DOWNLOAD_ACTIONS.cancel.includes(d.status)))
+    check('Resume still acts on a failed entry', dl.DOWNLOAD_ACTIONS.resume.includes('failed'))
+    check('Cancel does not touch finished entries', !dl.DOWNLOAD_ACTIONS.cancel.includes('done'))
+    const split = dl.groupDownloads([
+      item({ id: 'p1', filename: 'm-00001-of-00002.gguf', status: 'done' }),
+      item({ id: 'p2', filename: 'm-00002-of-00002.gguf', status: 'failed' })
+    ])
+    check('split model is one row with its parts counted', split.length === 1 && split[0].parts === 2 && split[0].partsDone === 1)
+    check('a finished model has no row', dl.groupDownloads([item({ status: 'done' })]).length === 0)
+  }
+} finally {
+  fs.rmSync(work, { recursive: true, force: true })
+}
+
+console.log(`\n${pass} passed, ${fail} failed`)
+process.exit(fail ? 1 : 0)

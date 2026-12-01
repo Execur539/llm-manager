@@ -36,6 +36,12 @@ export default function ConfirmDialog({
   const inputRef = useRef<HTMLInputElement>(null)
   const confirmRef = useRef<HTMLButtonElement>(null)
 
+  // Callers pass an inline arrow, so its identity changes on every parent render. Held in a ref,
+  // the effect below does not re-run (and re-grab focus onto the confirm button) when the parent
+  // re-renders while the dialog is open.
+  const onCancelRef = useRef(onCancel)
+  onCancelRef.current = onCancel
+
   useEffect(() => {
     if (!open) {
       setTyped('')
@@ -48,12 +54,12 @@ export default function ConfirmDialog({
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.preventDefault()
-        onCancel()
+        onCancelRef.current()
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, requirePhrase, onCancel])
+  }, [open, requirePhrase])
 
   if (!open) return null
 

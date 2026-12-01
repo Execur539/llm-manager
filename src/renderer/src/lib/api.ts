@@ -32,9 +32,50 @@ declare global {
 
 const listeners = new Map<string, Set<(payload: unknown) => void>>()
 
+/** Callers waiting to hear that the event stream dropped and came back. See `onResync`. */
+const resyncListeners = new Set<() => void>()
+
+/**
+ * The reason a handler failed, without the wrapper Electron puts around it.
+ *
+ * `ipcRenderer.invoke` rejects with "Error invoking remote method 'chat:send': Error: <reason>".
+ * Only the reason is for people; the channel name and the class name are plumbing.
+ */
+export function cleanIpcError(raw: string): string {
+  return raw.replace(/^Error invoking remote method '[^']*': (?:[A-Za-z]*Error: )?/, '')
+}
+
+/** A caught value as text for the user, with the IPC wrapper removed. */
+export function errorMessage(err: unknown): string {
+  return cleanIpcError(err instanceof Error ? err.message : String(err))
+}
+
+/**
+ * What the remote server answered, as the result or the error it carried.
+ *
+ * A body that is not the JSON envelope (a proxy's 502 page, a tunnel's error HTML) used to throw
+ * "Unexpected token '<'" from `res.json()`; the status says what happened, so that is reported.
+ */
+export function readBridgeReply<T>(
+  status: number,
+  contentType: string | null,
+  body: string
+): { result?: T; error?: string } {
+  if (!(contentType ?? '').includes('application/json')) {
+    return { error: `The server replied with an unexpected response (HTTP ${status}). Check that remote access is still running.` }
+  }
+  try {
+    return JSON.parse(body) as { result?: T; error?: string }
+  } catch {
+    return { error: `The server sent a reply that could not be read (HTTP ${status}).` }
+  }
+}
+
 /** Remote transport: bridge calls over HTTP, events over Server-Sent Events. */
 class RemoteTransport {
   private source: EventSource | null = null
+  /** The stream errored since it last opened, so what it carried in between may be missing. */
+  private dropped = false
 
   async invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
     const res = await fetch('/bridge', {
@@ -46,8 +87,8 @@ class RemoteTransport {
       window.location.reload() // session expired; the server will show the login page
       throw new Error('Session expired')
     }
-    const json = (await res.json()) as { result?: T; error?: string }
-    if (json.error) throw new Error(json.error)
+    const json = readBridgeReply<T>(res.status, res.headers.get('content-type'), await res.text())
+    if (json.error) throw new Error(cleanIpcError(json.error))
     return json.result as T
   }
 
@@ -64,7 +105,14 @@ class RemoteTransport {
         }
       }
       this.source.onerror = () => {
-        // EventSource reconnects on its own; nothing to do but let it.
+        // EventSource reconnects on its own. Events sent while it was down are gone for good,
+        // though, so remember that and tell the app once it is back.
+        this.dropped = true
+      }
+      this.source.onopen = () => {
+        if (!this.dropped) return
+        this.dropped = false
+        resyncListeners.forEach((cb) => cb())
       }
     } catch {
       this.source = null
@@ -77,8 +125,27 @@ const remote = new RemoteTransport()
 export const isDesktop = typeof window !== 'undefined' && !!window.api?.isDesktop
 
 export async function invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<T> {
-  if (window.api) return window.api.invoke<T>(channel, ...args)
+  if (window.api) {
+    try {
+      return await window.api.invoke<T>(channel, ...args)
+    } catch (err) {
+      // Same shape as the remote path: the reason, not Electron's wrapper around it.
+      throw new Error(errorMessage(err))
+    }
+  }
   return remote.invoke<T>(channel, ...args)
+}
+
+/**
+ * Called when the remote event stream reconnects after a drop, so whatever was emitted while it
+ * was down (message and done events, mostly) can be read again from the source of truth.
+ * Never fires in the desktop shell, whose IPC does not drop.
+ */
+export function onResync(cb: () => void): () => void {
+  if (window.api) return () => undefined
+  remote.connect()
+  resyncListeners.add(cb)
+  return () => resyncListeners.delete(cb)
 }
 
 export function send(channel: string, ...args: unknown[]): void {
@@ -86,7 +153,8 @@ export function send(channel: string, ...args: unknown[]): void {
     window.api.send(channel, ...args)
     return
   }
-  void remote.invoke(channel, ...args)
+  // Fire and forget by contract: there is no caller left to hand a failure to.
+  void remote.invoke(channel, ...args).catch(() => undefined)
 }
 
 export function on<T = unknown>(channel: EventChannel, cb: (payload: T) => void): () => void {

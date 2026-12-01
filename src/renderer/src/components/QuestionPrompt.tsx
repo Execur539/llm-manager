@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { send } from '../lib/api'
+import { isPlainEnter } from '../lib/keys'
 import { dismissQuestion, useStream } from '../lib/store'
 
 /**
@@ -66,7 +67,7 @@ export default function QuestionPrompt(): JSX.Element | null {
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
             // Enter sends, as in the composer. Shift+Enter is a newline for a longer answer.
-            if (e.key === 'Enter' && !e.shiftKey) {
+            if (isPlainEnter(e)) {
               e.preventDefault()
               answer(draft)
             }

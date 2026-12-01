@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
 import type { AgentMessage } from '@shared/types'
-import { invoke, on, fmtRelative } from '../lib/api'
+import { errorMessage, invoke, on, fmtRelative } from '../lib/api'
+import { isPlainEnter } from '../lib/keys'
 import {
   select,
   setRunning,
@@ -119,7 +120,13 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
   }
 
   const refreshChats = async (): Promise<void> => {
-    setChats(await invoke<ChatSummary[]>('chat:list', 'chat'))
+    try {
+      setChats(await invoke<ChatSummary[]>('chat:list', 'chat'))
+    } catch (err) {
+      // Called after every other action and from events: a failure here must not become an
+      // unhandled rejection in each of them, and the list on screen is still the last good one.
+      setError(errorMessage(err))
+    }
   }
 
   useEffect(() => {
@@ -152,10 +159,16 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
     }
     let cancelled = false
     void (async () => {
-      const session = await invoke<{ messages: AgentMessage[]; contextUsed?: number; summaryUpto?: string } | null>(
-        'chat:load',
-        activeId
-      )
+      let session: { messages: AgentMessage[]; contextUsed?: number; summaryUpto?: string } | null
+      try {
+        session = await invoke<{ messages: AgentMessage[]; contextUsed?: number; summaryUpto?: string } | null>(
+          'chat:load',
+          activeId
+        )
+      } catch (err) {
+        if (!cancelled) setError(`Could not open this conversation: ${errorMessage(err)}`)
+        return
+      }
       if (cancelled) return
       setMessages(session?.messages ?? [])
       // So the meter reads correctly on reopening rather than staying blank until the next turn.
@@ -174,7 +187,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
     return () => {
       cancelled = true
     }
-  }, [activeId, loaded?.plan.contextLength, reloadTick])
+  }, [activeId, loaded?.plan.contextLength, reloadTick, stream.resyncTick])
 
   // Absorb anything that arrived while this view was unmounted. A repeated id replaces the copy
   // already on screen rather than being dropped, so a message that is revised after it was first
@@ -197,22 +210,34 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
   }
 
   const newChat = async (): Promise<void> => {
-    const chat = await invoke<ChatSummary>('chat:create', { kind: 'chat', modelId: loaded?.modelId ?? null })
-    await refreshChats()
-    setMessages([])
-    adoptReasoning(DRAFT_CHAT, chat.id)
-    select('chat', chat.id)
+    try {
+      const chat = await invoke<ChatSummary>('chat:create', { kind: 'chat', modelId: loaded?.modelId ?? null })
+      await refreshChats()
+      setMessages([])
+      adoptReasoning(DRAFT_CHAT, chat.id)
+      select('chat', chat.id)
+    } catch (err) {
+      toast(`Could not start a new chat: ${errorMessage(err)}`, 'error')
+    }
   }
 
   const deleteChat = async (id: string): Promise<void> => {
-    await invoke('chat:delete', id)
-    clearFor(id)
-    await refreshChats()
+    try {
+      await invoke('chat:delete', id)
+      clearFor(id)
+      await refreshChats()
+    } catch (err) {
+      toast(`Could not delete the chat: ${errorMessage(err)}`, 'error')
+    }
   }
 
   const renameChat = async (id: string, title: string): Promise<void> => {
-    await invoke('chat:rename', id, title)
-    await refreshChats()
+    try {
+      await invoke('chat:rename', id, title)
+      await refreshChats()
+    } catch (err) {
+      toast(`Could not rename the chat: ${errorMessage(err)}`, 'error')
+    }
   }
 
   const exportActive = (): void => {
@@ -223,7 +248,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
       .then((file) => {
         if (file) toast(`Exported to ${file}`, 'success', file)
       })
-      .catch((err: unknown) => toast(`Export failed: ${String(err)}`, 'error'))
+      .catch((err: unknown) => toast(`Export failed: ${errorMessage(err)}`, 'error'))
   }
 
   const send = async (): Promise<void> => {
@@ -232,8 +257,14 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
 
     let chatId = activeId
     if (!chatId) {
-      const chat = await invoke<ChatSummary>('chat:create', { kind: 'chat', modelId: loaded.modelId })
-      chatId = chat.id
+      try {
+        const chat = await invoke<ChatSummary>('chat:create', { kind: 'chat', modelId: loaded.modelId })
+        chatId = chat.id
+      } catch (err) {
+        // Nothing was sent, so the draft stays in the box.
+        setError(errorMessage(err))
+        return
+      }
       setMessages([])
       adoptReasoning(DRAFT_CHAT, chatId)
       select('chat', chatId)
@@ -255,7 +286,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
       await invoke('chat:send', chatId, text, files, collectionId || undefined, effort)
       await refreshChats()
     } catch (err) {
-      const why = err instanceof Error ? err.message : String(err)
+      const why = errorMessage(err)
       setError(why)
       // Refused before it was stored (a full window): the words go back in the box, not into thin air.
       if (/context window is full/.test(why)) setInput((now) => now || text)
@@ -312,7 +343,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
                     toast(`${r.message}${saved}`, r.ok ? 'success' : 'info')
                   })
                   .catch((err: unknown) =>
-                    toast(`Compaction failed: ${err instanceof Error ? err.message : String(err)}`, 'error')
+                    toast(`Compaction failed: ${errorMessage(err)}`, 'error')
                   )
               }}
               title="Summarise older messages to free context"
@@ -490,7 +521,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
                 void invoke('chat:warm', activeId, effort).catch(() => undefined)
               }}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
+                if (isPlainEnter(e)) {
                   e.preventDefault()
                   void send()
                 }
@@ -535,7 +566,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
               {ctx && <ContextMeter used={ctx.used} max={ctx.max} />}
               <button
                 className={`send-button${busy ? ' stopping' : ''}`}
-                onClick={() => (busy ? void invoke('chat:stop', activeId) : void send())}
+                onClick={() => (busy ? void invoke('chat:stop', activeId).catch((err: unknown) => toast(`Could not stop: ${errorMessage(err)}`, 'error')) : void send())}
                 disabled={!loaded || (!busy && (!!compacting || (!input.trim() && !attachments.items.length)))}
                 title={busy ? 'Stop generating' : 'Send  (Enter)'}
                 aria-label={busy ? 'Stop' : 'Send'}

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { fmtBytes, invoke, on, fmtRelative } from '../lib/api'
+import { errorMessage, fmtBytes, invoke, on, fmtRelative } from '../lib/api'
+import { isPlainEnter } from '../lib/keys'
+import { DOWNLOAD_ACTIONS, groupDownloads, type DownloadGroup, type DownloadItem } from '../lib/downloads'
 import Icon from '../components/Icon'
 import { Skeleton, Spinner } from '../components/Spinner'
 import EmptyState from '../components/EmptyState'
@@ -47,17 +49,6 @@ interface Recommendation {
   fitsFullyOnGpu: boolean
 }
 
-interface DownloadItem {
-  id: string
-  repo: string | null
-  filename: string
-  bytesTotal: number
-  bytesDone: number
-  status: string
-  error: string | null
-  speed: number
-}
-
 /**
  * Compact counts for HuggingFace figures.
  *
@@ -71,80 +62,14 @@ function fmtCount(n: number): string {
   return String(n)
 }
 
-/** The model a downloaded file belongs to: its name with any split-part suffix removed. */
-function downloadGroupKey(d: DownloadItem): string {
-  return `${d.repo ?? ''}::${d.filename.replace(/-\d{5}-of-\d{5}(?=\.gguf$)/i, '')}`
-}
-
-interface DownloadGroup {
-  key: string
-  label: string
-  items: DownloadItem[]
-  parts: number
-  partsDone: number
-  bytesDone: number
-  bytesTotal: number
-  speed: number
-  status: string
-  error: string | null
-}
-
-/**
- * One row per model, however many files it arrives as.
- *
- * Every part is its own queue entry, so a split model showed as several unrelated progress bars
- * that each had to be paused or cancelled separately. Grouped here, the row sums them and its
- * buttons act on all of them. Only the newest entry per file counts, so an earlier cancelled
- * attempt does not double the totals.
- */
-function groupDownloads(list: DownloadItem[]): DownloadGroup[] {
-  const latest = new Map<string, DownloadItem>()
-  for (const d of list) {
-    const k = `${d.repo}::${d.filename}`
-    if (!latest.has(k)) latest.set(k, d)
-  }
-  const groups = new Map<string, DownloadItem[]>()
-  for (const d of latest.values()) {
-    const key = downloadGroupKey(d)
-    groups.set(key, [...(groups.get(key) ?? []), d])
-  }
-  // A failed part keeps its model on screen: the row is the only place to resume it from.
-  const live = ['queued', 'downloading', 'verifying', 'paused', 'failed']
-  const out: DownloadGroup[] = []
-  for (const [key, items] of groups) {
-    if (!items.some((d) => live.includes(d.status))) continue
-    const has = (st: string): boolean => items.some((d) => d.status === st)
-    const status = has('downloading')
-      ? 'downloading'
-      : has('verifying')
-        ? 'verifying'
-        : has('queued')
-          ? 'queued'
-          : has('paused')
-            ? 'paused'
-            : 'failed'
-    out.push({
-      key,
-      label: key.split('::')[1] ?? key,
-      items,
-      parts: items.length,
-      partsDone: items.filter((d) => d.status === 'done').length,
-      bytesDone: items.reduce((a, d) => a + (d.status === 'done' ? d.bytesTotal : d.bytesDone), 0),
-      bytesTotal: items.reduce((a, d) => a + d.bytesTotal, 0),
-      speed: items.reduce((a, d) => a + (d.speed || 0), 0),
-      status,
-      error: items.find((d) => d.error)?.error ?? null
-    })
-  }
-  return out
-}
-
 export default function Discover({ onDownloaded }: { onDownloaded: () => Promise<void> }): JSX.Element {
   const [query, setQuery] = useState('')
   const [results, setResults] = useState<HfModelSummary[]>([])
   const [searching, setSearching] = useState(false)
   const [selected, setSelected] = useState<string | null>(null)
   const [files, setFiles] = useState<HfFile[]>([])
+  /** The file list of the open repo is still being fetched. */
+  const [loadingFiles, setLoadingFiles] = useState(false)
   const [variants, setVariants] = useState<HfVariant[]>([])
   const [info, setInfo] = useState<Record<string, VariantInfo | null>>({})
   /** The repo whose headers are being read; a peek for any other one is dropped. */
@@ -189,11 +114,11 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
     if (!query.trim()) return
     setSearching(true)
     setError(null)
-    setSelected(null)
+    closeRepo()
     try {
       setResults(await invoke<HfModelSummary[]>('hf:search', query))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     } finally {
       setSearching(false)
     }
@@ -208,18 +133,30 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
     setError(null)
     setShowAll(false)
     current.current = repo
+    setLoadingFiles(true)
     try {
       const result = await invoke<{ files: HfFile[]; variants: HfVariant[]; recommendation: Recommendation | null }>(
         'hf:files',
         repo
       )
+      // The user went back, or opened another repo, while this was in flight.
+      if (current.current !== repo) return
       setFiles(result.files)
       setVariants(result.variants)
       setRecommendation(result.recommendation)
       void peekAll(repo, result.variants.filter((v) => v.kind === 'model' && v.complete))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (current.current === repo) setError(errorMessage(err))
+    } finally {
+      if (current.current === repo) setLoadingFiles(false)
     }
+  }
+
+  const closeRepo = (): void => {
+    // Whatever is still being fetched for it is no longer wanted.
+    current.current = null
+    setLoadingFiles(false)
+    setSelected(null)
   }
 
   /*
@@ -248,7 +185,7 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
     try {
       await invoke('hf:download', selected, variantId)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(errorMessage(err))
     }
   }
 
@@ -257,7 +194,7 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
   const active = groupDownloads(downloads)
   const modelVariants = variants.filter((v) => v.kind === 'model')
   const companions = variants.filter((v) => v.kind !== 'model')
-  const act = (g: DownloadGroup, channel: string, from: string[]): void => {
+  const act = (g: DownloadGroup, channel: string, from: readonly string[]): void => {
     for (const d of g.items) if (from.includes(d.status)) void invoke(channel, d.id)
   }
 
@@ -277,7 +214,7 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
             placeholder="e.g. qwen3.8 27b, llama, gemma…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && void search()}
+            onKeyDown={(e) => isPlainEnter(e) && void search()}
             aria-label="Search Hugging Face for a model"
           />
         </label>
@@ -323,18 +260,18 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
                     </span>
                     <span className="spacer" />
                     {['downloading', 'queued', 'verifying'].includes(g.status) && (
-                      <button className="ghost tiny" onClick={() => act(g, 'downloads:pause', ['downloading', 'queued'])}>
+                      <button className="ghost tiny" onClick={() => act(g, 'downloads:pause', DOWNLOAD_ACTIONS.pause)}>
                         Pause
                       </button>
                     )}
                     {g.items.some((d) => d.status === 'paused' || d.status === 'failed') && (
-                      <button className="ghost tiny" onClick={() => act(g, 'downloads:resume', ['paused', 'failed'])}>
+                      <button className="ghost tiny" onClick={() => act(g, 'downloads:resume', DOWNLOAD_ACTIONS.resume)}>
                         Resume
                       </button>
                     )}
                     <button
                       className="danger subtle tiny"
-                      onClick={() => act(g, 'downloads:cancel', ['queued', 'downloading', 'verifying', 'paused'])}
+                      onClick={() => act(g, 'downloads:cancel', DOWNLOAD_ACTIONS.cancel)}
                     >
                       Cancel
                     </button>
@@ -404,7 +341,7 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
       {selected && (
         <section className="page-section">
           <div className="repo-head">
-            <button className="ghost repo-back" onClick={() => setSelected(null)} aria-label="Back to results">
+            <button className="ghost repo-back" onClick={closeRepo} aria-label="Back to results">
               <Icon name="chevron" size={15} />
               Results
             </button>
@@ -505,7 +442,10 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
                   {v.kind === 'mmproj' && <button onClick={() => void download(v.id)}>Download</button>}
                 </div>
               ))}
-            {!files.length && <div className="empty small">Loading files…</div>}
+            {loadingFiles && <div className="empty small">Loading files…</div>}
+            {!loadingFiles && !files.length && !error && (
+              <div className="empty small">No GGUF files in this repository.</div>
+            )}
           </div>
 
           <p className="section-note">
