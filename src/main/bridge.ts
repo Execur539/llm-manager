@@ -4289,6 +4289,9 @@ export async function invokeBridge(channel: string, args: unknown[], origin?: Ca
   return origin ? callOrigin.run(origin, call) : call()
 }
 
+/** Longest shutdown waits for background work to unwind before it stops the model server anyway. */
+const IDLE_WORK_LIMIT_MS = 2000
+
 /**
  * Stop everything this process started, whatever state it is in.
  *
@@ -4305,7 +4308,26 @@ export async function shutdown(): Promise<void> {
       logger.warn('shutdown', `${name} failed`, String(err))
     }
   }
-  await step('idle work', () => llama.preemptIdle())
+  // Answer turns first: aborting runs the listeners that kill what a tool started (a build, an ffmpeg run).
+  // One macrotask lets those listeners begin their kills before the steps below, and app.exit, run.
+  await step('running turns', async () => {
+    agentTurnAbort?.abort()
+    for (const c of inFlightChats.values()) c.abort()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  })
+  // Bounded: a protected conversation being sealed cannot be interrupted, and the model server must not
+  // wait out its encryption before it is told to stop (the watchdog would exit with VRAM still held).
+  await step('idle work', async () => {
+    let timer: NodeJS.Timeout | undefined
+    const patience = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, IDLE_WORK_LIMIT_MS)
+    })
+    try {
+      await Promise.race([llama.preemptIdle(), patience])
+    } finally {
+      clearTimeout(timer)
+    }
+  })
   await Promise.all([
     step('permission rules', persistPermissionRules),
     step('background jobs', killAllJobs),

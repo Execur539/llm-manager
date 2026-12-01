@@ -135,6 +135,14 @@ export function killTree(child: ChildProcess): void {
 /** How long output may keep arriving after the shell itself has exited before the run counts as finished. */
 const EXIT_GRACE_MS = 1500
 
+/**
+ * Every foreground command that is running now. Normally the turn's abort signal ends them, but
+ * quitting the app must not depend on a signal anyone remembers to fire: Windows does not reap
+ * the children of an exited process, so a build started by run_command would keep running with
+ * no window and nothing reading it.
+ */
+const liveRuns = new Set<ChildProcess>()
+
 function runToCompletion(
   file: string,
   args: string[],
@@ -147,6 +155,7 @@ function runToCompletion(
     // stdin is not a pipe: a program that reads it (an installer's prompt, `node -` or `cat`) would wait on a
     // pipe nothing ever writes to or closes, until the timeout. run_background keeps its own stdin for write_job.
     const child = spawn(file, args, { cwd, windowsHide: true, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] })
+    liveRuns.add(child)
     let stdout = ''
     let stderr = ''
     let timedOut = false
@@ -157,6 +166,7 @@ function runToCompletion(
     const finish = (code: number | null): void => {
       if (settled) return
       settled = true
+      liveRuns.delete(child)
       clearTimeout(timer)
       if (graceTimer) clearTimeout(graceTimer)
       signal.removeEventListener('abort', onAbort)
@@ -573,8 +583,16 @@ export const execTools: Tool[] = [
   runNode
 ]
 
-/** Kill every background job — called on app quit so nothing is orphaned. */
+/** Kill every background job and every running foreground command — called on app quit so nothing is orphaned. */
 export function killAllJobs(): void {
+  for (const child of liveRuns) {
+    try {
+      killTree(child)
+    } catch {
+      /* best effort */
+    }
+  }
+  liveRuns.clear()
   for (const job of jobs.values()) {
     try {
       if (job.exitCode === null) killTree(job.child)
