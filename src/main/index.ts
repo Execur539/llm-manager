@@ -93,6 +93,23 @@ function createWindow(): void {
   })
 
   /*
+   * Under test with LLMM_E2E_HIDDEN, never on screen at all: the window is shown (so it paints and
+   * runs animation frames exactly as a visible one does) but far outside every display, with no
+   * taskbar button, and any later show or focus stays inactive. The suite can then run while
+   * someone is using the machine without a window appearing over their work.
+   */
+  if (process.env.LLMM_E2E && process.env.LLMM_E2E_HIDDEN) {
+    const win = mainWindow
+    win.setSkipTaskbar(true)
+    win.setPosition(-32000, -32000)
+    win.show = (): void => {
+      win.setPosition(-32000, -32000)
+      win.showInactive()
+    }
+    win.focus = (): void => undefined
+  }
+
+  /*
    * A taskbar pin starts the newest version, whatever happens to the files around it.
    *
    * Windows pins whatever process owns the window, which here is the unpacked app in a folder
