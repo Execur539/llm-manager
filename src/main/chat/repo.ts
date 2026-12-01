@@ -12,7 +12,7 @@ import os from 'node:os'
 import path from 'node:path'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
-import { all, get, run, transaction } from '../storage/db'
+import { all, get, prepare, run, transaction } from '../storage/db'
 import {
   LockedError,
   chatBox,
@@ -327,12 +327,15 @@ export function appendMessage(chatId: string, message: AgentMessage): void {
      *
      * Verified against node:sqlite with foreign keys on — REPLACE dropped the child rows, the
      * upsert kept them.
+     *
+     * The id is a primary key across every chat, so the update is limited to the chat that owns
+     * the row. Without that, a second chat storing an id the first had already used (two sends
+     * in the same millisecond mint the same one) moved the first chat's message into its own.
      */
-    run(
+    const stored = prepare(
       `INSERT INTO messages (id, chat_id, parent_id, role, content, reasoning, plan, tool_calls, tool_result, follow_up, created_at)
        VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
-         chat_id = excluded.chat_id,
          role = excluded.role,
          content = excluded.content,
          reasoning = excluded.reasoning,
@@ -340,7 +343,9 @@ export function appendMessage(chatId: string, message: AgentMessage): void {
          tool_calls = excluded.tool_calls,
          tool_result = excluded.tool_result,
          follow_up = excluded.follow_up,
-         created_at = excluded.created_at`,
+         created_at = excluded.created_at
+       WHERE messages.chat_id = excluded.chat_id`
+    ).run(
       message.id,
       chatId,
       message.role,
@@ -352,6 +357,9 @@ export function appendMessage(chatId: string, message: AgentMessage): void {
       box.sealOrNull(message.followUp),
       message.createdAt
     )
+    if (Number(stored.changes) === 0) {
+      throw new Error(`Message id ${message.id} already belongs to another conversation; it was not stored.`)
+    }
     run('UPDATE chats SET updated_at = ? WHERE id = ?', Date.now(), chatId)
   })
 }
