@@ -1,5 +1,5 @@
 import { Fragment, memo, useRef, useState, type JSX, type ReactNode } from 'react'
-import { parseBlocks, parseInline, streamingParser, type Block, type StreamingBlocks } from '../lib/markdown'
+import { parseBlocks, parseInline, streamingParser, type Block, type ListItem, type StreamingBlocks } from '../lib/markdown'
 import Icon from './Icon'
 
 /** Copies a code block, and says so for a moment. */
@@ -88,12 +88,12 @@ function renderList(
   tail: ReactNode = null
 ): JSX.Element {
   // Flat items with a depth are turned into real nesting, so indentation is structural.
-  const render = (items: { text: string; depth: number }[], depth: number, prefix: string): JSX.Element => {
+  const render = (items: ListItem[], depth: number, prefix: string): JSX.Element => {
     const Tag = block.ordered && depth === 0 ? 'ol' : 'ul'
     const children: ReactNode[] = []
     for (let i = 0; i < items.length; ) {
       const item = items[i]
-      const nested: { text: string; depth: number }[] = []
+      const nested: ListItem[] = []
       let j = i + 1
       while (j < items.length && items[j].depth > depth) {
         nested.push(items[j])
@@ -101,7 +101,11 @@ function renderList(
       }
       const isFinalItem = j >= items.length
       children.push(
-        <li key={`${prefix}-${i}`}>
+        <li key={`${prefix}-${i}`} className={item.task ? 'md-task' : undefined}>
+          {item.task && (
+            // A read-only box: the reply states what is done, the reader cannot change it.
+            <input type="checkbox" disabled checked={item.task === 'done'} aria-label={item.task === 'done' ? 'Done' : 'To do'} />
+          )}
           {renderInline(item.text, `${prefix}-${i}`)}
           {nested.length === 0 && isFinalItem && tail}
           {nested.length > 0 && render(nested, depth + 1, `${prefix}-${i}-n`)}
