@@ -14,7 +14,10 @@
  *
  *   real      the server's own `timings.prompt_n` for the request, nothing cached
  *   counted   what the preview shows now: /apply-template then /tokenize, through request-count.ts
- *   guessed   what the preview shows when the server cannot count (token-estimate.ts, scaled)
+ *   guessed   what the preview shows when the server cannot count (token-estimate.ts). "now" is the
+ *             raw guess, with no reading to go by; each strength is that guess scaled by the ratio
+ *             counted/guessed of "now" (the last reading of the conversation, in the app), so only
+ *             the strengths are corrected by a count
  *   old       what it showed before: characters over four of the messages, instructions and tools
  *
  * It exits non-zero when a counted figure is more than 2% from the real one.
@@ -251,7 +254,8 @@ const check = async (label, spec, countedTokens, guessed) => {
   rows.push(row)
   return row
 }
-await check('now', prior, before.tokens, guessedPlan.beforeTokens)
+// "now" unscaled: scaled by its own count it would always read +0.0% and prove nothing.
+await check('now', prior, before.tokens, guessNow)
 for (const o of draft.options) await check(`strength ${o.level}`, o.spec, afters[o.level - 1].tokens, guessedPlan.options.find((g) => g.level === o.level)?.afterTokens ?? NaN)
 
 const w = (s, n) => String(s).padStart(n)
