@@ -51,7 +51,7 @@ const check = (name, cond, extra = '') => {
 
 const CACHE_EXE = String.raw`C:\Users\dev\AppData\Local\LLMManager\runtime-0.1.0\LLM Manager.exe`
 const CACHE_DIR = String.raw`C:\Users\dev\AppData\Local\LLMManager\runtime-0.1.0`
-const REAL_DIR = String.raw`D:\CODE\LLM Manager\release`
+const REAL_DIR = String.raw`D:\Portable\LLM Manager`
 
 console.log('\nPortable launcher passes the real exe location')
 check('env var wins over the extraction cache', exeDir(CACHE_EXE, REAL_DIR, true, '') === REAL_DIR)
@@ -63,7 +63,7 @@ check(
 console.log('\nRuntime cache detection')
 check('recognises the cache directory', runtimeCacheDir(CACHE_EXE) !== null)
 check('an installed location is not a cache', runtimeCacheDir(String.raw`C:\Program Files\LLM Manager\LLM Manager.exe`) === null)
-check('a portable folder is not a cache', runtimeCacheDir(String.raw`D:\Apps\LLM Manager\LLM Manager.exe`) === null)
+check('a portable folder is not a cache', runtimeCacheDir(String.raw`D:\Portable\LLM Manager\LLM Manager.exe`) === null)
 check('a lookalike folder elsewhere is not a cache', runtimeCacheDir(String.raw`D:\stuff\runtime-0.1.0\LLM Manager.exe`) === null)
 
 console.log('\nModels must never land inside the cache')
@@ -74,12 +74,12 @@ check(
   'a sibling runtime dir is not inside this one',
   !isInsideRuntimeCache(CACHE_EXE, String.raw`C:\Users\dev\AppData\Local\LLMManager\runtime-0.2.0\LLMManagerModels`)
 )
-check('a path on another drive is fine', !isInsideRuntimeCache(CACHE_EXE, String.raw`D:\CODE\LLM Manager\LLMManagerModels`))
+check('a path on another drive is fine', !isInsideRuntimeCache(CACHE_EXE, String.raw`D:\Portable\LLM Manager\LLMManagerModels`))
 check('traversal back out of the cache is not inside', !isInsideRuntimeCache(CACHE_EXE, `${CACHE_DIR}\\..\\Models`))
 
 console.log('\nWith the fix, models land beside the real exe')
 const resolved = path.win32.join(exeDir(CACHE_EXE, REAL_DIR, true, ''), 'LLMManagerModels')
-check('models sit beside the portable exe', resolved === String.raw`D:\CODE\LLM Manager\release\LLMManagerModels`)
+check('models sit beside the portable exe', resolved === String.raw`D:\Portable\LLM Manager\LLMManagerModels`)
 check('and that location is not in the cache', !isInsideRuntimeCache(CACHE_EXE, resolved))
 
 console.log('\nInstalled builds are unaffected')
