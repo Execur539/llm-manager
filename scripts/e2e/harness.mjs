@@ -401,6 +401,9 @@ const AUDIT_FN = () => {
       if (r.width === 0 || r.height === 0) return false
       const pos = getComputedStyle(el).position
       if (pos === 'absolute' || pos === 'fixed') return false
+      // A conversation row's Rename and Delete float over the row (its open button is a layer across
+      // the whole row, so a click anywhere opens it) and are only shown on hover or focus.
+      if (el.closest('.side-item-actions')) return false
       // Anything inside a positioned overlay floats over the layout by design.
       return !el.closest('.overlay') || Boolean(modal)
     })
