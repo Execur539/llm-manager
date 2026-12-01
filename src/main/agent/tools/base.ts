@@ -28,6 +28,14 @@ export interface ToolContext {
   settings: {
     hfToken: string | null
   }
+  /**
+   * Passwords the loop substituted into this call's arguments. A tool that keeps what it was
+   * given beyond the call (a background job's command and output) strikes these from anything it
+   * hands back later, because the loop's own redaction covers only the call that substituted them.
+   */
+  secrets?: string[]
+  /** The call's arguments as the model wrote them, saved-login references still in place. */
+  displayArgs?: Record<string, unknown>
 }
 
 /**
@@ -149,6 +157,15 @@ export function schema(
 export const str = (description: string) => ({ type: 'string', description })
 export const int = (description: string) => ({ type: 'integer', description })
 export const bool = (description: string) => ({ type: 'boolean', description })
+
+/**
+ * A flag the model passed, read strictly. Small models send "false" as a string, and a bare
+ * truthiness test turned that into true, which for `recursive` or `replace_all` is the
+ * dangerous direction. Only true, "true", 1 and "1" count.
+ */
+export function asBool(v: unknown): boolean {
+  return v === true || v === 1 || (typeof v === 'string' && /^(true|1)$/i.test(v.trim()))
+}
 
 export function makeResult(
   callId: string,

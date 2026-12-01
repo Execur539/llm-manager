@@ -11,12 +11,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import crypto from 'node:crypto'
 import type { Tool, ToolContext } from './base'
-import { schema, str, int, bool } from './base'
+import { schema, str, int, bool, asBool } from './base'
 import { runtimeBinary } from '../../runtime/binaries'
+import { redactSecrets } from '../credential-refs'
 
 interface BackgroundJob {
   id: string
   command: string
+  /** Passwords substituted into the command; struck from everything this job shows later. */
+  secrets: string[]
   child: ChildProcess
   output: string[]
   exitCode: number | null
@@ -113,6 +116,24 @@ function shellFor(command: string): { file: string; args: string[]; cleanup: () 
   }
 }
 
+/**
+ * End a process and everything it started. The shell is only the parent of the program that
+ * matters, and a plain kill leaves a grandchild holding the output pipes open.
+ */
+export function killTree(child: ChildProcess): void {
+  if (process.platform === 'win32' && child.pid) {
+    spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on(
+      'error',
+      () => child.kill('SIGKILL')
+    )
+    return
+  }
+  child.kill('SIGKILL')
+}
+
+/** How long output may keep arriving after the shell itself has exited before the run counts as finished. */
+const EXIT_GRACE_MS = 1500
+
 function runToCompletion(
   file: string,
   args: string[],
@@ -126,35 +147,58 @@ function runToCompletion(
     let stdout = ''
     let stderr = ''
     let timedOut = false
+    let settled = false
+    let graceTimer: NodeJS.Timeout | null = null
     const MAX = 8 * 1024 * 1024
 
+    const finish = (code: number | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      if (graceTimer) clearTimeout(graceTimer)
+      signal.removeEventListener('abort', onAbort)
+      // A grandchild that outlived the shell may still hold the pipes; let go of them.
+      child.stdout?.destroy()
+      child.stderr?.destroy()
+      resolve({ stdout, stderr, code, timedOut })
+    }
+
+    // The whole tree, not just the shell: a process it started would otherwise keep the pipes open
+    // and the run would wait for 'close' long after the timeout or the Stop button.
     const timer = setTimeout(() => {
       timedOut = true
-      child.kill('SIGKILL')
+      killTree(child)
     }, timeoutMs)
 
     const onAbort = (): void => {
-      child.kill("SIGKILL")
+      killTree(child)
     }
     // A listener attached to an already-aborted signal never fires, so a command dispatched
     // just after the user hit stop would otherwise run to completion unsupervised.
     if (signal.aborted) onAbort()
     else signal.addEventListener('abort', onAbort, { once: true })
 
-    child.stdout?.on('data', (d: Buffer) => {
-      if (stdout.length < MAX) stdout += d.toString()
+    // A decoder that keeps its state between chunks: a multi-byte character split across two
+    // reads would otherwise become two replacement characters.
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (d: string) => {
+      if (stdout.length < MAX) stdout += d
     })
-    child.stderr?.on('data', (d: Buffer) => {
-      if (stderr.length < MAX) stderr += d.toString()
+    child.stderr?.on('data', (d: string) => {
+      if (stderr.length < MAX) stderr += d
     })
     child.on('error', (err) => {
       stderr += `\n${err.message}`
+      // A process that never started never closes.
+      if (child.pid === undefined) finish(null)
     })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      resolve({ stdout, stderr, code, timedOut })
+    // 'exit' is the shell ending; 'close' is its pipes ending too. Normally they come together,
+    // but a process the shell left running keeps the pipes open, so the run does not wait on it.
+    child.on('exit', (code) => {
+      if (!settled) graceTimer = setTimeout(() => finish(code), EXIT_GRACE_MS)
     })
+    child.on('close', (code) => finish(code))
   })
 }
 
@@ -232,15 +276,20 @@ const runBackground: Tool = {
     const child = spawn(file, shellArgs, { cwd, windowsHide: true, detached: false })
     const job: BackgroundJob = {
       id,
-      command: String(args.command),
+      // As the model wrote it, with a saved-login reference rather than the password it became.
+      command: String(ctx.displayArgs?.command ?? args.command),
+      secrets: ctx.secrets ?? [],
       child,
       output: [],
       exitCode: null,
       startedAt: Date.now(),
       exitedAt: null
     }
-    const push = (d: Buffer): void => {
-      job.output.push(d.toString())
+    // Decoded with state kept between chunks, so a character split across two reads survives.
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    const push = (d: string): void => {
+      job.output.push(d)
       // Keep memory bounded on a chatty process.
       if (job.output.length > 4000) job.output.splice(0, job.output.length - 4000)
     }
@@ -266,8 +315,9 @@ const readJob: Tool = {
   async run(args) {
     const job = jobs.get(String(args.job_id))
     if (!job) throw new Error(`No background job ${args.job_id}`)
-    const text = job.output.join('')
-    if (args.clear) job.output = []
+    // The loop strikes a password only from the call that substituted it; this call did not.
+    const text = redactSecrets(job.output.join(''), job.secrets)
+    if (asBool(args.clear)) job.output = []
     const status = job.exitCode === null ? 'running' : `exited (${job.exitCode})`
     return `[job ${job.id} ${status}, ${((Date.now() - job.startedAt) / 1000).toFixed(1)}s]\n${text || '(no output yet)'}`
   }
@@ -294,32 +344,23 @@ const writeJob: Tool = {
     },
     ['job_id', 'text']
   ),
-  async run(args) {
+  async run(args, ctx) {
     const job = jobs.get(String(args.job_id))
     if (!job) throw new Error(`No background job ${args.job_id}`)
+    // A password typed into the job is as much its secret as one in its command line.
+    for (const secret of ctx.secrets ?? []) if (!job.secrets.includes(secret)) job.secrets.push(secret)
     if (job.exitCode !== null) return `Job ${job.id} has already exited (${job.exitCode}); there is nothing to type into.`
     const stdin = job.child.stdin
     if (!stdin || stdin.destroyed || !stdin.writable) return `Job ${job.id} is not accepting input.`
-    const text = String(args.text ?? '') + (args.enter === false ? '' : '\r\n')
+    const enter = args.enter === undefined || asBool(args.enter)
+    const text = String(args.text ?? '') + (enter ? '\r\n' : '')
     await new Promise<void>((resolve, reject) => stdin.write(text, (err) => (err ? reject(err) : resolve())))
-    if (args.close_input) stdin.end()
+    if (asBool(args.close_input)) stdin.end()
     // Long enough for a prompt to answer, so the usual next step — reading the reply — is already here.
     await new Promise((r) => setTimeout(r, 400))
-    const tail = job.output.join('').slice(-1500)
+    const tail = redactSecrets(job.output.join(''), job.secrets).slice(-1500)
     return `Sent to job ${job.id}.${tail ? `\nOutput so far ends with:\n${tail}` : ''}`
   }
-}
-
-/** End a job and everything it started: the shell is only the parent of the program that matters. */
-function killTree(child: ChildProcess): void {
-  if (process.platform === 'win32' && child.pid) {
-    spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on(
-      'error',
-      () => child.kill('SIGKILL')
-    )
-    return
-  }
-  child.kill('SIGKILL')
 }
 
 const killJob: Tool = {
@@ -345,7 +386,7 @@ const listJobs: Tool = {
     return [...jobs.values()]
       .map(
         (j) =>
-          `${j.id}  ${j.exitCode === null ? 'running' : `exit ${j.exitCode}`}  ${((Date.now() - j.startedAt) / 1000).toFixed(0)}s  ${j.command}`
+          `${j.id}  ${j.exitCode === null ? 'running' : `exit ${j.exitCode}`}  ${((Date.now() - j.startedAt) / 1000).toFixed(0)}s  ${redactSecrets(j.command, j.secrets)}`
       )
       .join('\n')
   }
@@ -374,7 +415,13 @@ async function runInterpreter(
      * default — and came back as "[timed out and was killed]". The agent read that as failure
      * and retried or gave up, on a script that had worked.
      */
-    const env = kind === 'node' ? { ELECTRON_RUN_AS_NODE: '1' } : undefined
+    /*
+     * Python writes to a pipe in the console's legacy code page, so any character outside it (an
+     * arrow, an accented letter in a path) raised UnicodeEncodeError mid-print. UTF-8 mode fixes the
+     * pipes and the default file encoding both.
+     */
+    const env: NodeJS.ProcessEnv =
+      kind === 'node' ? { ELECTRON_RUN_AS_NODE: '1' } : { PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' }
     const r = await runToCompletion(bin, [tmp], ctx.cwd, ctx.timeoutMs, ctx.signal, env)
     return formatRun(r)
   } finally {
@@ -407,6 +454,34 @@ const runNode: Tool = {
 }
 
 /**
+ * The longest script run_elevated will take. It travels on the elevated process's command line,
+ * base64 of UTF-16 (2.67 bytes per character), and Windows allows 32,767 characters of command line.
+ */
+export const ELEVATED_MAX_CHARS = 9000
+
+/**
+ * What the elevated PowerShell is told to run, and how the launcher starts it.
+ *
+ * The script goes on the command line as -EncodedCommand, so the text the UAC prompt covers is the
+ * text that runs. It used to be written to a .ps1 in the user's temp folder and run with -File: the
+ * consent prompt can sit open for as long as the user likes, and in that time any other process of
+ * theirs could have replaced the file with something else to be run as administrator. Only the log,
+ * which the elevated side writes and this side reads, still lives in the scratch folder.
+ */
+export function buildElevatedLauncher(command: string, outputPath: string): { launcher: string; encoded: string } {
+  const quote = (p: string): string => `'${p.replace(/'/g, "''")}'`
+  const body =
+    `$ProgressPreference = 'SilentlyContinue'\r\n& {\r\n${command}\r\n} *>&1 | ` +
+    `Out-File -FilePath ${quote(outputPath)} -Encoding utf8 -Width 4096\r\n`
+  const encoded = Buffer.from(body, 'utf16le').toString('base64')
+  const launcher =
+    `try { $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ` +
+    `'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','${encoded}'; ` +
+    `Write-Output "[elevated exit code $($p.ExitCode)]" } catch { Write-Output "[not run] $($_.Exception.Message)"; exit 1 }`
+  return { launcher, encoded }
+}
+
+/**
  * Run a script as administrator and hand back what it printed.
  *
  * An elevated process cannot share this one's pipes, so its output is written to a file and read
@@ -419,7 +494,7 @@ const runElevated: Tool = {
   description:
     'Run a Windows PowerShell 5.1 command or script as administrator and wait for it to finish. ' +
     'Windows asks the user to approve with its own prompt. Returns everything the script printed. ' +
-    'Use only when a command fails for lack of administrator rights.',
+    `Use only when a command fails for lack of administrator rights. Keep it short (under ${ELEVATED_MAX_CHARS.toLocaleString()} characters).`,
   tier: 'execute',
   parameters: schema(
     {
@@ -429,20 +504,17 @@ const runElevated: Tool = {
     ['command']
   ),
   async run(args, ctx) {
+    const command = String(args.command)
+    if (command.length > ELEVATED_MAX_CHARS) {
+      throw new Error(
+        `The script is ${command.length.toLocaleString()} characters; run_elevated takes at most ${ELEVATED_MAX_CHARS.toLocaleString()}. ` +
+          'Run only the part that needs administrator rights, and do the rest with run_command.'
+      )
+    }
     const dir = agentScratchDir()
     const id = crypto.randomBytes(6).toString('hex')
-    const script = path.join(dir, `elevated-${id}.ps1`)
     const output = path.join(dir, `elevated-${id}.log`)
-    const quote = (p: string): string => `'${p.replace(/'/g, "''")}'`
-    fs.writeFileSync(
-      script,
-      `\uFEFF$ProgressPreference = 'SilentlyContinue'\r\n& {\r\n${String(args.command)}\r\n} *>&1 | Out-File -FilePath ${quote(output)} -Encoding utf8 -Width 4096\r\n`,
-      'utf8'
-    )
-    const launcher =
-      `try { $p = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -Wait -PassThru -ArgumentList ` +
-      `'-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',${quote(`"${script}"`)}; ` +
-      `Write-Output "[elevated exit code $($p.ExitCode)]" } catch { Write-Output "[not run] $($_.Exception.Message)"; exit 1 }`
+    const { launcher } = buildElevatedLauncher(command, output)
     const { file, args: shellArgs, cleanup } = shellFor(launcher)
     const timeout = Number(args.timeout_ms ?? ctx.timeoutMs)
     try {
@@ -453,12 +525,17 @@ const runElevated: Tool = {
       } catch {
         /* nothing was written: the prompt was declined, or the script printed nothing */
       }
-      return [printed, run.stdout.trim(), run.timedOut ? '[timed out waiting for the elevated script]' : '']
+      return [
+        printed,
+        run.stdout.trim(),
+        run.timedOut
+          ? '[stopped waiting for the elevated script. If the user approved the Windows prompt, it may still be running as administrator, and what it prints from here on is not collected.]'
+          : ''
+      ]
         .filter(Boolean)
         .join('\n')
     } finally {
       cleanup()
-      fs.rmSync(script, { force: true })
       fs.rmSync(output, { force: true })
     }
   }
