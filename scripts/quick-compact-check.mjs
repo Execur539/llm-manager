@@ -33,7 +33,8 @@ await build({
     recall: path.join(ROOT, 'src/main/chat/recall.ts'),
     est: path.join(ROOT, 'src/main/chat/token-estimate.ts'),
     count: path.join(ROOT, 'src/main/runtime/request-count.ts'),
-    state: path.join(ROOT, 'src/main/agent/prompt-state.ts')
+    state: path.join(ROOT, 'src/main/agent/prompt-state.ts'),
+    history: path.join(ROOT, 'src/main/agent/history.ts')
   },
   outdir: work,
   bundle: true,
@@ -47,6 +48,7 @@ const rc = await import(pathToFileURL(path.join(work, 'recall.js')).href)
 const est = await import(pathToFileURL(path.join(work, 'est.js')).href)
 const cnt = await import(pathToFileURL(path.join(work, 'count.js')).href)
 const ps = await import(pathToFileURL(path.join(work, 'state.js')).href)
+const hist = await import(pathToFileURL(path.join(work, 'history.js')).href)
 
 try {
   // Twelve turns: a question; reads, an edit, a question to the user, a failing command, a remark; an answer.
@@ -93,7 +95,7 @@ try {
   const l3 = at(3)
   const stubbed = l3.messages.find((m) => m.id === 't3_2')
   check('3 turns a result into one line that says how to get it back', /301 lines, starting "ok"/.test(stubbed.content) && stubbed.content.includes('recall_read("t3_2")') && stubbed.content.length < 300, stubbed.content)
-  check('a long argument is left out with the way back to it', /left out\. recall_read\("t3_3"\)/.test(l3.messages.find((m) => m.id === 't3_3').toolCalls[0].args.new_text))
+  check('a long argument is left out of the call, and its result says so with the way back to it', !('new_text' in l3.messages.find((m) => m.id === 't3_3').toolCalls[0].args) && /arguments of this call .* are not shown again\. recall_read\("t3_3"\)/.test(l3.messages.find((m) => m.id === 't3_3').content))
   check("the user's answer to a question is never shortened", l3.messages.find((m) => m.id === 't3_q').content.includes('strictMode3'))
   check('attachments stop being sent for the compacted part only', l3.dropSent.has('u1') && !l3.dropSent.has('u11'))
   const l4 = at(4).messages
@@ -168,7 +170,7 @@ try {
   check('a strength that frees nothing by the count is not offered', counted.options.every((o) => o.level !== 1))
   check('the suggestion is the gentlest whose counted size reaches the target', counted.recommended === 5, String(counted.recommended))
   const guessedHigh = qc.finishQuick(draft, counts(target * 5, [target * 4, target * 3, target * 1.2, target * 1.1, target * 1.05]))
-  check('and when the count says none does, the hardest is suggested, not a level the guess liked', guessedHigh.recommended === 5 && guessedHigh.options.at(-1).afterTokens > target)
+  check('and when the count says none does, the gentlest that frees nearly all the hardest does is suggested', guessedHigh.recommended === 3 && !guessedHigh.reachesTarget && guessedHigh.options.at(-1).afterTokens > target, String(guessedHigh.recommended))
   check('the counted basis is carried to the plan', counted.basis === 'counted' && qc.finishQuick(draft, counts(1000, [1, 1, 1, 1, 1], 'pictures')).basis === 'pictures')
   const flat = qc.finishQuick(draft, counts(target * 5, [target * 5 - 20, target * 5 - 40, target * 5 - 60, target * 5 - 80, target * 5 - 100]))
   check('when the counts show little is freed it says why, from the counts', !flat.ok && /free very little/.test(flat.message), flat.message)
@@ -295,17 +297,212 @@ try {
   check('a file name does not end a sentence', outlined === 'Edited src/main.ts and then ran the tests. Next one.', outlined)
   check('nor does a version number', qc.outline('Upgraded to v3.14 and it works. Done. More.').startsWith('Upgraded to v3.14 and it works. Done.'))
   const bar = Array.from({ length: 30 }, (_, i) => `Downloading ${(i + 1) * 100 / 30 | 0}%`).join('\r') + '\r100%, done\n'
-  check('a redrawn progress line squeezes to its last state', qc.squeeze(bar) === '100%, done\n'.slice(0, -1) || qc.squeeze(bar).trim() === '100%, done', JSON.stringify(qc.squeeze(bar)))
+  check('a redrawn progress line of a command squeezes to its last state', qc.squeeze(bar, { command: true }).trim() === '100%, done', JSON.stringify(qc.squeeze(bar, { command: true })))
   const crlf = 'first\r\nsecond\r\nthird'
   check('CRLF line endings are only normalised', qc.squeeze(crlf) === 'first\nsecond\nthird', JSON.stringify(qc.squeeze(crlf)))
   const longBar = Array.from({ length: 200 }, (_, i) => `Progress ${i}% of the work so far`).join('\r') + '\rfinal state: done'
-  check('a long redrawn line is not cut before its end', qc.squeeze(longBar) === 'final state: done', qc.squeeze(longBar))
+  check('a long redrawn line is not cut before its end', qc.squeeze(longBar, { command: true }) === 'final state: done', qc.squeeze(longBar, { command: true }))
   const lone = (s) => !s.isWellFormed()
   const emoji = `${'a'.repeat(299)}😀${'b'.repeat(200)}`
-  check('squeeze does not cut an emoji in half', !lone(qc.squeeze(emoji)) && qc.squeeze(emoji).startsWith('a'.repeat(299)), qc.squeeze(emoji).slice(290, 310))
+  check('squeeze does not cut an emoji in half', !lone(qc.squeeze(emoji, { command: true })) && qc.squeeze(emoji, { command: true }).startsWith('a'.repeat(299)), qc.squeeze(emoji, { command: true }).slice(290, 310))
   const slices = [qc.safeSlice('x😀y', 0, 2), qc.safeSlice('x😀y', 2), qc.safeSlice('x😀y', -2), qc.safeSlice('x😀y', 0, 3), qc.safeSlice('abc', 1, 2), qc.safeSlice('abc', -2)]
   check('safeSlice leaves no lone surrogate at either end', slices.every((s) => !lone(s)), JSON.stringify(slices))
   check('and behaves like slice otherwise', slices[3] === 'x😀' && slices[4] === 'b' && slices[5] === 'bc' && slices[0] === 'x')
+  // ---------------------------------------------------------------- what a shortened conversation says and how it is shaped
+  const build = (all, spec, opts) => {
+    const v = qc.quickView(all, spec, opts)
+    return { view: v, sent: hist.rebuildHistory(v.messages, { preserveReasoning: false, sentContentFor: (id) => (v.dropSent.has(id) ? undefined : qc.withPreface(v, id, undefined)) }) }
+  }
+  /** What Mistral v0.3 and Gemma 2 style templates enforce, and the other ways a request is malformed. */
+  const faults = (msgs) => {
+    const out = []
+    if (msgs.length && msgs[0].role !== 'user') out.push('first-not-user')
+    let open = null
+    for (const m of msgs) {
+      if (m.role === 'assistant') {
+        if (open?.size) out.push('call-without-result')
+        open = new Set((m.tool_calls ?? []).map((c) => c.id))
+        if (!String(m.content ?? '').trim() && !m.tool_calls?.length) out.push('empty-assistant')
+      } else if (m.role === 'tool') {
+        if (!open?.has(m.tool_call_id)) out.push('result-without-call')
+        else open.delete(m.tool_call_id)
+      }
+    }
+    const spoken = msgs.filter((m) => m.role !== 'tool' && !m.tool_calls?.length && m.role !== 'system')
+    if (spoken.some((m, i) => (m.role === 'user') !== (i % 2 === 0))) out.push('alternation-broken')
+    return [...new Set(out)]
+  }
+
+  console.log('shortening that does not break the conversation')
+  const lcg = (seed) => () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32
+  const transcript = (seed) => {
+    const r = lcg(seed)
+    const pick = (k) => Math.floor(r() * k)
+    const list = []
+    let c = 0
+    const id = (p) => `${p}${++c}`
+    const turns = 3 + pick(3)
+    for (let k = 1; k <= turns; k++) {
+      const onlyPictures = r() < 0.15
+      list.push({ id: id('u'), role: 'user', content: onlyPictures ? '' : `question ${k}`, attachments: onlyPictures ? [{ kind: 'image', name: 'a.png' }] : undefined, createdAt: c })
+      const last = k === turns
+      if (last && r() < 0.3) break
+      for (let s = 0, steps = pick(3); s < steps; s++) {
+        list.push(r() < 0.3 ? { id: id('r'), role: 'assistant', content: '', reasoning: 'thinking', createdAt: c } : { id: id('r'), role: 'assistant', content: `remark ${k}.${s}. More.`, createdAt: c })
+        for (let p = 0, par = 1 + pick(2); p < par; p++) {
+          const t = id('t')
+          list.push({ id: t, role: 'tool', content: `result ${t}\n`.repeat(5), toolCalls: [{ id: `c_${t}`, name: ['read_file', 'edit_file', 'run_command'][pick(3)], args: { path: `f${pick(4)}.ts`, command: 'npm test' }, batch: `b${k}_${s}` }], toolResult: { callId: `c_${t}`, content: 'x', ok: r() < 0.8, durationMs: 1 }, createdAt: c })
+        }
+      }
+      if (!(last && r() < 0.3)) list.push({ id: id('a'), role: 'assistant', content: `answer ${k}. Second sentence.`, createdAt: c })
+    }
+    return list
+  }
+  let broken = 0
+  let views = 0
+  let worst = null
+  const seenFaults = new Set()
+  for (let seed = 1; seed <= 25; seed++) {
+    const all = transcript(seed)
+    if (all.length < 5 || faults(build(all, null).sent).length) continue
+    const last = all.length - 3
+    for (let a = 0; a <= last; a++) {
+      for (let la = 1; la <= 5; la++) {
+        const specs = [{ v: 2, segments: [{ upto: all[a].id, level: la }] }]
+        for (let b = a + 1; b <= last; b++) for (let lb = 1; lb <= 5; lb++) specs.push({ v: 2, segments: [{ upto: all[a].id, level: la }, { upto: all[b].id, level: lb }] })
+        for (const spec of specs) {
+          views++
+          const found = faults(build(all, spec).sent)
+          if (found.length) {
+            broken++
+            for (const f of found) seenFaults.add(f)
+            if (process.env.SHOW && (!worst || all.length < worst.all.length)) worst = { all, spec, found }
+          }
+        }
+      }
+    }
+  }
+  if (worst) {
+    console.log(worst.found, JSON.stringify(worst.spec.segments))
+    console.log(worst.all.map((m) => m.id + ':' + m.role + ':' + JSON.stringify(m.content.slice(0, 20)) + (m.toolCalls ? ' b=' + m.toolCalls[0].batch : '')).join('\n'))
+    console.log(build(worst.all, worst.spec).sent.map((m) => m.role + (m.tool_calls ? '[calls]' : '') + ':' + JSON.stringify(String(m.content).slice(0, 60))).join('\n'))
+  }
+  check('every stretch, strength and pair of stretches of many conversations sends a well formed request', views > 3000 && broken === 0, `${broken} of ${views} broken: ${[...seenFaults].join(', ')}`)
+
+  const mid = [
+    { id: 'u1', role: 'user', content: 'refactor the parser', createdAt: 0 },
+    { id: 'r1', role: 'assistant', content: 'Reading the parser first.', createdAt: 1 },
+    tool('t1', 'read_file', { path: 'parser.ts' }, 'one\n'.repeat(30), true, 'b1'),
+    tool('t2', 'edit_file', { path: 'parser.ts', old_text: 'a', new_text: 'b' }, 'Edited.', true, 'b1'),
+    { id: 'r2', role: 'assistant', content: 'Now the tokenizer.', createdAt: 5 },
+    tool('t3', 'read_file', { path: 'tokenizer.ts' }, 'two\n'.repeat(30), false, 'b2'),
+    { id: 'a1', role: 'assistant', content: 'Refactored: the parser now uses the tokenizer.', createdAt: 9 },
+    { id: 'u2', role: 'user', content: 'thanks, now the lexer', createdAt: 10 },
+    { id: 'a2', role: 'assistant', content: 'On it.', createdAt: 11 },
+    { id: 'u3', role: 'user', content: 'and the printer', createdAt: 12 },
+    { id: 'a3', role: 'assistant', content: 'Done.', createdAt: 13 }
+  ]
+  const second = build(mid, { v: 2, segments: [{ upto: 't2', level: 2 }, { upto: 'a1', level: 4 }] }).sent
+  check('a stretch that begins part way through a turn does not make the user speak in the middle of it', faults(second).length === 0 && second.filter((m) => m.role === 'user').length === 3, JSON.stringify(second.map((m) => m.role)))
+  const closing = second.find((m) => m.role === 'assistant' && /Refactored/.test(m.content))
+  check('its account is put in front of the answer that closes the turn', !!closing && /^\[Turn 1, shortened\..*tokenizer\.ts/s.test(closing.content) && /failed: read_file tokenizer\.ts/.test(closing.content), closing?.content)
+  const stopped = [mid[0], tool('s1', 'read_file', { path: 'a.ts' }, 'x\n'.repeat(9), true, 'b1'), tool('s2', 'read_file', { path: 'b.ts' }, 'y\n'.repeat(9), true, 'b2'), { id: 'su2', role: 'user', content: 'stop, do the lexer', createdAt: 8 }, { id: 'sa2', role: 'assistant', content: 'On it.', createdAt: 9 }, { id: 'su3', role: 'user', content: 'and?', createdAt: 10 }, { id: 'sa3', role: 'assistant', content: 'Yes.', createdAt: 11 }]
+  const stoppedView = build(stopped, { v: 2, segments: [{ upto: 's1', level: 4 }, { upto: 's2', level: 4 }] }).sent
+  check('a stretch that holds only the tail of a stopped turn ends it, with its account, and the roles still alternate', faults(stoppedView).length === 0 && /^\[Turn 1, shortened\..*\n\n\(This turn ended without a written answer\.\)/s.test(stoppedView.find((m) => m.role === 'assistant' && /ended without/.test(m.content))?.content ?? ''), JSON.stringify(stoppedView.map((m) => m.role)))
+  const onlyTools = [mid[0], tool('o1', 'read_file', { path: 'a.ts' }, 'x\n'.repeat(9), true, 'b1'), tool('o2', 'read_file', { path: 'b.ts' }, 'y\n'.repeat(9), true, 'b2'), tool('o3', 'read_file', { path: 'c.ts' }, 'z\n'.repeat(9), true, 'b3'), tool('o4', 'read_file', { path: 'd.ts' }, 'w\n'.repeat(9), true, 'b4'), { id: 'oa', role: 'assistant', content: 'Done.', createdAt: 9 }]
+  const throughTurn = build(onlyTools, { v: 2, segments: [{ upto: 'o1', level: 4 }, { upto: 'o2', level: 4 }] }).sent
+  check('a stretch that only passes through a turn is shortened a strength gentler, not given a message it cannot place', faults(throughTurn).length === 0 && throughTurn.some((m) => m.role === 'tool' && /left out/.test(m.content)), JSON.stringify(throughTurn.map((m) => m.role)))
+
+  const pictureOnly = [{ id: 'p1', role: 'user', content: '', attachments: [{ kind: 'image', name: 'a.png' }], createdAt: 1 }, { id: 'p2', role: 'assistant', content: 'It is a pelican.', createdAt: 2 }, ...messages.slice(0, 12)]
+  for (const lvl of [3, 4, 5]) {
+    const shown = qc.quickView(pictureOnly, { v: 2, segments: [{ upto: 'a1', level: lvl }] })
+    const first = shown.messages[0]
+    check(`a message that is only pictures is still the user speaking at strength ${lvl}, and says they are not shown again`, first.role === 'user' && /Attachments not shown again/.test(first.content) && !first.attachments, JSON.stringify(first))
+  }
+  check('the view then starts with the opening note', qc.quickView(pictureOnly, { v: 2, segments: [{ upto: 'a1', level: 4 }] }).preface?.id === 'p1')
+
+  const pics = messages.map((m) => (m.id === 'u1' ? { ...m, attachments: [{ kind: 'image', name: 'a.png' }] } : m))
+  const shown3 = qc.quickView(pics, { v: 2, segments: [{ upto: 'a10', level: 3 }] })
+  check('what is not sent carries no attachments, so nothing counts them', !shown3.messages.find((m) => m.id === 'u1').attachments && shown3.dropSent.has('u1'))
+
+  check('the last two messages are never inside a stretch, whatever a spec says', qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-1).id, level: 4 }] }).length === 0 && qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-2).id, level: 4 }] }).length === 0 && qc.standing(messages, { v: 2, segments: [{ upto: messages.at(-3).id, level: 4 }] }).length === 1)
+  const rewound = messages.slice(0, 17)
+  const atEdit = build(rewound, { v: 2, segments: [{ upto: 'u3', level: 4 }] }).sent
+  check('a question rewound to the end of a stretch is sent as the question, not as an account of itself', rewound.at(-1).id === 'u3' && atEdit.at(-1).role === 'user' && atEdit.at(-1).content === rewound.at(-1).content && !atEdit.some((m) => /ended without a written answer/.test(String(m.content))))
+
+  console.log('shortening that says what it does')
+  const asked = (answer, question = 'Which file?') => [{ id: 'q1', role: 'user', content: 'go', createdAt: 1 }, tool('qa', 'ask_user', { question }, answer), { id: 'q2', role: 'assistant', content: 'ok', createdAt: 3 }, ...messages.slice(0, 6)]
+  const longAnswer = Array.from({ length: 30 }, (_, i) => `requirement ${i}: keep the importer muted`).join('\n')
+  const keptAnswer = qc.quickView(asked(longAnswer), { v: 2, segments: [{ upto: 'q2', level: 4 }] }).messages[0].content
+  check("the user's answer to a question is kept whole, with its line breaks", keptAnswer.includes(longAnswer) && longAnswer.length > 600)
+  const hugeAnswer = 'x'.repeat(9000)
+  const cutAnswer = qc.quickView(asked(hugeAnswer), { v: 2, segments: [{ upto: 'q2', level: 4 }] }).messages[0].content
+  check('and when it is enormous the cut says how many characters and where to read them', /… \(5000 more characters; recall_read\("qa"\) shows the rest\)/.test(cutAnswer), cutAnswer.slice(3000, 3300))
+  const longQuestion = 'Which of the files in the repository should the importer read first? '.repeat(6)
+  check('the question put to the user is kept whole too, up to a generous length', qc.quickView(asked('a.ts', longQuestion), { v: 2, segments: [{ upto: 'q2', level: 4 }] }).messages[0].content.includes(longQuestion.trim()))
+
+  const message = `Please look at the logs.\n${'filler line about the build. '.repeat(40)}\nIMPORTANT: do NOT touch the database folder.\n${'more filler about the logs. '.repeat(40)}`
+  const talked = (text) => [{ id: 'w1', role: 'user', content: text, createdAt: 1 }, { id: 'w2', role: 'assistant', content: 'Understood. All good.', createdAt: 2 }, ...messages.slice(0, 6)]
+  check('what the user wrote is not cut at the hardest strength when it is of ordinary length', message.length > 2000 && message.length < 6000 && qc.quickView(talked(message), { v: 2, segments: [{ upto: 'w2', level: 5 }] }).messages[0].content.includes('do NOT touch the database folder'))
+  const pasted = `${'log line 1234567890 warning\n'.repeat(500)}`
+  const cutPaste = qc.quickView(talked(pasted), { v: 2, segments: [{ upto: 'w2', level: 5 }] }).messages[0].content
+  check('a pasted log beyond that keeps its two ends and says how to read the rest', pasted.length > 6000 && cutPaste.length < 7000 && /characters left out; recall_read\("w1"\) has the whole message\)/.test(cutPaste), cutPaste.slice(4000, 4300))
+  check('strength 4 never cuts it', qc.quickView(talked(pasted), { v: 2, segments: [{ upto: 'w2', level: 4 }] }).messages[0].content.includes(pasted))
+
+  const files = Array.from({ length: 20 }, (_, i) => tool(`w${i}`, 'write_file', { path: `src/deep/folder/module${i}.ts`, content: 'x'.repeat(300) }, 'Wrote file.', true, `b${i}`))
+  const wrote = [{ id: 'wu', role: 'user', content: 'rewrite everything', createdAt: 1 }, ...files, { id: 'wa', role: 'assistant', content: 'Done.', createdAt: 99 }, ...messages.slice(0, 6)]
+  const wroteAccount = qc.quickView(wrote, { v: 2, segments: [{ upto: 'wa', level: 4 }] }).messages[0].content
+  check('every file a turn changed is named, however many', Array.from({ length: 20 }, (_, i) => `src/deep/folder/module${i}.ts`).every((p) => wroteAccount.includes(p)), wroteAccount.slice(0, 300))
+  const longPath = `src/${'nested/'.repeat(25)}file.ts`
+  const longPaths = qc.quickView([{ id: 'lu', role: 'user', content: 'go', createdAt: 1 }, tool('l1', 'edit_file', { path: `${longPath}a` }, 'ok', true, 'b1'), tool('l2', 'edit_file', { path: `${longPath}b` }, 'ok', true, 'b2'), { id: 'la', role: 'assistant', content: 'ok', createdAt: 5 }, ...messages.slice(0, 6)], { v: 2, segments: [{ upto: 'la', level: 4 }] }).messages[0].content
+  check('a long path is not cut, and two that share a start are two files', longPaths.includes(`${longPath}a`) && longPaths.includes(`${longPath}b`))
+  const manyRemarks = Array.from({ length: 12 }, (_, i) => [{ id: `rm${i}`, role: 'assistant', content: `Remark number ${i} about the thing.`, createdAt: i }, tool(`rt${i}`, 'read_file', { path: `r${i}.ts` }, 'x', true, `rb${i}`)]).flat()
+  const remarked = qc.quickView([{ id: 'ru', role: 'user', content: 'go', createdAt: 0 }, ...manyRemarks, { id: 'ra', role: 'assistant', content: 'Done.', createdAt: 99 }, ...messages.slice(0, 6)], { v: 2, segments: [{ upto: 'ra', level: 4 }] }).messages[0].content
+  check('the short remarks the model made on the way are all kept', Array.from({ length: 12 }, (_, i) => `Remark number ${i}`).every((r) => remarked.includes(r)))
+  const failures = Array.from({ length: 6 }, (_, i) => tool(`f${i}`, 'run_command', { command: `step${i}` }, `error: step ${i} broke\nroot cause: disk ${i} is full`, false, `fb${i}`))
+  const failedAccount = qc.quickView([{ id: 'fu', role: 'user', content: 'go', createdAt: 0 }, ...failures, { id: 'fa', role: 'assistant', content: 'Done.', createdAt: 99 }, ...messages.slice(0, 6)], { v: 2, segments: [{ upto: 'fa', level: 4 }] }).messages[0].content
+  check('every failure is listed', Array.from({ length: 6 }, (_, i) => `step${i}`).every((s) => failedAccount.includes(`run_command ${s}: error: step`)) && !/and \d+ more/.test(failedAccount), failedAccount)
+  const tsc = tool('tsc', 'run_command', { command: 'tsc' }, `Build failed with 1 error\n${Array.from({ length: 30 }, (_, i) => `  checking file ${i}`).join('\n')}\nerror TS2322 (src/a.ts:42): not assignable\nDone in 3s`, false)
+  check('a failed result keeps the line that says why, not only its first', /Build failed with 1 error".*TS2322.*Done in 3s/.test(qc.quickView([{ id: 'tu', role: 'user', content: 'go', createdAt: 0 }, tsc, { id: 'tx', role: 'assistant', content: 'ok', createdAt: 5 }, ...messages.slice(0, 6)], { v: 2, segments: [{ upto: 'tx', level: 3 }] }).messages[1].content))
+  const rerun = [tool('r1', 'run_command', { command: 'npm test' }, 'FAIL 3 tests\nTypeError: x', false, 'b1'), tool('r2', 'run_command', { command: 'npm test' }, 'PASS', true, 'b2'), ...messages.slice(0, 6)]
+  const stale2 = qc.quickView(rerun, { v: 2, segments: [{ upto: 'r2', level: 2 }] }).messages[0].content
+  check('an earlier try that failed and was repeated is still said to have failed', /failed \("FAIL 3 tests"\), and the same call was made again later/.test(stale2), stale2)
+
+  console.log('tidying that leaves content as it is')
+  const blanky = 'first\n\n\n\nsecond\n// ---\n// ---\n// ---\nthird'
+  check('a file or page is not touched beyond colour codes and line ends', qc.squeeze(`\u001b[1m${blanky}\u001b[0m`) === blanky && qc.squeeze('a\r\nb') === 'a\nb')
+  check('a command\'s blank runs and repeated lines are collapsed', /\(the line above, 2 more times\)/.test(qc.squeeze(blanky, { command: true })) && !/\n\n\n/.test(qc.squeeze(blanky, { command: true })))
+  const minified = `{"data":"${'abc'.repeat(3000)}"}`
+  check('an endless line of a file is not cut, one of a command is, with the way to the rest', qc.squeeze(minified) === minified && /characters — recall_read\("x1"\) has the whole line\)/.test(qc.squeeze(minified, { command: true, hint: ' — recall_read("x1") has the whole line' })))
+  const rows = Array.from({ length: 20 }, (_, i) => `row ${i},value ${i}`).join('\r')
+  check('rows that end in a bare carriage return are rows, not a progress bar', qc.squeeze(rows, { command: true }) === rows && qc.squeeze(rows) === rows)
+  const level1 = qc.quickView([{ id: 'x0', role: 'user', content: 'go', createdAt: 0 }, tool('x1', 'read_file', { path: 'a.json' }, minified, true, 'b'), tool('x2', 'run_command', { command: 'dump' }, `${'ok\n'.repeat(6)}${minified}`, true, 'b2'), ...messages.slice(0, 6)], { v: 2, segments: [{ upto: 'x2', level: 1 }] }).messages
+  check('at strength 1 a file read stays whole and a command\'s endless line is cut with the way back', level1[1].content === minified && /recall_read\("x2"\) has the whole line/.test(level1[2].content))
+
+  console.log('what is suggested and what is applied')
+  const crowded = qc.planQuick(messages, 16384, 5600, { preserveReasoning: true })
+  const freed = (o) => crowded.beforeTokens - o.afterTokens
+  const bestFreed = Math.max(...crowded.options.map(freed))
+  const pick = crowded.options.find((o) => o.level === crowded.recommended)
+  check('when the instructions and tools alone are over the target, the hardest is not suggested for a few tokens more', crowded.ok && !crowded.reachesTarget && freed(pick) >= bestFreed * 0.9 && crowded.options.filter((o) => o.level < pick.level).every((o) => freed(o) < bestFreed * 0.9), `suggested ${crowded.recommended}: ${crowded.options.map((o) => `${o.level}:${freed(o)}`).join(' ')}`)
+  check('a reachable target still decides it', plan.reachesTarget === true && plan.options.find((o) => o.level === plan.recommended).afterTokens <= plan.targetTokens)
+  check('a strength that is no longer offered is not swapped for the suggested one', qc.strengthFor({ options: plan.options.slice(2), recommended: 5 }, 1) === null && qc.strengthFor(plan, 3).level === 3 && qc.strengthFor(plan).level === plan.recommended)
+  const stampA = qc.quickStamp(messages, 0, null, false)
+  check('a plan is stamped with what it measured, and any change shows', stampA === qc.quickStamp(messages, 0, null, false) && stampA !== qc.quickStamp([...messages, { id: 'new', role: 'user', content: 'hi', createdAt: 1 }], 0, null, false) && stampA !== qc.quickStamp(messages, 0, null, true) && stampA !== qc.quickStamp(messages, 0, plan.options[2].spec, false))
+  const early = { v: 2, segments: [{ upto: 'a4', level: 1 }] }
+  const kept = qc.planQuick(messages, before * 4, 500, { preserveReasoning: true, previous: early })
+  const over = qc.planQuick(messages, before * 4, 500, { preserveReasoning: true, previous: null, fresh: true })
+  check('starting over shortens what an earlier gentle stretch had left whole', over.ok && over.options.at(-1).afterTokens < kept.options.at(-1).afterTokens && over.options[4].spec.segments.every((s) => s.upto !== 'a4' || s.level === 5), `${over.options?.at(-1)?.afterTokens} vs ${kept.options?.at(-1)?.afterTokens}`)
+
+  console.log('recall: search by meaning follows an edit')
+  const wordsOf = (texts) => texts.map((x) => [/zebra/.test(x) ? 1 : 0, /pelican/.test(x) ? 1 : 0, 0.1])
+  const edited = [{ id: 'e1', role: 'user', content: 'I like the zebra', createdAt: 1 }, { id: 'e2', role: 'assistant', content: 'Noted.', createdAt: 2 }, { id: 'e3', role: 'user', content: 'ok', createdAt: 3 }]
+  const held = new Map()
+  const ask = (msgs, query) => rc.recallSearch(msgs, { query, mode: 'meaning', limit: 3 }, { visibleFrom: 2, embed: async (t) => wordsOf(t), vectors: held })
+  check('before the edit the old wording finds the message', /\[e1\]/.test(await ask(edited, 'zebra')))
+  const rewritten = edited.map((m) => (m.id === 'e1' ? { ...m, content: 'I like the pelican' } : m))
+  const afterEdit = await ask(rewritten, 'zebra')
+  check('after it the old wording does not, and the new wording does', !/\[e1\]/.test(afterEdit) && /\[e1\]/.test(await ask(rewritten, 'pelican')), afterEdit)
 } finally {
   fs.rmSync(work, { recursive: true, force: true })
 }

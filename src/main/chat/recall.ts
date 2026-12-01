@@ -21,6 +21,7 @@
  * Pure apart from the functions it is handed, so it is checked from a script.
  */
 
+import { createHash } from 'node:crypto'
 import vm from 'node:vm'
 import type { AgentMessage, ToolDefinition } from '@shared/types'
 import type { ContentPart } from '../runtime/llama'
@@ -155,9 +156,18 @@ export interface RecallOptions {
   /** Turns texts into vectors, for search by meaning. Absent when no embedding model can run. */
   embed?: (texts: string[]) => Promise<number[][]>
   /** Vectors already worked out for this conversation, by message id; kept by the caller. */
-  vectors?: Map<string, Float32Array[]>
+  vectors?: RecallVectors
   signal?: AbortSignal
 }
+
+/**
+ * Vectors worked out for a conversation, by message id, each with a fingerprint of the text it was
+ * made from. A message is edited under its own id, so the id alone cannot say whether its vectors
+ * still describe it: after an edit the old wording matched and the new one found nothing.
+ */
+export type RecallVectors = Map<string, { fingerprint: string; vectors: Float32Array[] }>
+
+const fingerprintOf = (chunks: { text: string }[]): string => createHash('sha1').update(JSON.stringify(chunks.map((c) => c.text))).digest('hex')
 
 interface Hit {
   unit: Unit
@@ -316,10 +326,20 @@ function chunksOf(text: string): { text: string; line: number }[] {
  */
 async function byMeaning(units: Unit[], query: string, opts: RecallOptions): Promise<{ hits: Hit[]; note: string } | null> {
   if (!opts.embed) return null
-  const cache = opts.vectors ?? new Map<string, Float32Array[]>()
+  const cache: RecallVectors = opts.vectors ?? new Map()
   // The first two hundred pieces of anything: one enormous attached document must not be skipped for ever.
-  const pieces = units.map((u) => ({ u, chunks: chunksOf(u.text).slice(0, 200) })).filter((p) => p.chunks.length)
-  const todo = pieces.filter((p) => cache.get(p.u.message.id)?.length !== p.chunks.length).reverse()
+  const pieces = units
+    .map((u) => {
+      const chunks = chunksOf(u.text).slice(0, 200)
+      return { u, chunks, fingerprint: fingerprintOf(chunks) }
+    })
+    .filter((p) => p.chunks.length)
+  // Made again when the text it was made from is not the text now, however many pieces it has.
+  const current = (p: (typeof pieces)[number]): Float32Array[] | undefined => {
+    const held = cache.get(p.u.message.id)
+    return held && held.fingerprint === p.fingerprint && held.vectors.length === p.chunks.length ? held.vectors : undefined
+  }
+  const todo = pieces.filter((p) => !current(p)).reverse()
   let budget = EMBED_PER_CALL
   let left = 0
   for (const p of todo) {
@@ -334,14 +354,14 @@ async function byMeaning(units: Unit[], query: string, opts: RecallOptions): Pro
       const vectors = await opts.embed(p.chunks.slice(i, i + 32).map((c) => c.text))
       for (const v of vectors) made.push(Float32Array.from(v))
     }
-    cache.set(p.u.message.id, made)
+    cache.set(p.u.message.id, { fingerprint: p.fingerprint, vectors: made })
   }
   const [q] = await opts.embed([query])
   if (!q) return null
   const hits: Hit[] = []
   for (const p of pieces) {
-    const vectors = cache.get(p.u.message.id)
-    if (!vectors || vectors.length !== p.chunks.length) continue
+    const vectors = current(p)
+    if (!vectors) continue
     let best = -1
     let at = 0
     vectors.forEach((v, k) => {

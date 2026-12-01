@@ -9,20 +9,28 @@
  *
  * How hard is the user's choice, from five strengths whose resulting sizes are shown first:
  *
- *   1  thinking dropped, tool output tidied (colour codes, repeated lines, endless lines)
- *   2  + reads and commands that a later identical one superseded are dropped
- *   3  + every tool result becomes one line saying what it was; attachments and images go
+ *   1  thinking dropped, command output tidied (colour codes, progress redraws, repeated lines)
+ *   2  + the earlier result of a call that was made again later is dropped
+ *   3  + every tool result becomes one line saying what it was, long arguments of earlier calls
+ *      are left out; attachments and images go
  *   4  + each turn becomes the user's message, an account of what followed, and the final answer
- *   5  + answers become outlines, long messages are cut to their start and end
+ *   5  + answers become outlines, and a message of the user's over USER_TEXT_MAX is cut to its ends
  *
- * What a strength never touches: what the user said, including their answers to the agent's
+ * What a strength never touches: what the user said (a message over USER_TEXT_MAX at strength 5
+ * keeps its start and end, and says how to read the rest), including their answers to the agent's
  * questions; which files were changed; what failed; and the short remarks the model made on the
  * way. At strengths 4 and 5 the newer half of what is compacted is done one strength gentler.
  *
+ * Nothing written into a view may be something the model can copy into its own next turn: a call
+ * that is shortened loses the argument altogether and says so on its result, never in the
+ * argument's place (a model asked to write one more file in the same style wrote the placeholder
+ * as the file's content, every time).
+ *
  * A conversation is compacted in stretches (segments), each with its own strength and each
  * rendered the same way whatever comes after it. Compacting again adds a stretch and leaves the
- * earlier ones exactly as they were, however hard or gently they were done. A stretch may end
- * part way through a long turn, so one request that ran two hundred tool calls can be compacted.
+ * earlier ones exactly as they were, however hard or gently they were done; or, asked to start
+ * over, plans the whole older part again (see PlanOptions.fresh). A stretch may end part way
+ * through a long turn, so one request that ran two hundred tool calls can be compacted.
  *
  * Pure: no Electron, no database, so it is checked from a script.
  */
@@ -97,10 +105,32 @@ export function costOf(m: AgentMessage, sentText?: (id: string) => string | unde
 
 // ------------------------------------------------------------------ text
 
+export interface SqueezeOptions {
+  /**
+   * Whether this is a command's output. Progress redraws, runs of blank lines, repeated lines and
+   * endless lines are noise there. In anything else (a file read, a page fetched) the text is
+   * content that a later request quotes back (an edit's old_text has to match the file), so it is
+   * only stripped of colour codes and given plain line ends.
+   */
+  command?: boolean
+  /** What follows a cut line's length, to say how to read the whole of it. */
+  hint?: string
+}
+
+/** Whether pieces split on bare carriage returns are a line being redrawn, not rows of text. */
+function looksRedrawn(pieces: string[]): boolean {
+  if (pieces.length < 2) return false
+  const earlier = pieces.slice(0, -1)
+  if (earlier.every((p) => /\d{1,3}(\.\d+)?\s*%/.test(p))) return true
+  const stem = earlier[0].slice(0, 6)
+  return stem.length >= 4 && earlier.every((p) => p.startsWith(stem))
+}
+
 /** Tool output tidied without losing anything a reader would miss. */
-export function squeeze(text: string): string {
+export function squeeze(text: string, opts: SqueezeOptions = {}): string {
   // eslint-disable-next-line no-control-regex
   const plain = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r\n/g, '\n')
+  if (!opts.command) return plain
   const out: string[] = []
   let last: string | null = null
   let repeats = 0
@@ -111,8 +141,10 @@ export function squeeze(text: string): string {
   }
   for (const whole of plain.split('\n')) {
     // A progress bar redraws its line with a bare carriage return; what a reader sees is the last draw.
-    const raw = whole.includes('\r') ? (whole.split('\r').filter((p) => p.length).pop() ?? '') : whole
-    const line = raw.length > 400 ? `${safeSlice(raw, 0, 300)} … (${raw.length} characters)` : raw
+    // Rows that merely end in one (a file from an old Mac, some exports) are rows, and all stay.
+    const pieces = whole.includes('\r') ? whole.split('\r').filter((p) => p.length) : []
+    const raw = pieces.length && looksRedrawn(pieces) ? pieces[pieces.length - 1] : whole
+    const line = raw.length > 400 ? `${safeSlice(raw, 0, 300)} … (${raw.length} characters${opts.hint ?? ''})` : raw
     if (!line.trim()) {
       flush()
       last = null
@@ -186,11 +218,11 @@ export function outline(text: string): string {
   return out.join('\n')
 }
 
-function headTail(text: string, max: number): string {
+function headTail(text: string, max: number, hint = ''): string {
   if (text.length <= max) return text
   const head = Math.floor(max * 0.65)
   const tail = max - head - 40
-  return `${safeSlice(text, 0, head)}\n… (${text.length - head - tail} characters left out) …\n${safeSlice(text, -tail)}`
+  return `${safeSlice(text, 0, head)}\n… (${text.length - head - tail} characters left out${hint}) …\n${safeSlice(text, -tail)}`
 }
 
 const oneLine = (text: string, max: number): string => {
@@ -200,17 +232,19 @@ const oneLine = (text: string, max: number): string => {
 
 // ------------------------------------------------------------------ tool calls
 
-/** The argument that says what a call was about. */
-export function callDetail(call: ToolCall | undefined): string {
+/** The argument that says what a call was about, cut to `max` characters (a path is wanted whole, a command is not). */
+export function callDetail(call: ToolCall | undefined, max = 90): string {
   const a = (call?.args ?? {}) as Record<string, unknown>
   for (const key of ['path', 'name', 'command', 'query', 'url', 'pattern', 'question', 'id']) {
-    if (typeof a[key] === 'string' && a[key]) return oneLine(a[key] as string, 90)
+    if (typeof a[key] === 'string' && a[key]) return oneLine(a[key] as string, max)
   }
   return ''
 }
 
 /** Tools whose results are the user speaking: never shortened, at any strength. */
 const USER_SPEAKS = new Set(['ask_user'])
+/** Tools that run commands: their output is noise to tidy, where other tools return content to quote back. */
+const COMMANDS = /^(run_|exec)/
 /** Tools that change files. */
 const CHANGES = /^(write_file|edit_file|delete_file|move_file|copy_file|apply_patch|create_file)$/
 const isChange = (name: string): boolean => CHANGES.test(name) || /(^|_)(write|edit|delete|patch)(_|$)/.test(name)
@@ -222,21 +256,55 @@ interface Wording {
 
 const back = (w: Wording, id: string): string => (w.recall ? ` recall_read("${id}") shows it.` : '')
 
-function trimArgs(m: AgentMessage, call: ToolCall, w: Wording): ToolCall {
+/** The long text arguments of an earlier call, by name and length: what a shortened call does not carry. */
+function longArgs(call: ToolCall): { key: string; length: number }[] {
+  return Object.entries((call.args ?? {}) as Record<string, unknown>)
+    .filter(([, v]) => typeof v === 'string' && v.length > 200)
+    .map(([key, v]) => ({ key, length: (v as string).length }))
+}
+
+/**
+ * An earlier call without its long arguments.
+ *
+ * The argument is taken out, not replaced by a description of it: a description sits in the
+ * model's own turn, and a model asked for one more call of the same kind copies it, writing the
+ * description into the file. What was taken out is said on the result that follows (see stub).
+ */
+function trimArgs(call: ToolCall): ToolCall {
+  const gone = new Set(longArgs(call).map((a) => a.key))
+  if (!gone.size) return call
   const args: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries((call.args ?? {}) as Record<string, unknown>)) {
-    args[k] = typeof v === 'string' && v.length > 200 ? `(${v.length} characters, left out.${back(w, m.id)})` : v
-  }
+  for (const [k, v] of Object.entries((call.args ?? {}) as Record<string, unknown>)) if (!gone.has(k)) args[k] = v
   return { ...call, args }
+}
+
+/** The lines of a failure worth keeping: where it starts, what names the error, and where it ends. */
+function failureLines(content: string): string[] {
+  const lines = squeeze(content)
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+  if (lines.length <= 2) return lines.map((l) => safeSlice(l, 0, 110))
+  const named = /error|fail|exception|not found|cannot|denied|refused/i
+  const pick = [lines[0], lines.slice(1, -1).find((l) => named.test(l)), lines[lines.length - 1]].filter((l): l is string => !!l)
+  return [...new Set(pick)].map((l) => safeSlice(l, 0, 110))
 }
 
 function stub(m: AgentMessage, w: Wording): string {
   const lines = m.content ? m.content.split('\n').length : 0
-  const first = safeSlice((squeeze(m.content).split('\n').find((l) => l.trim()) ?? '').trim(), 0, 100)
   const failed = m.toolResult && !m.toolResult.ok
+  // A failure keeps the line that says why, which is as often the last or one in the middle as the first.
+  const kept = failed ? failureLines(m.content) : [safeSlice((squeeze(m.content).split('\n').find((l) => l.trim()) ?? '').trim(), 0, 100)].filter(Boolean)
   const size = lines > 1 ? `${lines} lines` : `${m.content.length} characters`
   const pictures = m.toolImages ? `, ${m.toolImages} picture${m.toolImages === 1 ? '' : 's'}` : ''
-  return `[${failed ? 'failed' : 'result'} left out: ${size}${pictures}${first ? `, starting "${first}"` : ''}.${back(w, m.id)}]`
+  const said = kept.length ? `, ${failed && kept.length > 1 ? 'with' : 'starting'} ${kept.map((l) => `"${l}"`).join(' … ')}` : ''
+  const call = m.toolCalls?.[0]
+  const cut = call ? longArgs(call) : []
+  const names = cut.map((a) => a.key)
+  const arguments_ = cut.length
+    ? ` The ${names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} arguments` : `${names[0]} argument`} of this call (${cut.map((a) => a.length).join(' and ')} characters) ${names.length > 1 ? 'are' : 'is'} not shown again.`
+    : ''
+  return `[${failed ? 'failed' : 'result'} left out: ${size}${pictures}${said}.${arguments_}${back(w, m.id)}]`
 }
 
 /** What marks one call as a repeat of another: the same tool with the same arguments. */
@@ -278,6 +346,33 @@ export interface ViewOptions {
 const list = (items: string[], max: number): string =>
   items.length <= max ? items.join('; ') : `${items.slice(0, max).join('; ')} and ${items.length - max} more`
 
+/** Where a changed path lives, for saying where the files not named are. */
+const dirOf = (p: string): string => {
+  const at = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'))
+  return at > 0 ? p.slice(0, at) : '.'
+}
+
+/** Every changed path, whole, up to a count that no ordinary turn reaches; past it, where the rest are. */
+function listPaths(paths: string[], max: number): string {
+  if (paths.length <= max) return paths.join('; ')
+  const rest = paths.slice(max)
+  const dirs = [...new Set(rest.map(dirOf))]
+  return `${paths.slice(0, max).join('; ')} and ${rest.length} more under ${dirs.slice(0, 6).join(', ')}${dirs.length > 6 ? ' and others' : ''}`
+}
+
+/** A user's answer or question, kept whole up to `max`; past it, the way to the rest. */
+function userWords(text: string, max: number, w: Wording, id: string): string {
+  const more = w.recall ? `; recall_read("${id}") shows the rest` : ''
+  return text.length <= max ? text.trim() : `${safeSlice(text, 0, max).trim()}… (${text.length - max} more characters${more})`
+}
+
+/** What the user said in answer to the agent's questions is kept whole up to this; a question to 600. */
+const ANSWER_MAX = 4000
+/** A message of the user's, at the hardest strength, is only cut when it is longer than this. */
+export const USER_TEXT_MAX = 6000
+const REMARKS_MAX_CHARS = 1500
+const FAILURES_MAX = 12
+
 /** An account of a turn's steps: what changed, what was looked at, what failed, what the user said, what was remarked. */
 function ledger(steps: AgentMessage[], finalId: string | null, turn: number, w: Wording): string {
   const tools = steps.filter((m) => m.role === 'tool' && m.toolCalls?.[0])
@@ -286,22 +381,25 @@ function ledger(steps: AgentMessage[], finalId: string | null, turn: number, w: 
   const changed: string[] = []
   const ran: string[] = []
   const looked: string[] = []
-  const failed: string[] = []
+  const failed: { name: string; detail: string; why: string }[] = []
   const said: string[] = []
   const byName = new Map<string, number>()
   for (const m of tools) {
     const call = m.toolCalls![0]
     if (USER_SPEAKS.has(call.name)) {
-      // The user's own words, kept in full: nothing in a session outranks them.
-      said.push(`asked "${oneLine(callDetail(call), 300)}", the user answered "${oneLine(m.content, 600)}"`)
+      // The user's own words, kept whole: nothing in a session outranks them.
+      const asked = typeof (call.args as Record<string, unknown> | undefined)?.question === 'string' ? ((call.args as Record<string, string>).question) : callDetail(call, 600)
+      said.push(`asked "${userWords(asked, 600, w, m.id)}", the user answered "${userWords(m.content, ANSWER_MAX, w, m.id)}"`)
       continue
     }
     byName.set(call.name, (byName.get(call.name) ?? 0) + 1)
-    const detail = callDetail(call)
-    const into = isChange(call.name) ? changed : /^(run_|exec)/.test(call.name) ? ran : looked
+    const isChanged = isChange(call.name)
+    // A path is wanted whole, however long; a command or a query is a hint of what was done.
+    const detail = callDetail(call, isChanged ? 400 : 90)
+    const into = isChanged ? changed : COMMANDS.test(call.name) ? ran : looked
     if (detail && !into.includes(detail)) into.push(detail)
     if (m.toolResult && !m.toolResult.ok) {
-      failed.push(`${call.name}${detail ? ` ${detail}` : ''}: ${oneLine(squeeze(m.content).split('\n').find((l) => l.trim()) ?? 'failed', 110)}`)
+      failed.push({ name: call.name, detail, why: oneLine(squeeze(m.content).split('\n').find((l) => l.trim()) ?? 'failed', 110) })
     }
   }
   const parts: string[] = []
@@ -309,17 +407,47 @@ function ledger(steps: AgentMessage[], finalId: string | null, turn: number, w: 
   if (count) {
     parts.push(`${count} tool call${count === 1 ? '' : 's'} (${[...byName.entries()].map(([n, c]) => (c > 1 ? `${n} ×${c}` : n)).join(', ')})`)
   }
-  if (changed.length) parts.push(`changed: ${list(changed, 14)}`)
+  if (changed.length) parts.push(`changed: ${listPaths(changed, 60)}`)
   if (ran.length) parts.push(`ran: ${list(ran, 6)}`)
   if (looked.length) parts.push(`looked at: ${list(looked, 8)}`)
-  if (failed.length) parts.push(`failed: ${list(failed, 4)}`)
+  if (failed.length) {
+    // Every failure is named; the first few with the line that says why, the rest by what was called.
+    const named = failed.map((f) => `${f.name}${f.detail ? ` ${f.detail}` : ''}`)
+    const shown = failed.slice(0, FAILURES_MAX).map((f, i) => `${named[i]}: ${f.why}`)
+    const more = named.slice(FAILURES_MAX)
+    parts.push(`failed: ${shown.join('; ')}${more.length ? `; and ${more.length} more: ${more.slice(0, 40).join('; ')}${more.length > 40 ? ' and others' : ''}` : ''}`)
+  }
   for (const s of said) parts.push(s)
-  if (remarks.length) parts.push(`remarks on the way: ${list(remarks.map((m) => `"${oneLine(sentences(m.content, 1), 170)}"`), 8)}`)
+  if (remarks.length) {
+    const quoted = remarks.map((m) => `"${oneLine(sentences(m.content, 1), 170)}"`)
+    let used = 0
+    let shown = 0
+    for (const q of quoted) {
+      if (shown && used + q.length > REMARKS_MAX_CHARS) break
+      used += q.length + 2
+      shown++
+    }
+    parts.push(`remarks on the way: ${quoted.slice(0, shown).join('; ')}${shown < quoted.length ? ` and ${quoted.length - shown} more` : ''}`)
+  }
   const how = w.recall ? ` Full text: recall_search with from_turn ${turn} and to_turn ${turn}.` : ''
   return `[Turn ${turn}, shortened. ${parts.join('. ')}.${how}]`
 }
 
-function collapse(region: AgentMessage[], level: number, open: boolean, turnOf: (m: AgentMessage) => number, w: Wording): AgentMessage[] {
+/** What a user message says of its attachments once they are no longer sent. */
+const attachmentsNote = (m: AgentMessage, w: Wording): string =>
+  m.attachments?.length ? `[Attachments not shown again.${w.recall ? ` recall_read("${m.id}") has what they said, and its pictures with images set.` : ''}]` : ''
+
+/**
+ * A stretch rendered as turns: for each, the user's message with an account of what followed, and the answer.
+ *
+ * `next` is the message right after the stretch, which says whether its last turn goes on past it.
+ * The account of a turn that began before this stretch has no user message of its own to ride on,
+ * and must not become one (the user would seem to speak in the middle of the agent's own turn, and
+ * a template that wants user and assistant to alternate refuses it): it goes in front of the answer
+ * that closes the turn, and a turn this stretch only passes through is shortened one strength
+ * gentler, as it is, because there is nowhere for an account of it to go.
+ */
+function collapse(region: AgentMessage[], level: number, next: AgentMessage | undefined, turnOf: (m: AgentMessage) => number, w: Wording, canPrefix: boolean): AgentMessage[] {
   const out: AgentMessage[] = []
   let i = 0
   while (i < region.length) {
@@ -327,23 +455,44 @@ function collapse(region: AgentMessage[], level: number, open: boolean, turnOf: 
     let j = user ? i + 1 : i
     while (j < region.length && region[j].role !== 'user') j++
     const steps = region.slice(user ? i + 1 : i, j)
+    const isLast = j === region.length
     // A turn that carries on past this stretch has no final answer yet: everything said is a remark.
-    const unfinished = open && j === region.length
-    const last = unfinished ? undefined : [...steps].reverse().find((m) => m.role === 'assistant' && m.content.trim())
+    const unfinished = isLast && !!next && next.role !== 'user'
+    const answer = [...steps].reverse().find((m) => m.role === 'assistant' && m.content.trim())
+    const last = unfinished ? undefined : answer
+    // Nothing follows and nothing answers: the user's message is the one still waiting for its answer.
+    const waiting = isLast && !next && !answer
+    if (!user && (unfinished || waiting)) {
+      out.push(...shape(steps, 3, w))
+      i = j
+      continue
+    }
     const base = user ?? steps[0]
     const note = ledger(steps, last?.id ?? null, turnOf(base), w)
-    const ask = user ? (level >= 5 ? headTail(user.content, 1500) : user.content) : ''
-    const plan = user?.plan ? `[The plan for this turn]\n${headTail(user.plan, 1500)}` : ''
-    const content = [ask, plan, note].filter(Boolean).join('\n\n')
-    if (content) {
-      out.push({ id: user ? user.id : `${base.id}:steps`, role: 'user', content, createdAt: base.createdAt })
+    if (user) {
+      const hint = w.recall ? `; recall_read("${user.id}") has the whole message` : ''
+      const ask = level >= 5 && user.content.length > USER_TEXT_MAX ? headTail(user.content, USER_TEXT_MAX, hint) : user.content
+      const plan = user.plan ? `[The plan for this turn]\n${headTail(user.plan, 1500)}` : ''
+      // A message may be only pictures; it is still the user speaking, and the turn must open with it.
+      const content = [ask, attachmentsNote(user, w), plan, note].filter(Boolean).join('\n\n') || '(no text)'
+      out.push({ id: user.id, role: 'user', content, createdAt: base.createdAt })
+    } else if (!canPrefix && note) {
+      // Nothing comes before this in what is sent, so the account has no turn to follow: it opens one.
+      out.push({ id: `${base.id}:steps`, role: 'user', content: note, createdAt: base.createdAt })
     }
+    // A turn of this stretch's own has its account in the user's message; one begun earlier puts it before the answer.
+    const lead = !user && canPrefix && note ? `${note}\n\n` : ''
     if (last) {
       // A turn of many steps keeps its answer whole at strength 4: the steps are where the room was.
       const text = level >= 5 ? outline(last.content) : steps.length > 1 ? last.content : headTail(last.content, 2400)
-      out.push({ id: last.id, role: 'assistant', content: text, createdAt: last.createdAt })
-    } else if (!unfinished && user) {
-      out.push({ id: `${user.id}:end`, role: 'assistant', content: '(This turn ended without a written answer.)', createdAt: user.createdAt })
+      out.push({ id: last.id, role: 'assistant', content: `${lead}${text}`, createdAt: last.createdAt })
+    } else if (!unfinished && !waiting) {
+      out.push({
+        id: user ? `${user.id}:end` : `${base.id}:end`,
+        role: 'assistant',
+        content: `${lead}(This turn ended without a written answer.)`,
+        createdAt: base.createdAt
+      })
     }
     i = j
   }
@@ -351,7 +500,7 @@ function collapse(region: AgentMessage[], level: number, open: boolean, turnOf: 
 }
 
 function shape(region: AgentMessage[], level: number, w: Wording): AgentMessage[] {
-  // Reads and commands a later identical one made stale, found from the end backwards.
+  // Earlier results of a call that a later identical one made stale, found from the end backwards.
   const stale = new Set<string>()
   if (level >= 2) {
     const seen = new Set<string>()
@@ -366,34 +515,46 @@ function shape(region: AgentMessage[], level: number, w: Wording): AgentMessage[
     if (m.role === 'tool') {
       const call = m.toolCalls?.[0]
       if (call && USER_SPEAKS.has(call.name)) return m
+      const failed = !!m.toolResult && !m.toolResult.ok
+      const why = failed ? failureLines(m.content)[0] : undefined
       const content =
-        level >= 3 ? stub(m, w) : stale.has(m.id) ? `[Left out: the same call was made again later.${back(w, m.id)}]` : squeeze(m.content)
+        level >= 3
+          ? stub(m, w)
+          : stale.has(m.id)
+            ? // A failure that a later try replaced is still a failure that happened.
+              `[Left out: ${failed ? `failed${why ? ` ("${why}")` : ''}, and ` : ''}the same call was made again later.${back(w, m.id)}]`
+            : squeeze(m.content, { command: !!call && COMMANDS.test(call.name), hint: w.recall ? ` — recall_read("${m.id}") has the whole line` : '' })
       return {
         ...m,
         content,
-        toolCalls: level >= 3 ? m.toolCalls?.map((c) => trimArgs(m, c, w)) : m.toolCalls,
+        toolCalls: level >= 3 ? m.toolCalls?.map(trimArgs) : m.toolCalls,
         toolResult: m.toolResult ? { ...m.toolResult, content } : m.toolResult,
         toolImages: level >= 3 ? undefined : m.toolImages
       }
     }
     if (m.role === 'assistant') return { ...m, reasoning: undefined }
     if (level < 3) return m
-    const notes = [
-      m.plan ? `[The plan for this turn]\n${headTail(m.plan, 1500)}` : '',
-      m.attachments?.length ? `[Attachments not shown again.${w.recall ? ` recall_read("${m.id}") has what they said, and its pictures with images set.` : ''}]` : ''
-    ].filter(Boolean)
-    return notes.length ? { ...m, content: [m.content, ...notes].join('\n\n') } : m
+    const notes = [m.plan ? `[The plan for this turn]\n${headTail(m.plan, 1500)}` : '', attachmentsNote(m, w)].filter(Boolean)
+    // What is sent has no attachments, and the message says so: nothing is left on it that is not sent.
+    return { ...m, attachments: undefined, content: notes.length ? [m.content, ...notes].join('\n\n') : m.content }
   })
 }
 
-/** A spec's stretches that still stand: each ends at a message that exists, in order, after the summary. */
+/**
+ * A spec's stretches that still stand: each ends at a message that exists, in order, after the
+ * summary, and leaves the two most recent messages out.
+ *
+ * Planning keeps those two whatever they cost, but only when the spec is made. A rewind or an edit
+ * can later leave a stretch ending on the very last message, the question waiting to be answered,
+ * which would then be sent as an account of itself.
+ */
 export function standing(all: AgentMessage[], spec: QuickSpec | null | undefined, skip = 0): { end: number; level: number }[] {
   const out: { end: number; level: number }[] = []
   let from = skip
   for (const seg of spec?.segments ?? []) {
     const end = all.findIndex((m) => m.id === seg.upto)
     // Rewound or deleted: this stretch and any after it no longer describe the conversation.
-    if (end === -1) break
+    if (end === -1 || end > all.length - 3) break
     // Wholly behind the summary: nothing of it is sent.
     if (end < from) continue
     out.push({ end, level: Math.max(1, Math.min(QUICK_LEVELS, Math.round(seg.level))) })
@@ -422,26 +583,32 @@ export function quickView(all: AgentMessage[], spec: QuickSpec | null | undefine
   const turnOf = (m: AgentMessage): number => turns.get(m.id) ?? 1
 
   const out: AgentMessage[] = []
-  const made = new Set<string>()
   let pos = skip
   for (const seg of segments) {
     const region = all.slice(pos, seg.end + 1)
     if (seg.level >= 3) for (const m of region) dropSent.add(m.id)
     const next = all[seg.end + 1]
-    const rendered = seg.level >= 4 ? collapse(region, seg.level, !!next && next.role !== 'user', turnOf, w) : shape(region, seg.level, w)
-    for (const m of rendered) {
+    // Something comes before it in what is sent: an earlier stretch, or the summary that stands in for them.
+    const rendered = seg.level >= 4 ? collapse(region, seg.level, next, turnOf, w, out.length > 0 || skip > 0) : shape(region, seg.level, w)
+    for (const [at, m] of rendered.entries()) {
       const prev = out.at(-1)
-      // Two accounts in a row (a turn compacted in two stretches) read as one message.
-      if (seg.level >= 4 && m.role === 'user' && prev?.role === 'user' && made.has(prev.id)) {
-        out[out.length - 1] = { ...prev, content: `${prev.content}\n\n${m.content}` }
+      /*
+       * A turn that carried on into this stretch can meet an assistant step the last one left at its
+       * end without its calls (a step that only thought, or only remarked, whose tool results are
+       * what this stretch turned into an account). Two assistant messages in a row are refused by
+       * templates that want user and assistant to alternate, so the account joins that step.
+       */
+      if (at === 0 && seg.level >= 4 && m.role === 'assistant' && prev?.role === 'assistant') {
+        out[out.length - 1] = { ...prev, content: [prev.content, m.content].filter(Boolean).join(BREAK) }
         continue
       }
       out.push(m)
-      if (seg.level >= 4 && m.role === 'user') made.add(m.id)
     }
     pos = seg.end + 1
   }
   let preface: QuickView['preface']
+  // Only a user message carries it: a turn that opens the view with the model's own words is a
+  // stretch that began mid-turn, and the note in the model's own turn would be copied by it.
   if (w.recall && out[0]?.role === 'user') {
     const text =
       '[The earlier part of this conversation is shown in a shortened form to save room. Nothing was deleted: ' +
@@ -457,11 +624,11 @@ export function quickView(all: AgentMessage[], spec: QuickSpec | null | undefine
 export const LEVEL_NAMES = ['', 'Tidy', 'Drop repeats', 'Shorten tool results', 'Collapse turns', 'Outline']
 export const LEVEL_DETAILS = [
   '',
-  'Thinking dropped, tool output tidied. Nothing of substance is left out.',
-  'Also drops reads and commands that were repeated later.',
-  'Every tool result becomes one line; attachments and pictures are not sent again.',
-  'Each turn becomes your message, an account of what followed, and the answer.',
-  'Answers become outlines; the hardest, for when room matters most.'
+  'Thinking dropped; command output tidied (colour codes, progress redraws, repeated and endless lines). Files and pages are left as they were.',
+  'Also drops the earlier result of a call that was made again later; a failure among them is still said.',
+  'Every tool result becomes one line, long arguments of earlier calls are left out, and attachments and pictures are not sent again.',
+  'Each turn becomes your message, an account of its tool calls and remarks, and the answer: calls and results are no longer shown one by one.',
+  'Answers become outlines, and a message of yours over 6,000 characters keeps only its start and end. The hardest, for when room matters most.'
 ]
 
 export interface QuickOption {
@@ -496,14 +663,26 @@ export interface QuickPlan {
   messages: number
   /** One per strength, gentlest first. */
   options: QuickOption[]
-  /** The gentlest strength that reaches the target, or the hardest when none does. */
+  /**
+   * The gentlest strength that reaches the target; when none does (the instructions and tools can
+   * take more than the target all by themselves), the gentlest that frees nearly all that the
+   * hardest would, so the strongest cuts are never suggested for the sake of a few tokens.
+   */
   recommended: number
+  /** Whether any strength brings the request under the target share of the window. */
+  reachesTarget: boolean
   basis: QuickBasis
 }
 
 export interface PlanOptions extends ViewOptions {
   sentText?: (id: string) => string | undefined
   previous?: QuickSpec | null
+  /**
+   * Plan the whole older part again at the strength chosen, in place of an earlier compaction
+   * (which the caller leaves out of `previous`). What each strength then leaves is smaller than
+   * the request as it is now only for strengths harder than the earlier one.
+   */
+  fresh?: boolean
   /** Whether the thinking is sent back (the setting): see CostOptions. */
   preserveReasoning?: boolean
   /** Whether the loaded model can see pictures; when it cannot, none are sent and none are costed. */
@@ -530,6 +709,8 @@ export interface QuickDraft {
   options: QuickOption[]
   /** The guessed size of the messages a compaction can shorten, for finding the floor from a counted size. */
   shortenable: number
+  /** Whether it plans the whole older part afresh, which has no floor to find that way. */
+  fresh: boolean
 }
 
 /**
@@ -572,6 +753,7 @@ export function draftQuick(all: AgentMessage[], windowTokens: number, fixedToken
     messages: 0,
     options: [],
     recommended: 0,
+    reachesTarget: false,
     basis: 'estimated'
   }
   const cost1 = (m: AgentMessage): number => costOf(m, opts.sentText, own) * scale
@@ -589,8 +771,8 @@ export function draftQuick(all: AgentMessage[], windowTokens: number, fixedToken
     cut--
   }
   if (cut <= start) {
-    const message = kept.length ? 'Nothing new to compact: everything but the most recent messages already is.' : 'Nothing to compact yet: the conversation is only its most recent messages.'
-    return { plan: { ...base, message }, options: [], shortenable: 0 }
+    const message = kept.length ? 'Nothing newer to compact: everything but the most recent messages already is shortened.' : 'Nothing to compact yet: the conversation is only its most recent messages.'
+    return { plan: { ...base, message }, options: [], shortenable: 0, fresh: !!opts.fresh }
   }
 
   // Where the newly compacted stretch divides into an older and a newer half, by size, at the start of a turn.
@@ -620,7 +802,7 @@ export function draftQuick(all: AgentMessage[], windowTokens: number, fixedToken
     const spec: QuickSpec = { v: 2, segments: [...prior.segments, ...added] }
     options.push({ level, name: LEVEL_NAMES[level], detail: LEVEL_DETAILS[level], afterTokens: Math.round(fixed + cost(quickView(all, spec, opts)) * scale), spec })
   }
-  return { plan: { ...base, floorTokens: Math.round(before - shortenable), messages: cut - start, options }, options, shortenable }
+  return { plan: { ...base, floorTokens: Math.round(before - shortenable), messages: cut - start, options }, options, shortenable, fresh: !!opts.fresh }
 }
 
 /** What was counted for a plan: the request as it is now, and as each strength would leave it. */
@@ -644,7 +826,8 @@ export function finishQuick(draft: QuickDraft, counts?: QuickCounts | null): Qui
   if (!draft.options.length) return counts ? { ...base, beforeTokens: counts.before, basis: counts.basis } : base
   const before = counts?.before ?? base.beforeTokens
   const options = draft.options.map((o) => ({ ...o, afterTokens: counts?.after[o.level] ?? o.afterTokens }))
-  const floor = Math.max(0, Math.round(before - draft.shortenable))
+  // Planned afresh, the older part is not in what is sent now at the size it was guessed at: what no strength can go below is what the hardest leaves.
+  const floor = draft.fresh ? Math.round(options[options.length - 1].afterTokens) : Math.max(0, Math.round(before - draft.shortenable))
   const plan: QuickPlan = { ...base, beforeTokens: before, floorTokens: floor, options, basis: counts?.basis ?? 'estimated' }
   const best = options[options.length - 1].afterTokens
   if (before - best < Math.max(300, before * 0.05)) {
@@ -656,8 +839,39 @@ export function finishQuick(draft: QuickDraft, counts?: QuickCounts | null): Qui
   }
   // Only strengths that free something are offered: on a chat with no tool output the gentle ones change nothing.
   const worth = options.filter((o) => before - o.afterTokens >= Math.max(100, before * 0.02))
-  const recommended = (worth.find((o) => o.afterTokens <= plan.targetTokens) ?? worth[worth.length - 1]).level
-  return { ...plan, options: worth, ok: true, message: '', recommended }
+  const reached = worth.find((o) => o.afterTokens <= plan.targetTokens)
+  /*
+   * Without a strength that reaches the target (the target is a share of the window, and the
+   * instructions and tools alone can be more than that) the hardest used to be suggested, for a
+   * few tokens more than the one before it, and it is the one that outlines answers. The gentlest
+   * that frees nine tenths of what the hardest does is the one worth suggesting.
+   */
+  const most = Math.max(...worth.map((o) => before - o.afterTokens))
+  const recommended = (reached ?? worth.find((o) => before - o.afterTokens >= most * 0.9) ?? worth[worth.length - 1]).level
+  return { ...plan, options: worth, ok: true, message: '', recommended, reachesTarget: !!reached }
+}
+
+/**
+ * What a conversation was when a plan was made of it: its length, its last message, the stretches
+ * standing and whether the plan adds to them or replaces them.
+ *
+ * Sent back with the choice, so that a conversation which changed between the preview and the click
+ * (a reply finishing, a message from a phone, an edit) is not compacted at a cut the user never saw.
+ */
+export function quickStamp(all: AgentMessage[], skip: number, spec: QuickSpec | null | undefined, fresh: boolean): string {
+  const stretches = standing(all, spec, skip).map((s) => `${all[s.end].id}@${s.level}`)
+  return [all.length, all.at(-1)?.id ?? '', skip, stretches.join(','), fresh ? 'fresh' : 'add'].join('|')
+}
+
+/**
+ * The strength a click chose, from what is offered now. A strength that is no longer offered is
+ * not replaced by another (the recommended one can be a much harder strength than the one chosen):
+ * it is null, and the caller says the conversation changed. Only a call that names no strength gets
+ * the recommended one.
+ */
+export function strengthFor(plan: Pick<QuickPlan, 'options' | 'recommended'>, level?: number | null): QuickOption | null {
+  const wanted = level === undefined || level === null ? plan.recommended : Math.round(Number(level))
+  return plan.options.find((o) => o.level === wanted) ?? null
 }
 
 /**
