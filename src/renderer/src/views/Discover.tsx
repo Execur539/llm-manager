@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { errorMessage, fmtBytes, invoke, on, fmtRelative } from '../lib/api'
 import { isPlainEnter } from '../lib/keys'
-import { DOWNLOAD_ACTIONS, groupDownloads, type DownloadGroup, type DownloadItem } from '../lib/downloads'
+import { DOWNLOAD_ACTIONS, groupDownloads, variantInQueue, type DownloadGroup, type DownloadItem } from '../lib/downloads'
 import Icon from '../components/Icon'
 import { Skeleton, Spinner } from '../components/Spinner'
 import EmptyState from '../components/EmptyState'
 import { Toolbar } from '../lib/shell'
+import { toast } from '../lib/store'
 
 interface HfModelSummary {
   id: string
@@ -184,9 +185,16 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
     setError(null)
     try {
       await invoke('hf:download', selected, variantId)
+      toast('Added to downloads', 'success')
     } catch (err) {
       setError(errorMessage(err))
     }
+  }
+
+  /** Already queued, downloading or paused: pressing Download again would fetch it twice. */
+  const queued = (variantId: string): boolean => {
+    const v = variants.find((x) => x.id === variantId)
+    return !!selected && !!v && variantInQueue(downloads, selected, v.parts.map((p) => p.filename))
   }
 
   // 'verifying' belongs here too: the bytes have arrived but the download is not finished, and
@@ -361,8 +369,12 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
               </div>
               <div className="recommend-label">{recommendation.label}</div>
               <p className="recommend-reason">{recommendation.reason}</p>
-              <button className="primary" onClick={() => void download(recommendation.variantId)}>
-                Download this one
+              <button
+                className="primary"
+                onClick={() => void download(recommendation.variantId)}
+                disabled={queued(recommendation.variantId)}
+              >
+                {queued(recommendation.variantId) ? 'Downloading' : 'Download this one'}
               </button>
             </div>
           )}
@@ -417,10 +429,10 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
                   </div>
                   <button
                     onClick={() => void download(v.id)}
-                    disabled={!v.complete}
+                    disabled={!v.complete || queued(v.id)}
                     title={v.parts.length > 1 ? `Downloads all ${v.parts.length} parts` : undefined}
                   >
-                    Download
+                    {queued(v.id) ? 'Downloading' : 'Download'}
                   </button>
                 </div>
               )
@@ -439,7 +451,11 @@ export default function Discover({ onDownloaded }: { onDownloaded: () => Promise
                         : 'separate MTP module: not a standalone model, used automatically with the model it belongs to (CUDA)'}
                     </div>
                   </div>
-                  {v.kind === 'mmproj' && <button onClick={() => void download(v.id)}>Download</button>}
+                  {v.kind === 'mmproj' && (
+                    <button onClick={() => void download(v.id)} disabled={queued(v.id)}>
+                      {queued(v.id) ? 'Downloading' : 'Download'}
+                    </button>
+                  )}
                 </div>
               ))}
             {loadingFiles && <div className="empty small">Loading files…</div>}

@@ -188,6 +188,11 @@ try {
   {
     const item = (over) => ({ id: 'a', repo: 'o/r', filename: 'm.gguf', bytesTotal: 100, bytesDone: 10, status: 'failed', error: 'boom', speed: 0, ...over })
     const groups = dl.groupDownloads([item({})])
+    check('a queued variant is already in the queue', dl.variantInQueue([item({ status: 'queued' })], 'o/r', ['m.gguf']))
+    check('a paused one still is', dl.variantInQueue([item({ status: 'paused' })], 'o/r', ['sub/m.gguf']))
+    check('a failed or finished one is not, so it can be retried', !dl.variantInQueue([item({ status: 'failed' })], 'o/r', ['m.gguf']) && !dl.variantInQueue([item({ status: 'done' })], 'o/r', ['m.gguf']))
+    check('only the newest entry for a file counts', !dl.variantInQueue([item({ id: 'b', status: 'failed' }), item({ id: 'a', status: 'queued' })], 'o/r', ['m.gguf']))
+    check('another repo is not the same variant', !dl.variantInQueue([item({ status: 'queued' })], 'x/y', ['m.gguf']))
     check('a failed download keeps its row', groups.length === 1 && groups[0].status === 'failed')
     check('Cancel acts on a failed entry', groups[0].items.every((d) => dl.DOWNLOAD_ACTIONS.cancel.includes(d.status)))
     check('Resume still acts on a failed entry', dl.DOWNLOAD_ACTIONS.resume.includes('failed'))

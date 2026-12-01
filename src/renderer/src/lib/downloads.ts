@@ -83,6 +83,25 @@ export function groupDownloads(list: DownloadItem[]): DownloadGroup[] {
 }
 
 /**
+ * Whether any of these files of `repo` is already being fetched (or waiting to be, or paused).
+ *
+ * The Download button uses it so pressing it twice does not queue the same variant twice. A
+ * failed or finished earlier attempt does not count: the person may well want to try again.
+ * Like `groupDownloads`, only the newest entry for a file speaks for it.
+ */
+export function variantInQueue(list: DownloadItem[], repo: string, filenames: string[]): boolean {
+  const wanted = new Set(filenames.map((f) => f.split('/').pop() ?? f))
+  const seen = new Set<string>()
+  for (const d of list) {
+    if (d.repo !== repo || !wanted.has(d.filename)) continue
+    if (seen.has(d.filename)) continue
+    seen.add(d.filename)
+    if (['queued', 'downloading', 'verifying', 'paused'].includes(d.status)) return true
+  }
+  return false
+}
+
+/**
  * The statuses each row button acts on.
  *
  * Cancel includes `failed`: a failed row stays on screen (it is the only place to resume it
