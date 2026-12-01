@@ -7,6 +7,7 @@ import Icon from '../components/Icon'
 import { Skeleton, Spinner } from '../components/Spinner'
 import { VramBars } from '../components/VramBar'
 import { toast } from '../lib/store'
+import { useModal } from '../lib/useModal'
 import { Toolbar } from '../lib/shell'
 
 interface ImportResult {
@@ -429,6 +430,8 @@ export default function Library({
    * the wrong model or settings under the right name.
    */
   const planRequests = useRef(latestOnly())
+  const planModalRef = useRef<HTMLDivElement>(null)
+  useModal(planModalRef, !!selected)
 
   const select = async (m: ModelRecord): Promise<void> => {
     const token = planRequests.current.next()
@@ -763,6 +766,7 @@ export default function Library({
       {selected && (
         <div className="overlay" onClick={() => !busy && setSelected(null)} data-testid="plan-overlay">
           <div
+            ref={planModalRef}
             className="modal plan-modal"
             role="dialog"
             aria-modal="true"

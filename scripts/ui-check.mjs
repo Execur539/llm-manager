@@ -32,7 +32,8 @@ const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-ui-'))
 const entries = { keys: path.join(R, 'lib/keys.ts'), api: path.join(R, 'lib/api.ts'),
   optimistic: path.join(R, 'lib/optimistic.ts'),
   downloads: path.join(R, 'lib/downloads.ts'),
-  dragdrop: path.join(R, 'lib/dragdrop.ts')
+  dragdrop: path.join(R, 'lib/dragdrop.ts'),
+  modal: path.join(R, 'lib/useModal.ts')
 }
 await build({
   entryPoints: entries,
@@ -48,6 +49,7 @@ const api = await load('api')
 const opt = await load('optimistic')
 const dl = await load('downloads')
 const dd = await load('dragdrop')
+const modal = await load('modal')
 
 try {
   // ---- keys: Enter-to-send and Enter/Space activation
@@ -124,6 +126,13 @@ try {
     handlers.drop(ev(['text/plain']))
     check('stray file drag and drop are prevented, other drags are not', stopped === 2 && !!handlers.dragover && !!handlers.drop)
   }
+
+  console.log('modal focus')
+  check('Tab from the last control wraps to the first', modal.nextFocusIndex(3, 2, false) === 0)
+  check('Shift+Tab from the first control wraps to the last', modal.nextFocusIndex(3, 0, true) === 2)
+  check('Tab from outside enters at the first, Shift+Tab at the last', modal.nextFocusIndex(3, -1, false) === 0 && modal.nextFocusIndex(3, -1, true) === 2)
+  check('a middle control moves one step', modal.nextFocusIndex(4, 1, false) === 2 && modal.nextFocusIndex(4, 1, true) === 0)
+  check('no controls gives no target', modal.nextFocusIndex(0, -1, false) === -1)
 
   // ---- optimistic settings and the stale-answer guard
   console.log('optimistic')
