@@ -18,8 +18,11 @@
  *
  * What a strength never touches: what the user said (a message over USER_TEXT_MAX at strength 5
  * keeps its start and end, and says how to read the rest), including their answers to the agent's
- * questions; which files were changed; what failed; and the short remarks the model made on the
- * way. At strengths 4 and 5 the newer half of what is compacted is done one strength gentler.
+ * questions. What the account of a turn keeps is named, within limits, and says where the rest is:
+ * the files changed (listPaths, 60 then the folders of the others), every failure (the first
+ * FAILURES_MAX with why, the others by name), and the remarks the model made on the way (up to
+ * REMARKS_MAX_CHARS, then how many more). The way back to what is left out is the recall tools,
+ * which a model that cannot call tools does not have. At strengths 4 and 5 the newer half of what is compacted is done one strength gentler.
  *
  * Nothing written into a view may be something the model can copy into its own next turn: a call
  * that is shortened loses the argument altogether and says so on its result, never in the
