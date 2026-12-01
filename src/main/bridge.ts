@@ -272,6 +272,10 @@ function withAgentTurn<A extends unknown[], R>(
     if (compacting.size > 0) throw new Error('A conversation is being compacted right now — try again in a moment.')
     const turnAbort = new AbortController()
     agentTurnAbort = turnAbort
+    // The figure persisted at the end must be this turn's own: a turn that ends before its first
+    // count (stopped during a long first read, refused) would otherwise write the last turn's, or
+    // another session's, over the settled meter.
+    lastAgentContext = 0
     getAgent().updateOptions({ remote: isRemoteCall() })
     try {
       return await fn(turnAbort, ...args)
@@ -1611,6 +1615,8 @@ async function settleMeter(key: string, fallback: number | null): Promise<{ afte
   if (key.startsWith('agent:')) {
     if (max > 0) emit('agent:context', { sessionId: id, used: afterTokens, max })
     setContextUsed(afterTokens)
+    // What 'done' writes back for the session must not be older than this.
+    if (id === activeAgentSessionId) lastAgentContext = afterTokens
   } else if (max > 0) {
     emit('chat:context', { chatId: id, used: afterTokens, max })
   }
