@@ -308,6 +308,27 @@ section('A replaced server cannot clear the new one')
   check('nothing is left running', rt.child === null && rt.loaded === null)
 }
 
+// ---------------------------------------------------------------- a runtime that was never fetched (FR-1)
+section('Loading with no llama-server installed says what to do')
+{
+  // The real launch path, not the mock; the cpu directory under the scratch vendor folder is empty.
+  const mock = process.env.LLMM_MOCK_LLAMA
+  delete process.env.LLMM_MOCK_LLAMA
+  const rt = new LlamaRuntime()
+  const phases = []
+  rt.on('status', (s) => phases.push(s.phase))
+  let message = ''
+  try {
+    await rt.load(model, plan, 'cpu')
+  } catch (err) {
+    message = String(err?.message ?? err)
+  }
+  process.env.LLMM_MOCK_LLAMA = mock
+  check('the error says the runtime is not installed, not a bare ENOENT', /llama\.cpp runtime \(cpu\) is not installed/.test(message) && !/ENOENT/.test(message), message)
+  check('it names both the source checkout and the installed app fix', /npm run fetch-vendor llama/.test(message) && /reinstall or download the latest release/.test(message), message)
+  check('nothing was announced as starting, and nothing is left loaded', !phases.includes('starting') && rt.loaded === null && rt.child === null, phases.join())
+}
+
 // ---------------------------------------------------------------- the summariser with no binary (RT-04)
 section('The summariser fails cleanly without a server binary')
 {

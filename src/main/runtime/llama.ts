@@ -33,6 +33,7 @@ import { logger } from '../log'
 import { DEFAULT_TEMPERATURE, DEFAULT_TOP_P, SAMPLING_FIELDS, type SamplingOptions } from '../../shared/sampling'
 import { draftModuleArgs, SIDECAR_MAX_DRAFT } from '../models/draft-module'
 import { MEDIA_MARKER } from './state-cache'
+import { missingComponentMessage } from '../../shared/vendor'
 
 /**
  * Environment for llama-server from the runtime settings.
@@ -743,14 +744,21 @@ export class LlamaRuntime extends EventEmitter {
       }
     }
 
-    this.emit('status', { phase: 'starting', model: model.filename, args })
-
     // Test mode: swap in a stand-in server that speaks the same HTTP surface. Everything
     // above the process boundary — health polling, SSE parsing, tool-call accumulation,
     // timings, unload — runs unchanged; only the inference is fake. Guarded by an env var so
     // it can never engage in a normal run.
     const useMock = process.env.LLMM_MOCK_LLAMA === '1'
     const exe = useMock ? process.execPath : llamaServerPath(backend)
+
+    // Said in words before anything is announced or spawned: a source checkout that never ran
+    // `fetch-vendor` otherwise reached the user as a bare "spawn ... ENOENT".
+    if (!useMock && !fs.existsSync(exe)) {
+      throw new Error(missingComponentMessage(`The llama.cpp runtime (${backend})`, 'llama', exe))
+    }
+
+    this.emit('status', { phase: 'starting', model: model.filename, args })
+
     const spawnArgs = useMock ? [mockServerPath(), ...args] : args
     /*
      * The marker for pictures in a rendered prompt, pinned: llama.cpp otherwise picks a random one
