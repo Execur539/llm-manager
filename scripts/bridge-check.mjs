@@ -256,16 +256,21 @@ try {
   // ---- a compaction is claimed from its first line to its last, and a message from its first line
   const claimChat = (await invokeBridge('chat:create', [{ kind: 'chat' }])).id
   const claimKey = `chat:${claimChat}`
+  const otherChat = (await invokeBridge('chat:create', [{ kind: 'chat' }])).id
   // Every call is made in the same tick: with no model the compaction ends at its first await, so nothing may be awaited in between.
   const applying = invokeBridge('compact:quick', [claimKey, 3])
   const sentTry = rejects(invokeBridge('chat:send', [claimChat, 'hello']))
   const turnTry = rejects(invokeBridge('agent:run', [sessionId, 'hello']))
   const secondTry = invokeBridge('compact:quick', [claimKey, 3])
   const previewTry = invokeBridge('compact:preview', [claimKey])
+  const otherTry = rejects(invokeBridge('chat:send', [otherChat, 'hello']))
   const sentDuring = await sentTry
   check('a message is refused while a compaction is being applied', /compacted/i.test(sentDuring ?? ''), String(sentDuring))
+  // A compaction can run for minutes (a summary, in passes): it holds its own conversation, not every one.
+  const otherDuring = await otherTry
+  check('a message to another conversation is not refused by it', !/compacted/i.test(otherDuring ?? ''), String(otherDuring))
   const turnDuring = await turnTry
-  check('so is an agent turn', /compacted/i.test(turnDuring ?? ''), String(turnDuring))
+  check('an agent turn is refused, the shared agent being what a compaction reads and changes', /compacted/i.test(turnDuring ?? ''), String(turnDuring))
   const secondCompact = await secondTry
   check('and a second compaction', secondCompact.ok === false && /compacted/i.test(secondCompact.message), JSON.stringify(secondCompact))
   const previewDuring = await previewTry

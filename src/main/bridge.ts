@@ -215,6 +215,18 @@ function answeringNow(): boolean {
 const compacting = new Set<string>()
 
 /**
+ * Whether a chat's message must wait for a compaction: that chat's own.
+ *
+ * A summary can run for minutes, in passes, and every chat refusing its messages for all that
+ * time would make one compaction stop the others. A chat turn changes nothing but its own
+ * conversation. An agent turn still waits for any compaction (see withAgentTurn): the agent is one
+ * shared object, and what it sends is read from the session being compacted.
+ */
+function chatCompacting(chatId: string): boolean {
+  return compacting.has(`chat:${chatId}`)
+}
+
+/**
  * The chats a message is being prepared for, by id, from the first line of chat:send.
  *
  * The turn is only in `inFlightChats` once its attachments are stored and its video is looked at,
@@ -4600,7 +4612,7 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
 {
   const send = handlers['chat:send'] as unknown as (chatId: string, ...rest: unknown[]) => Promise<unknown>
   handlers['chat:send'] = (async (chatId: string, ...rest: unknown[]) => {
-    if (compacting.size > 0) throw new Error('A conversation is being compacted right now — try again in a moment.')
+    if (chatCompacting(String(chatId))) throw new Error('This conversation is being compacted right now — try again in a moment.')
     sending.set(chatId, (sending.get(chatId) ?? 0) + 1)
     try {
       return await send(chatId, ...rest)
