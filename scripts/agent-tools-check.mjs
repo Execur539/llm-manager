@@ -80,7 +80,9 @@ fs.writeFileSync(
   dataEntry,
   `export * from ${JSON.stringify(path.join(ROOT, 'src/main/agent/tools/agentic.ts').replace(/\\/g, '/'))}\n` +
     `export { run, get, all, closeDb } from ${JSON.stringify(path.join(ROOT, 'src/main/storage/db.ts').replace(/\\/g, '/'))}\n` +
-    `export { allMemory, addMemory } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/memory.ts').replace(/\\/g, '/'))}\n`
+    `export { allMemory, addMemory } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/memory.ts').replace(/\\/g, '/'))}\n` +
+    `export { summariseTranscript, COMPACTION_FAILED } from ${JSON.stringify(path.join(ROOT, 'src/main/agent/summarise.ts').replace(/\\/g, '/'))}\n` +
+    `export { llama } from ${JSON.stringify(path.join(ROOT, 'src/main/runtime/llama.ts').replace(/\\/g, '/'))}\n`
 )
 
 await build({
@@ -114,6 +116,7 @@ const { gitTools } = await load('git')
 const { webTools, isPrivateHost, assertFetchable, fetchChecked } = await load('web')
 const { McpConnection, stdioLauncher, pickResponse, mergeEnv } = await load('mcp')
 const { BidiSession } = await load('bidi')
+const { summariseTranscript, COMPACTION_FAILED, llama } = data
 const { BidiDriver, browserTools } = await load('browser')
 const { filesystemTools } = await load('filesystem')
 const { workflowTools } = await load('workflow')
@@ -628,6 +631,35 @@ process.stdin.on('data', (d) => {
     await s2.close()
     for (const s of openSockets) s.destroy()
     wsServer.close()
+  }
+
+  // ------------------------------------------------------------ compaction
+  section('summariseTranscript: a part that cannot be summarised is said so')
+  {
+    const items = Array.from({ length: 4 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', text: `message ${i} ` + 'word '.repeat(4000) }))
+    const realComplete = llama.complete
+    let call = 0
+    const mergeInputs = []
+    const failChunk = 2
+    llama.complete = async ({ messages }) => {
+      const user = messages[1].content
+      if (/^Part 1:/.test(user)) {
+        mergeInputs.push(user)
+        return 'MERGED'
+      }
+      call++
+      return call === failChunk ? '' : `summary ${call}`
+    }
+    try {
+      const out = await summariseTranscript(items, { kind: 'agent', helper: null })
+      check('the result is a real summary, not the failure note', out === 'MERGED', out)
+      check('the merge was given a placeholder where the part failed',
+        mergeInputs.length === 1 && new RegExp(`Part 2:\\n\\[Part ${failChunk} of \\d+ of the earlier conversation could not be summarised`).test(mergeInputs[0]), mergeInputs[0]?.slice(0, 300))
+      llama.complete = async () => ''
+      check('when every part fails it is still the failure note', (await summariseTranscript(items, { kind: 'agent', helper: null })) === COMPACTION_FAILED)
+    } finally {
+      llama.complete = realComplete
+    }
   }
 } catch (err) {
   fail++

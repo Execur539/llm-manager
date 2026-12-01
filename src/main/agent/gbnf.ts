@@ -1,13 +1,14 @@
 /**
  * JSON Schema -> GBNF grammar compiler.
  *
- * llama.cpp enforces a GBNF grammar at sampling time, which is what lets a small local model
- * emit *structurally valid* tool calls even when it was never trained for tool use. This is
- * the reliability decision from Round 13: constrain the shape, accept that argument-level
- * mistakes still happen, and let errors flow back into the conversation.
+ * llama.cpp enforces a GBNF grammar at sampling time, so a grammar built from a tool's schema can
+ * make even a small local model emit a call that parses. That was the idea from Round 13.
  *
- * Note the deliberate limit: this guarantees the call parses and has the right field types.
- * It does not guarantee the model picked the *right* tool or sensible values.
+ * Status: experimental, and not wired in. Nothing in the app passes these grammars to llama.cpp
+ * (tool calls go through its native `tools` parameter; see runtime/llama.ts), and only the smoke
+ * test exercises this file. Two limits to know before relying on it: an `integer` is compiled to
+ * the same rule as `number`, so it does not guarantee a whole number, and it can only constrain the
+ * shape of a call, never whether the model chose the right tool or sensible values.
  */
 
 interface JsonSchema {

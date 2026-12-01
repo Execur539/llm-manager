@@ -94,15 +94,22 @@ export async function summariseTranscript(
   }
 
   const parts: string[] = []
+  let summarised = 0
   for (let i = 0; i < plan.chunks.length && !signal?.aborted; i++) {
     progress(i, 'chunk')
     const out =
       (await byHelper(instructions.chunk, plan.chunks[i], HELPER_CHUNK_OUTPUT_TOKENS)) ||
       (await byMain(instructions.chunk, plan.chunks[i], helper ? HELPER_CHUNK_OUTPUT_TOKENS : 1024))
-    if (out) parts.push(out)
+    if (out) {
+      parts.push(out)
+      summarised++
+    } else if (!signal?.aborted) {
+      // Said, not skipped: a summary with a silent hole reads as if nothing happened there.
+      parts.push(`[Part ${i + 1} of ${plan.chunks.length} of the earlier conversation could not be summarised; recall_search can find what it said.]`)
+    }
   }
 
-  if (!parts.length) return COMPACTION_FAILED
+  if (!summarised) return COMPACTION_FAILED
 
   // One account rather than several, merged in rounds when the parts would not fit one pass.
   let layer = parts
