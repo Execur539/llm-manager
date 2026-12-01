@@ -492,6 +492,12 @@ class McpManager {
   private connections = new Map<string, McpConnection>()
   /** The attempt in flight for each server id, so a second caller shares it. */
   private connecting = new Map<string, Promise<McpConnectResult>>()
+  /**
+   * Connections whose process is already running but whose handshake has not finished. They are
+   * not in `connections` until it does, so closeAll() would never see them, and a slow `npx -y`
+   * start would outlive the app.
+   */
+  private starting = new Set<McpConnection>()
   /** Bumped by closeAll, so an attempt that was still starting then does not register afterwards. */
   private epoch = 0
 
@@ -582,10 +588,13 @@ class McpManager {
     const epoch = this.epoch
     const attempt = (async (): Promise<McpConnectResult> => {
       const conn = new McpConnection(config)
+      this.starting.add(conn)
       try {
         await conn.connect()
       } catch (err) {
         return { id: config.id, name: config.name, ok: false, tools: 0, error: err instanceof Error ? err.message : String(err) }
+      } finally {
+        this.starting.delete(conn)
       }
       // The server may have been removed or switched off while it was starting; it must not come
       // back to life afterwards and keep offering tools.
@@ -661,6 +670,8 @@ class McpManager {
     this.epoch++
     for (const [, conn] of this.connections) conn.close()
     this.connections.clear()
+    for (const conn of this.starting) conn.close()
+    this.starting.clear()
   }
 }
 

@@ -346,6 +346,24 @@ try {
       const noModelA = await messages(p2, 'unknown.gguf')
       check('and on /v1/messages in the Anthropic envelope', noModelA.status === 503 && JSON.parse(noModelA.body).type === 'error', noModelA.body)
       await failingLoad.stop()
+
+      // A swap would tear the model down under a reply the desktop is writing; the request is turned away instead.
+      current = { model: { filename: 'model-b.gguf', caps: { reasoning: null } } }
+      script = sayModel
+      events.length = 0
+      let busy = 'The desktop is answering a message; try again when it has finished.'
+      const guarded = new m.ApiServer()
+      const p3 = await freePort()
+      await guarded.start({ port: p3, apiKey: null, jitLoad: true, exposeToNetwork: false, loadModel, listModels: () => models, swapBlocked: () => busy })
+      const blocked = await chat(p3, 'model-a.gguf')
+      check('a swap is refused with a 503 while the desktop is answering', blocked.status === 503 && JSON.parse(blocked.body).error.type === 'overloaded_error', blocked.body)
+      check('and nothing was swapped', !events.some((e) => e.startsWith('swap:')) && current.model.filename === 'model-b.gguf', events.join(','))
+      const sameModel = await chat(p3, 'model-b.gguf')
+      check('the model already loaded is still served', sameModel.status === 200, sameModel.body)
+      busy = null
+      const free = await chat(p3, 'model-a.gguf')
+      check('and the swap goes ahead once it has finished', free.status === 200 && events.includes('swap:model-a.gguf'), free.body)
+      await guarded.stop()
     } finally {
       await server.stop()
     }

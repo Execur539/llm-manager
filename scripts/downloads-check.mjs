@@ -240,6 +240,25 @@ try {
     await clear()
   }
 
+  // ------------------------------------------------------------ recovery on start
+  {
+    const row = (id, st) =>
+      run(
+        'INSERT INTO downloads (id, repo, filename, url, dest, bytes_total, bytes_done, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 10, 0, ?, 1, 1)',
+        id,
+        null,
+        `${id}.gguf`,
+        `http://x/${id}.gguf`,
+        path.join(models, `${id}.gguf`),
+        st
+      )
+    for (const st of ['queued', 'downloading', 'verifying', 'failed', 'done']) row(`rec-${st}`, st)
+    q.recoverOnStart()
+    check('interrupted and waiting downloads come back paused', ['queued', 'downloading', 'verifying'].every((st) => status(`rec-${st}`)?.status === 'paused'), JSON.stringify(all('SELECT id, status FROM downloads')))
+    check('finished and failed ones are left as they were', status('rec-failed')?.status === 'failed' && status('rec-done')?.status === 'done')
+    await clear()
+  }
+
   // ------------------------------------------------------------ partial cleanup (NET-05)
   {
     const mk = (repo, name, text = 'x') => {

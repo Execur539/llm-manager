@@ -595,7 +595,12 @@ app.on('window-all-closed', () => {
 const SHUTDOWN_LIMIT_MS = 10_000
 
 app.on('before-quit', (event) => {
-  if (shuttingDown) return
+  if (shuttingDown) {
+    // A second quit request while the first is still stopping children. Letting it through would end the
+    // process mid-shutdown; app.exit(0) below does not raise this event again.
+    event.preventDefault()
+    return
+  }
   shuttingDown = true
   userChoseQuit = true
   event.preventDefault()

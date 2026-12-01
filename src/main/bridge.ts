@@ -196,6 +196,11 @@ function assertAgentIdle(): void {
  */
 const callOrigin = new AsyncLocalStorage<CallOrigin>()
 
+/** True while a chat reply or an agent turn is being written, which a model swap would cut off. */
+function answeringNow(): boolean {
+  return agentTurnAbort !== null || inFlightChats.size > 0
+}
+
 /** True when the handler running now was reached through the remote web server. */
 function isRemoteCall(): boolean {
   return callOrigin.getStore()?.remote === true
@@ -2140,6 +2145,7 @@ async function startApiServer(): Promise<{ running: true; port: number }> {
     loadModel: async (id) => {
       await loadModelById(id)
     },
+    swapBlocked: () => (answeringNow() ? 'The desktop is answering a message; try again when it has finished.' : null),
     listModels: () => library.map((m) => ({ id: m.id, filename: m.filename, bytes: m.bytes })),
     embed: async (texts) => rag.embeddings.embed(texts, (await getHardware()).backend)
   })
@@ -2407,7 +2413,12 @@ export const handlers: Record<string, (...args: never[]) => unknown> = {
   },
 
   // ---- model runtime
-  'model:load': (modelId: string, plan?: FitPlan) => loadModelById(modelId, plan),
+  'model:load': (modelId: string, plan?: FitPlan) => {
+    // A remote browser's swap would end the reply the desktop is writing; the person at the desktop
+    // chose theirs knowing what is running.
+    if (isRemoteCall() && answeringNow()) throw new Error('The desktop is answering a message. Load a model once it has finished.')
+    return loadModelById(modelId, plan)
+  },
   'model:sampling-defaults': () => llama.samplingDefaults(),
   'model:unload': async () => {
     await llama.preemptIdle()
@@ -4289,6 +4300,9 @@ export async function invokeBridge(channel: string, args: unknown[], origin?: Ca
   return origin ? callOrigin.run(origin, call) : call()
 }
 
+/** Longest shutdown waits for background work to unwind before it stops the model server anyway. */
+const IDLE_WORK_LIMIT_MS = 2000
+
 /**
  * Stop everything this process started, whatever state it is in.
  *
@@ -4305,7 +4319,26 @@ export async function shutdown(): Promise<void> {
       logger.warn('shutdown', `${name} failed`, String(err))
     }
   }
-  await step('idle work', () => llama.preemptIdle())
+  // Answer turns first: aborting runs the listeners that kill what a tool started (a build, an ffmpeg run).
+  // One macrotask lets those listeners begin their kills before the steps below, and app.exit, run.
+  await step('running turns', async () => {
+    agentTurnAbort?.abort()
+    for (const c of inFlightChats.values()) c.abort()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  })
+  // Bounded: a protected conversation being sealed cannot be interrupted, and the model server must not
+  // wait out its encryption before it is told to stop (the watchdog would exit with VRAM still held).
+  await step('idle work', async () => {
+    let timer: NodeJS.Timeout | undefined
+    const patience = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, IDLE_WORK_LIMIT_MS)
+    })
+    try {
+      await Promise.race([llama.preemptIdle(), patience])
+    } finally {
+      clearTimeout(timer)
+    }
+  })
   await Promise.all([
     step('permission rules', persistPermissionRules),
     step('background jobs', killAllJobs),

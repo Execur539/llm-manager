@@ -39,6 +39,12 @@ export interface ApiServerOptions {
   exposeToNetwork: boolean
   /** resolve a model name to something loadable, and load it */
   loadModel: (name: string) => Promise<void>
+  /**
+   * Why a model swap cannot happen right now, or null when it can. The request queue orders API
+   * requests among themselves only; a reply the desktop or the remote web UI is writing is not in
+   * it, and a swap would tear the model down under that reply.
+   */
+  swapBlocked?: () => string | null
   listModels: () => { id: string; filename: string; bytes: number }[]
   /**
    * Embeds texts with the dedicated embedding model (the one retrieval uses). The chat model's
@@ -431,6 +437,8 @@ export class ApiServer {
     if (current === requested) return
     const known = this.opts.listModels().find((m) => m.filename === requested || m.id === requested)
     if (!known) return // unknown name: fall through to whatever is loaded
+    const blocked = this.opts.swapBlocked?.()
+    if (blocked) throw new BadRequest(blocked, 503, 'overloaded_error')
     await this.opts.loadModel(known.id)
   }
 
