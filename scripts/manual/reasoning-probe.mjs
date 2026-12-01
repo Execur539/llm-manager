@@ -5,21 +5,21 @@
  * templates shipped by the model authors, which is where the awkward cases live — aliases,
  * derived variables, validation tuples.
  *
- *   node scripts/reasoning-check.mjs <file.gguf> [more.gguf ...]
+ *   node scripts/manual/reasoning-probe.mjs <file.gguf> [more.gguf ...]
  */
 
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-tests.mjs')], { stdio: 'ignore' })
-const { readGguf } = await import('./built/gguf.js')
-const { detectReasoning } = await import('./built/reasoning.js')
+const { readGguf } = await import('../built/gguf.js')
+const { detectReasoning } = await import('../built/reasoning.js')
 
 const files = process.argv.slice(2)
 if (!files.length) {
-  console.error('usage: node scripts/reasoning-check.mjs <file.gguf> [...]')
+  console.error('usage: node scripts/manual/reasoning-probe.mjs <file.gguf> [...]')
   process.exit(1)
 }
 

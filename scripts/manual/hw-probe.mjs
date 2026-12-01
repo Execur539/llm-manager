@@ -1,6 +1,15 @@
 // Runs detection and the fit engine against this machine's real hardware.
-import { detectHardware, refreshFreeVram } from './built/gpu.js'
-import { planFit, DEFAULT_CONSTRAINTS, fmtBytes, kvCacheBytes } from './built/engine.js'
+// Run with: node scripts/manual/hw-probe.mjs. Reads this machine's GPUs; not part of npm test.
+
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+// Bundle the modules this probe reads (scripts/built is not checked in).
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-tests.mjs')], { stdio: 'ignore' })
+const { detectHardware, refreshFreeVram } = await import('../built/gpu.js')
+const { planFit, DEFAULT_CONSTRAINTS, fmtBytes, kvCacheBytes } = await import('../built/engine.js')
 
 const GB = 1024 ** 3
 const hw = await detectHardware()

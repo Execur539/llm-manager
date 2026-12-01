@@ -1,5 +1,14 @@
 // Parses a real GGUF file and prints what the auto-fit engine would see.
-import { readGguf, extractArchInfo, templateSupportsTools } from './built/gguf.js'
+// Run with: node scripts/manual/gguf-probe.mjs <file.gguf>. Needs a real model file; not part of npm test.
+
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+// Bundle the modules this probe reads (scripts/built is not checked in).
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-tests.mjs')], { stdio: 'ignore' })
+const { readGguf, extractArchInfo, templateSupportsTools } = await import('../built/gguf.js')
 
 const file = process.argv[2]
 const meta = await readGguf(file)

@@ -1,7 +1,16 @@
 // Plans a fit for a real GGUF on this machine's real hardware.
-import { readGguf, extractArchInfo } from './built/gguf.js'
-import { detectHardware } from './built/gpu.js'
-import { planFit, DEFAULT_CONSTRAINTS, fmtBytes, kvCacheBytes } from './built/engine.js'
+// Run with: node scripts/manual/real-fit.mjs <file.gguf>. Needs a real model file; not part of npm test.
+
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+// Bundle the modules this probe reads (scripts/built is not checked in).
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-tests.mjs')], { stdio: 'ignore' })
+const { readGguf, extractArchInfo } = await import('../built/gguf.js')
+const { detectHardware } = await import('../built/gpu.js')
+const { planFit, DEFAULT_CONSTRAINTS, fmtBytes, kvCacheBytes } = await import('../built/engine.js')
 
 const meta = await readGguf(process.argv[2])
 const arch = extractArchInfo(meta)
