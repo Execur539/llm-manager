@@ -199,6 +199,15 @@ const chat = (port, model, extra = {}, headers = {}) =>
   request(port, 'POST', '/v1/chat/completions', { headers, body: { model, messages: [{ role: 'user', content: 'hi' }], ...extra } })
 const messages = (port, model, extra = {}, headers = {}) =>
   request(port, 'POST', '/v1/messages', { headers, body: { model, max_tokens: 50, messages: [{ role: 'user', content: 'hi' }], ...extra } })
+/** Poll until `cond()` holds, for at most `ms`; the answer says whether it did. */
+const until = async (cond, ms = 2000) => {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (cond()) return true
+    await new Promise((r) => setTimeout(r, 10))
+  }
+  return cond()
+}
 const statusesLogged = () => m.all('SELECT endpoint, status FROM requests ORDER BY id')
 
 try {
@@ -424,19 +433,24 @@ try {
         yield { type: 'finish', reason: 'stop' }
       }
       const first = chat(port, 'model-a.gguf')
-      await new Promise((r) => setTimeout(r, 60))
+      check('the first request is generating', await until(() => events.includes('gen:model-a.gguf')), events.join(','))
       for (const label of ['chat completions', 'messages']) {
         // A second client that is queued behind the first for the other model, then goes away.
+        const waiting = m.requestQueue.depth
         const req = http.request({ host: '127.0.0.1', port, method: 'POST', path: label === 'messages' ? '/v1/messages' : '/v1/chat/completions', headers: { 'Content-Type': 'application/json' } })
+        const closed = new Promise((r) => req.on('close', r))
         req.on('error', () => undefined)
         req.end(JSON.stringify({ model: 'model-b.gguf', max_tokens: 5, messages: [{ role: 'user', content: 'hi' }] }))
-        await new Promise((r) => setTimeout(r, 60))
+        // Only a request the server has queued tests anything; one that never arrived is not "dropped".
+        check(`the ${label} request is in the queue before it leaves`, await until(() => m.requestQueue.depth === waiting + 1), `depth ${m.requestQueue.depth}, was ${waiting}`)
         req.destroy()
-        await new Promise((r) => setTimeout(r, 60))
+        await closed
+        // A round trip on a new connection: the server has handled the hang-up that came before it.
+        await request(port, 'GET', '/health')
       }
       release()
       await first
-      await new Promise((r) => setTimeout(r, 150))
+      check('the queue drains', await until(() => m.requestQueue.depth === 0), String(m.requestQueue.depth))
       check('no swap to the other model happened for either dead request', !events.some((e) => e.startsWith('swap:')), events.join(','))
     } finally {
       await server.stop()

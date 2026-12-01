@@ -1,6 +1,15 @@
 // Predicted context per quant on this machine, using geometry measured from the real model.
-import { detectHardware } from './built/gpu.js'
-import { planFit, DEFAULT_CONSTRAINTS, fmtBytes } from './built/engine.js'
+// Run with: node scripts/manual/quant-compare.mjs. Reads this machine's GPUs; not part of npm test.
+
+import path from 'node:path'
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+// Bundle the modules this probe reads (scripts/built is not checked in).
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
+execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-tests.mjs')], { stdio: 'ignore' })
+const { detectHardware } = await import('../built/gpu.js')
+const { planFit, DEFAULT_CONSTRAINTS, fmtBytes } = await import('../built/engine.js')
 
 const GB = 1024 ** 3
 

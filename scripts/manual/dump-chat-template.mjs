@@ -3,21 +3,21 @@
  *
  * Reads metadata only — no weights are loaded and no inference runs.
  *
- *   node scripts/dump-chat-template.mjs <file.gguf> [--full]
+ *   node scripts/manual/dump-chat-template.mjs <file.gguf> [--full]
  */
 
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 execFileSync(process.execPath, [path.join(ROOT, 'scripts/build-tests.mjs')], { stdio: 'ignore' })
-const { readGguf } = await import('./built/gguf.js')
+const { readGguf } = await import('../built/gguf.js')
 
 const file = process.argv[2]
 const full = process.argv.includes('--full')
 if (!file) {
-  console.error('usage: node scripts/dump-chat-template.mjs <file.gguf> [--full]')
+  console.error('usage: node scripts/manual/dump-chat-template.mjs <file.gguf> [--full]')
   process.exit(1)
 }
 

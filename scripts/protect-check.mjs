@@ -127,10 +127,11 @@ try {
   }
 
   console.log('passwords and recovery keys')
-  const t0 = Date.now()
   const wrap = await c.wrapKey('correct horse battery', key, c.PASSWORD_COST)
-  const ms = Date.now() - t0
-  check(`wrapping under a password takes a noticeable moment (${ms} ms)`, ms > 50 && ms < 5000)
+  // The cost is asserted as the parameters stored with the wrap, not as a stopwatch reading, which
+  // depends on the CPU. scrypt needs 128 * N * r bytes; 128 MiB per guess (N = 2^17, r = 8) is the floor.
+  check('a password is stretched with at least 128 MiB of scrypt memory per guess', wrap.n >= 2 ** 17 && wrap.r >= 8 && wrap.p >= 1 && 128 * wrap.n * wrap.r >= 128 * 1024 * 1024, JSON.stringify({ n: wrap.n, r: wrap.r, p: wrap.p }))
+  check('and the wrap records the cost it was made with, so it unwraps if the default changes', wrap.n === c.PASSWORD_COST)
   check('the password unwraps the key', (await c.unwrapKey('correct horse battery', wrap))?.equals(key) === true)
   check('a wrong password unwraps nothing', (await c.unwrapKey('correct horse batterY', wrap)) === null)
   const rk = c.newRecoveryKey()

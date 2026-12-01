@@ -26,9 +26,17 @@ npm run typecheck        # main/preload and renderer tsconfigs
 npm test                 # over 1,500 assertions over the pure logic, runs under plain Node
 ```
 
-CI runs the same two commands on every push and pull request. `npm run test:e2e` drives the real
-app through a harness with mock data; it launches windows, so it is run by hand and is not part of
-CI.
+CI runs the same two commands on every push and pull request.
+
+These are run by hand and are not part of `npm test` or CI, because each needs something a plain
+runner does not have:
+
+| Command | Why it is opt-in |
+| --- | --- |
+| `npm run test:e2e` | Drives the real app through a harness with mock data; it launches windows. |
+| `node scripts/launcher-check.mjs` | Builds and runs the portable launcher against a scratch registry key; needs NSIS (`makensis`). |
+| `node scripts/manual/state-save-probe.mjs [model.gguf]` | Saves and reloads conversation state against a real `llama-server` and a small model; skips itself if either is missing. |
+| `node scripts/manual/*-probe.mjs`, `real-fit.mjs`, `quant-compare.mjs`, `dump-chat-template.mjs` | Inspection tools that read a real `.gguf` file or this machine's GPUs and print what they find. They assert nothing, so they are named probes rather than checks. |
 
 ## Where to look
 

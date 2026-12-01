@@ -1560,7 +1560,7 @@ section('Byte formatting')
 section('Reasoning detection')
 {
   // Shaped after the templates actually shipped by these models. The local-file check in
-  // scripts/reasoning-check.mjs covers the real thing; these pin the awkward cases.
+  // scripts/manual/reasoning-probe.mjs covers the real thing; these pin the awkward cases.
 
   // Qwen3.8: validates against a tuple *after* remapping 'high' onto 'xhigh'.
   const qwen38 = `

@@ -7,7 +7,7 @@
  * is refused rather than loaded. Uses a small hybrid model (recurrent layers, the case where a
  * state cannot be stepped back) if one is in the library, and skips otherwise.
  *
- *   node scripts/state-save-check.mjs [path\to\small-model.gguf]
+ *   node scripts/manual/state-save-probe.mjs [path\to\small-model.gguf]
  */
 
 import fs from 'node:fs'
@@ -18,7 +18,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { build } from 'esbuild'
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..')
 const model = process.argv[2] ?? 'D:\\Apps\\LLM-Manager\\LLMManagerModels\\unsloth__Qwen3.5-2B-GGUF\\Qwen3.5-2B-Q4_K_M.gguf'
 const server = path.join(ROOT, 'vendor', 'llama.cpp', 'cpu', 'llama-server.exe')
 if (!fs.existsSync(model) || !fs.existsSync(server)) {

@@ -174,10 +174,12 @@ section('Library: stray shards, projector pairing, and a failing index save')
     put('org-repo/.partial/x.gguf.part', 1000)
     put('org-repo/.partial/x.gguf.part.parts', 24)
     put('.partial/y.gguf.part', 100)
+    put('other-org-repo/.partial/z.gguf.part.prealloc', 300)
+    put('a-folder/deeper/.partial/w.gguf.part.parts.tmp', 40)
     put('org-repo/.partial/notes.txt', 5000) // not one of the queue's files
     put('org-repo/done.gguf', 7)
     const usage = await lib.libraryDiskUsage(models)
-    check('the partial-download figure counts every .partial folder', usage.partialBytes === 1124, String(usage.partialBytes))
+    check('the partial-download figure counts every .partial folder', usage.partialBytes === 1464, String(usage.partialBytes))
     check('and the finished models are counted apart', usage.fileCount === 1 && usage.totalBytes === 7)
   }
 
@@ -274,6 +276,8 @@ section('Relocation: never overwrites, never leaves partial files, never loses a
         fs.readFileSync(path.join(to, 'sub/c.gguf'), 'utf8') === 'CCC')
     check('and is a finished move with a warning, not a failure',
       result.done === true && !result.error && /could not be fully removed/.test(result.warning ?? ''), JSON.stringify(result))
+    check('the warning names the old folder so the user can clear it by hand',
+      (result.warning ?? '').includes(from) && (result.warning ?? '').includes(to), result.warning)
   }
 
   // A link the copy cannot carry.

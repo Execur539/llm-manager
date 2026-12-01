@@ -95,7 +95,7 @@ fs.writeFileSync(
   [
     `export { execTools } from ${src('src/main/agent/tools/exec.ts')}`,
     `export { dataTools } from ${src('src/main/agent/tools/data.ts')}`,
-    `export { gitTools } from ${src('src/main/agent/tools/git.ts')}`,
+    `export { gitTools, filterOverrides } from ${src('src/main/agent/tools/git.ts')}`,
     `export { webTools, fetchChecked } from ${src('src/main/agent/tools/web.ts')}`,
     `export { workflowTools } from ${src('src/main/agent/tools/workflow.ts')}`,
     `export { filesystemTools } from ${src('src/main/agent/tools/filesystem.ts')}`,
@@ -275,6 +275,40 @@ try {
     check('git_status and git_diff still work beside a filter driver', /a\.txt/.test(status2) && /\+two/.test(diff2), status2 + diff2)
     g('config', '--unset', 'filter.evil.clean')
     g('config', '--unset', 'filter.evil.required')
+    fs.rmSync(path.join(repo, '.git', 'info', 'attributes'), { force: true })
+
+    // A long-running process driver is the other way status starts a program. The one here only leaves
+    // a marker and exits, and is marked required, which makes git die when its command is blanked.
+    const proc = path.join(WORK, 'process-filter.js')
+    fs.writeFileSync(proc, `require('fs').writeFileSync(${JSON.stringify(marker('process'))}, 'ran')`)
+    g('config', 'filter.evil.process', `"${NODE}" "${proc.replace(/\\/g, '/')}"`)
+    g('config', 'filter.evil.required', 'true')
+    fs.writeFileSync(path.join(repo, '.git', 'info', 'attributes'), '* filter=evil\n')
+    touchA()
+    try { g('status', '--porcelain') } catch { /* it fails: the program speaks no protocol; it ran */ }
+    check('(a process driver does start a program under plain git, so the check can tell)', fs.existsSync(marker('process')), JSON.stringify(fs.readdirSync(markers)))
+    fs.rmSync(marker('process'), { force: true })
+    touchA()
+    const status3 = String(await tool(m.gitTools, 'git_status').run({}, ctxFor({ cwd: repo })))
+    touchA()
+    const diff3 = String(await tool(m.gitTools, 'git_diff').run({}, ctxFor({ cwd: repo })))
+    check('git_status and git_diff do not run a process driver', !fs.existsSync(marker('process')), JSON.stringify(fs.readdirSync(markers)))
+    check('and a required process driver does not make them fail', /a\.txt/.test(status3) && /\+two/.test(diff3), status3 + diff3)
+
+    // The overrides themselves: every driver kind is blanked, a required driver stops being required,
+    // and the commands Git LFS registers are left alone so its pointer files are not reported as changed.
+    g('config', 'filter.evil.smudge', 'evil-smudge %f')
+    g('config', 'filter.lfs.clean', 'git-lfs clean -- %f')
+    g('config', 'filter.lfs.smudge', 'git-lfs smudge -- %f')
+    g('config', 'filter.lfs.process', 'git-lfs filter-process')
+    g('config', 'filter.lfs.required', 'true')
+    const overrides = await m.filterOverrides(ctxFor({ cwd: repo }))
+    const set = new Set(overrides.filter((x) => x !== '-c'))
+    check('a smudge driver is blanked', set.has('filter.evil.smudge='), JSON.stringify(overrides))
+    check('a process driver is blanked', set.has('filter.evil.process='), JSON.stringify(overrides))
+    check('a required driver is no longer required', set.has('filter.evil.required=false'), JSON.stringify(overrides))
+    check('the Git LFS commands are not blanked', ![...set].some((x) => x.startsWith('filter.lfs.')), JSON.stringify(overrides))
+    for (const k of ['filter.evil.process', 'filter.evil.required', 'filter.evil.smudge', 'filter.lfs.clean', 'filter.lfs.smudge', 'filter.lfs.process', 'filter.lfs.required']) g('config', '--unset', k)
     fs.rmSync(path.join(repo, '.git', 'info', 'attributes'), { force: true })
 
     // git_commit with paths commits those paths and nothing else that was already staged.
@@ -725,6 +759,10 @@ try {
     check('a database over 32 MB is recorded as unrestorable, not copied', bigSnap.length === 1 && bigSnap[0].unrestorable.includes(bigDb), JSON.stringify(bigSnap))
     await m.checkpointFiles('big-file-chat', [bigDb])
     check('a plain file of that size is still copied', (await m.listCheckpoints('big-file-chat'))[0].unrestorable.length === 0)
+    await m.checkpointFiles('small-db-chat', [realDb], new Set([realDb]))
+    const smallSnap = await m.listCheckpoints('small-db-chat')
+    check('a database under the cap is copied', smallSnap.length === 1 && smallSnap[0].unrestorable.length === 0 && smallSnap[0].files.includes(realDb), JSON.stringify(smallSnap))
+    fs.rmSync(path.join(APPDATA, 'checkpoints', 'small-db-chat'), { recursive: true, force: true })
     fs.rmSync(path.join(APPDATA, 'checkpoints', 'big-file-chat'), { recursive: true, force: true })
     fs.rmSync(path.join(APPDATA, 'checkpoints', bigSid), { recursive: true, force: true })
     fs.rmSync(bigDb, { force: true })
