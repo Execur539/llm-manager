@@ -394,7 +394,26 @@ async function startApp(): Promise<void> {
    * several instances run side by side on purpose, each with its own data folder.
    */
   if (!process.env.LLMM_E2E) {
-    if (!app.requestSingleInstanceLock()) {
+    // Started by an update, the lock may still be held for a moment by the version that was ended
+    // just above, so it is asked for again for a few seconds before giving up.
+    const handingOver = !!process.env.LLMM_UPDATE_TARGET
+    let locked = app.requestSingleInstanceLock()
+    for (let i = 0; !locked && handingOver && i < 20; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 250))
+      locked = app.requestSingleInstanceLock()
+    }
+    if (!locked) {
+      // A person who launched a second copy gets nothing: the first one comes forward. An update
+      // that cannot take over is different, nothing else is about to appear and the exe was never
+      // replaced, so it says so rather than exiting with no window and no message.
+      if (handingOver) {
+        dialog.showErrorBox(
+          'LLM Manager is still running',
+          'The update could not start because the previous copy of LLM Manager is still running. ' +
+            'Close it from the system tray or Task Manager, then start LLM Manager again. ' +
+            'Your files and settings were not changed.'
+        )
+      }
       app.exit(0)
       return
     }

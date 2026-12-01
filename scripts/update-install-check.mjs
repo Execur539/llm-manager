@@ -236,6 +236,61 @@ console.log('\nWhat the user is told')
   check('one that could not replace the exe names the file', m.notReplacedText('1.8.0', portable).includes(portable))
 }
 
+console.log('\nThe version that started this one is waited for, then ended')
+{
+  const { spawn } = await import('node:child_process')
+  // The shared stub has no `shell`, which this module imports; this one adds it. The app data
+  // folder is redirected so the logger writes into the throwaway folder, not the user's.
+  const stub = path.join(work, 'electron-stub.mjs')
+  await fsp.writeFile(stub, `export const app = { isPackaged: false, getPath: () => ${JSON.stringify(work)} }
+export const shell = {}
+export default { app, shell }
+`)
+  process.env.LLMM_APPDATA_DIR = path.join(work, 'appdata')
+  const upd = await esbuild.build({
+    entryPoints: [path.join(ROOT, 'src', 'main', 'update', 'index.ts')],
+    format: 'esm',
+    platform: 'node',
+    bundle: true,
+    write: false,
+    logLevel: 'error',
+    external: ['electron', 'better-sqlite3'],
+    alias: { '@shared': path.join(ROOT, 'src', 'shared'), electron: stub }
+  })
+  const updMod = path.join(os.tmpdir(), `llmm-update-${process.pid}.mjs`)
+  await fsp.writeFile(updMod, upd.outputFiles[0].text, 'utf8')
+  const u = await import(`file://${updMod.replace(/\\/g, '/')}`)
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  // A predecessor that has already gone costs nothing.
+  const quick = spawn(process.execPath, ['-e', ''], { stdio: 'ignore', windowsHide: true })
+  await new Promise((r) => quick.once('exit', r))
+  process.env.LLMM_UPDATE_FROM_PID = String(quick.pid)
+  let t0 = Date.now()
+  await u.waitForPreviousVersion(5000)
+  check('one that has already exited is not waited for', Date.now() - t0 < 1000, `${Date.now() - t0}ms`)
+
+  // One that hangs past the deadline is ended, and the call returns once it is gone.
+  const hung = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })
+  await new Promise((r) => setTimeout(r, 300))
+  process.env.LLMM_UPDATE_FROM_PID = String(hung.pid)
+  t0 = Date.now()
+  await u.waitForPreviousVersion(600)
+  check('one that hangs past the deadline is waited for that long', Date.now() - t0 >= 550, `${Date.now() - t0}ms`)
+  check('and is then ended', !alive(hung.pid))
+  check('with the answer coming back promptly after that', Date.now() - t0 < 4000, `${Date.now() - t0}ms`)
+  if (alive(hung.pid)) hung.kill()
+  check('the variable is consumed so a later start does not wait again', process.env.LLMM_UPDATE_FROM_PID === undefined)
+  await fsp.rm(updMod, { force: true }).catch(() => undefined)
+}
+
 await fsp.rm(work, { recursive: true, force: true }).catch(() => undefined)
 await fsp.rm(tmpMod, { force: true }).catch(() => undefined)
 

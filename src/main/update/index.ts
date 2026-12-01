@@ -422,26 +422,46 @@ async function installUpdate(
   return { ok: true, message: `Version ${version} is starting. This window will close.` }
 }
 
+/** Whether a process with this id is still running. */
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Before opening anything, let the version that started this one finish closing.
  *
- * Both would otherwise hold the database, the API port and llama-server at once. Bounded, so a
- * previous version that hangs on its way out costs a minute rather than this start.
+ * Both would otherwise hold the database, the API port, llama-server and the single-instance lock
+ * at once. Bounded, so a previous version that hangs on its way out costs a minute rather than
+ * this start. Past that minute the predecessor is ended: this version was started by it, to take
+ * over, and a released version that lacks the newer shutdown cap can hang on a connected remote
+ * browser tab. Without that the lock would stay held and this start would have nowhere to run.
  */
-export async function waitForPreviousVersion(): Promise<void> {
+export async function waitForPreviousVersion(graceMs = 60_000): Promise<void> {
   const pid = Number(process.env.LLMM_UPDATE_FROM_PID)
   delete process.env.LLMM_UPDATE_FROM_PID
   if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return
-  const deadline = Date.now() + 60_000
+  const deadline = Date.now() + graceMs
   while (Date.now() < deadline) {
-    try {
-      process.kill(pid, 0)
-    } catch {
-      return
-    }
+    if (!isRunning(pid)) return
     await new Promise((resolve) => setTimeout(resolve, 200))
   }
-  logger.warn('update', 'the previous version was still running after a minute; starting anyway', { pid })
+  logger.warn('update', 'the previous version was still running after a minute; ending it', { pid })
+  try {
+    process.kill(pid)
+  } catch {
+    /* already gone, or not ours to end */
+  }
+  const ended = Date.now() + 5_000
+  while (Date.now() < ended) {
+    if (!isRunning(pid)) return
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  logger.warn('update', 'the previous version could not be ended; starting anyway', { pid })
 }
 
 /**
