@@ -1,12 +1,50 @@
 # LLM Manager
 
-An all-in-one local LLM control panel for Windows: it finds and downloads models, works out how
-to fit them on your actual hardware, runs them, chats with them, serves them over an API, exposes
-them securely to the internet, and drives them as an agent with real tools.
+A local LLM control panel for Windows. It finds and downloads models, fits them to the VRAM your
+GPUs have free right now, runs them, chats with them, serves them over an OpenAI- and
+Anthropic-compatible API, and drives them as an agent with real tools.
 
 No telemetry. No cloud providers. Everything runs on your machine.
 
----
+[![License: MIT](https://img.shields.io/github/license/Execur539/llm-manager)](LICENSE)
+[![Latest release](https://img.shields.io/github/v/release/Execur539/llm-manager)](https://github.com/Execur539/llm-manager/releases/latest)
+![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)
+
+![Auto-fit planning a model across two GPUs with different amounts of free VRAM](docs/screenshots/auto-fit.png)
+
+*Auto-fit splitting a model across an RTX 5080 and an RTX 4070 Ti in proportion to the VRAM each has
+free. The screenshots in this README come from the app's end-to-end test harness with a placeholder
+model, so the model name and speed estimate are illustrative; the layout is the real UI.*
+
+## Download
+
+Get the latest build from the [Releases page](https://github.com/Execur539/llm-manager/releases/latest).
+
+- **`LLM-Manager-portable.exe`** is a single self-contained file of about 950 MB. It already
+  includes llama.cpp, FFmpeg, cloudflared, Python, ripgrep, Chromium and an embedding model. The
+  first launch unpacks it once to `%LOCALAPPDATA%\LLMManager\runtime-<version>`; later launches
+  start immediately.
+- An NSIS installer is also a supported build target (`npm run pack:installer`), but the releases
+  currently ship only the portable exe.
+
+Builds are **unsigned**, so Windows SmartScreen warns on first run ("More info", then "Run
+anyway"). If you would rather not trust a binary, build it yourself from this repo (see
+[Building](#building)).
+
+### System requirements
+
+- Windows 10 or 11, 64-bit.
+- A GPU is optional but is where the speed comes from. The app picks the backend itself:
+  - **NVIDIA** (detected through `nvidia-smi`): llama.cpp's CUDA build, with exact free/total
+    VRAM per card.
+  - **AMD, Intel, or any other GPU** with usable video memory: the Vulkan build.
+  - **No usable GPU**: the CPU build.
+- Mixed rigs are supported (for example an RTX card plus an iGPU); each adapter is measured
+  separately.
+- Disk space for the models you download. They are stored in a folder beside the app.
+
+Without the bundled binaries (a source checkout that has not run `fetch-vendor`) the app still
+starts and reports which features are unavailable.
 
 ## What it does
 
@@ -37,15 +75,21 @@ pushes each to keep thinking past where it would have stopped, and reads them to
 answer. In the agent it investigates the task several times with read-only tools, then executes
 the winning plan once for real.
 
+![The Effort slider set to Ultra, showing three attempts](docs/screenshots/effort-ultra.png)
+
 **Agent.** A supervised tool-calling loop in the spirit of Claude Code: read and write files, run
 commands and background jobs, search and browse the web, control the desktop, execute Python and
 JavaScript, and connect any MCP server for everything else. Reads run freely; writes and commands
 ask first, and the prompt shows the fully-resolved target — not the model's description of it.
 Every turn is checkpointed so it can be rewound.
 
+![The agent's tool list, coloured by approval tier](docs/screenshots/agent-tools.png)
+
 **Serve.** An OpenAI-compatible API with just-in-time model loading, plus an Anthropic Messages
 endpoint — so Claude-compatible clients can point at a local model. Local requests always take
 priority over remote ones.
+
+![The API server page with both endpoints and the request log](docs/screenshots/api-server.png)
 
 **Remote.** Reach your machine from anywhere: a zero-config Cloudflare tunnel, or your own domain
 with dynamic DNS and auto-renewing Let's Encrypt certificates issued in-process. Password + session
@@ -53,7 +97,9 @@ auth, rate limiting, and destructive actions gated to the desktop.
 
 ---
 
-## Getting started
+## Development
+
+You need Node 22 and npm. This is an Electron app (electron-vite, React, TypeScript).
 
 ```bash
 npm install
@@ -62,22 +108,20 @@ npm run dev
 ```
 
 `fetch-vendor` downloads the third-party binaries the app bundles — llama.cpp (CPU/Vulkan/CUDA),
-FFmpeg, cloudflared, Python, ripgrep, Chromium and an embedding model. It is roughly **1.5 GB** and
-resumes if interrupted.
+FFmpeg, cloudflared, Python, ripgrep, Chromium and an embedding model. It is roughly **1.6 GB** and
+resumes if interrupted. You can skip it for work that does not need a runtime; the type-check and
+tests below do not use the binaries.
 
 ```bash
 node scripts/fetch-vendor.mjs --list      # see the components and their sizes
 node scripts/fetch-vendor.mjs llama       # fetch just one
 ```
 
-Without them the app still runs — it just reports which features are unavailable rather than
-failing mysteriously.
-
-## Building
+### Building
 
 ```bash
 npm run typecheck        # both tsconfigs
-npm test                 # 282 assertions over the pure logic
+npm test                 # about 800 assertions over the pure logic, no vendor binaries needed
 npm run pack:installer   # NSIS installer
 npm run pack:portable    # single-file portable exe
 ```
@@ -98,11 +142,7 @@ Two constraints worth knowing:
 - The download cache in `vendor/.cache` is excluded from packaging — it holds the archives the
   vendor files were extracted from, and shipping both nearly doubles the exe.
 
-Builds are unsigned, so Windows SmartScreen warns on first run.
-
----
-
-## Where things live
+### Where things live
 
 ```
 <app folder>/
@@ -120,7 +160,7 @@ Builds are unsigned, so Windows SmartScreen warns on first run.
 └── logs/                      rotating logs
 ```
 
-## Layout
+### Layout
 
 ```
 src/
@@ -135,6 +175,7 @@ src/
 │   ├── api/          OpenAI + Anthropic endpoints, priority queue
 │   ├── remote/       auth, tunnel, DDNS, ACME, web server
 │   ├── chat/         persistence, multimodal message building
+│   ├── protect/ scratchpad/ ultra/
 │   ├── stats/ log/ update/ storage/
 │   └── bridge.ts     one handler map shared by desktop IPC and remote HTTP
 ├── preload/          the only renderer↔main surface
@@ -145,7 +186,7 @@ src/
 The bridge is deliberately one map. Desktop IPC and the remote web UI call the same handlers, so
 "full parity" is true by construction rather than by discipline.
 
-## Security posture
+### Security posture
 
 The agent runs machine-wide with your permissions. What stands between a confused model and your
 filesystem:
@@ -161,5 +202,21 @@ filesystem:
 - **The inference server never binds beyond loopback.** Everything from outside goes through the
   authenticated layer.
 
-See [BUILD_STATUS.md](BUILD_STATUS.md) for what is verified, what is untested, and what is known
-to be incomplete.
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## More documentation
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — a short tour of the processes, the shared bridge
+  and the main data flows.
+- [CHANGELOG.md](CHANGELOG.md) — what changed in each release.
+- [docs/plan.md](docs/plan.md) — the original design spec, kept for history.
+- [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md) — a dated build log from August 2026 recording what
+  was verified and what was not at that point. It is not kept current.
+
+## Contributing
+
+Bug reports and pull requests are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)

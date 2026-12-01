@@ -1,7 +1,15 @@
 {
   "name": "llm-manager",
   "version": "1.8.8",
-  "description": "LLM Manager",
+  "description": "Local LLM control panel for Windows: fits models to your free VRAM, chats, serves an OpenAI- and Anthropic-compatible API, and runs an agent with tools.",
+  "homepage": "https://github.com/Execur539/llm-manager#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Execur539/llm-manager.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Execur539/llm-manager/issues"
+  },
   "main": "./out/main/index.js",
   "author": "Aidan Stafford",
   "license": "MIT",

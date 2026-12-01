@@ -1,3 +1,5 @@
+> Original design spec, written before the build and kept for history. For what the app does today, see the [README](../README.md).
+
 # LLM Manager — Plan
 
 > Status: **Requirements gathering complete through Round 11 — awaiting go-ahead**
