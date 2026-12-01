@@ -1,0 +1,176 @@
+/**
+ * Checks the bridge's own guards in plain Node, by bundling the real bridge against a stand-in
+ * for Electron and calling its handlers the way the IPC layer and the remote server do.
+ *
+ *   - A second agent turn is refused while one is being set up or run, before its first await.
+ *   - A turn started by a remote caller is offered read-tier tools only, and the next turn started
+ *     at the desktop is not left with that restriction.
+ *   - A remote caller cannot answer an approval prompt while remote tools are off.
+ *   - Relocation acts on the proposal its own check produced, never on one a caller sends.
+ *
+ * No model is loaded: the turns fail for want of one, which is fine, because what is checked is
+ * what the handlers do before and around that failure.
+ *
+ *   node scripts/bridge-check.mjs
+ */
+
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { build } from 'esbuild'
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+let pass = 0
+let fail = 0
+const check = (name, cond, extra = '') => {
+  if (cond) {
+    pass++
+    console.log(`  PASS  ${name}`)
+  } else {
+    fail++
+    console.log(`  FAIL  ${name} ${extra}`)
+  }
+}
+const rejects = async (p) => {
+  try {
+    await p
+    return null
+  } catch (err) {
+    return err instanceof Error ? err.message : String(err)
+  }
+}
+
+const work = fs.mkdtempSync(path.join(os.tmpdir(), 'llmm-bridge-'))
+const exeBase = path.join(work, 'exe')
+fs.mkdirSync(exeBase, { recursive: true })
+process.env.LLMM_APPDATA_DIR = path.join(work, 'appdata')
+process.env.LLMM_PORTABLE_DIR = exeBase
+process.env.LOCALAPPDATA = path.join(work, 'local')
+
+// A stand-in that offers every name the main process imports and does nothing with any of them.
+const stub = path.join(work, 'electron-stub.mjs')
+fs.writeFileSync(
+  stub,
+  `
+const inert = new Proxy(function () {}, { get: () => inert, apply: () => inert })
+export const app = { isPackaged: false, getPath: () => ${JSON.stringify(work)}, getAppPath: () => ${JSON.stringify(ROOT)}, getVersion: () => '0.0.0', quit() {}, exit() {}, on() {} }
+export const safeStorage = { isEncryptionAvailable: () => false }
+export const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }), showSaveDialog: async () => ({ canceled: true }) }
+export const shell = { showItemInFolder() {}, openExternal: async () => {} }
+export const BrowserWindow = { getAllWindows: () => [] }
+export const nativeImage = inert
+export const clipboard = inert
+export const desktopCapturer = inert
+export const Notification = class { static isSupported() { return false } show() {} on() {} }
+export const screen = inert
+export default { app, safeStorage }
+`
+)
+
+const out = path.join(work, 'bridge.mjs')
+await build({
+  entryPoints: [path.join(ROOT, 'src/main/bridge.ts')],
+  outfile: out,
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  // The browser tool's automation library is never reached by anything under test.
+  external: ['node:sqlite', 'playwright-core', 'playwright', 'chromium-bidi', 'chromium-bidi/*'],
+  logLevel: 'error',
+  banner: { js: "import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);" },
+  alias: { '@shared': path.join(ROOT, 'src/shared'), electron: stub }
+})
+
+const bridge = await import(pathToFileURL(out).href)
+const { invokeBridge } = bridge
+const remote = { remote: true }
+
+const finish = (code) => {
+  console.log(`\n${pass} passed, ${fail} failed`)
+  try {
+    fs.rmSync(work, { recursive: true, force: true })
+  } catch {
+    /* a handle still open; the OS temp folder gets it */
+  }
+  process.exit(code)
+}
+
+try {
+  await invokeBridge('settings:get', [])
+
+  // ---- one agent turn at a time
+  const sessionId = (await invokeBridge('chat:create', [{ kind: 'agent', cwd: work }])).id
+
+  const first = invokeBridge('agent:run', [sessionId, 'hello'])
+  const second = invokeBridge('agent:run', [sessionId, 'hello again'])
+  const secondError = await rejects(second)
+  check('a second agent:run is refused while the first is claimed', /busy/i.test(secondError ?? ''), String(secondError))
+  const continueError = await rejects(invokeBridge('agent:continue', [sessionId]))
+  check('agent:continue is refused too', /busy/i.test(continueError ?? ''), String(continueError))
+  const rewindError = await rejects(invokeBridge('agent:rewind', [sessionId, 'x']))
+  check('agent:rewind is refused too', /busy/i.test(rewindError ?? ''), String(rewindError))
+  await rejects(first)
+  const third = await rejects(invokeBridge('agent:continue', [sessionId]))
+  check('the claim is released when the first turn fails', !/busy/i.test(third ?? ''), String(third))
+
+  // ---- a remote-origin turn sees read-tier tools only
+  const everyTier = async () => ((await invokeBridge('agent:tools', [])) ?? []).map((t) => t.tier)
+  const desktopTiers = await everyTier()
+  check('the desktop is offered more than read-tier tools', desktopTiers.some((t) => t !== 'read'), desktopTiers.join(','))
+
+  const remoteRun = invokeBridge('agent:run', [sessionId, 'from the browser'], remote)
+  const duringTiers = await everyTier()
+  check('while a remote turn runs, only read-tier tools are offered', duringTiers.length > 0 && duringTiers.every((t) => t === 'read'), duringTiers.join(','))
+  await rejects(remoteRun)
+  const afterTiers = await everyTier()
+  check('the restriction ends with the remote turn', afterTiers.some((t) => t !== 'read'), afterTiers.join(','))
+
+  const desktopRun = invokeBridge('agent:run', [sessionId, 'from the desktop'])
+  const desktopDuring = await everyTier()
+  check('a desktop turn is not restricted', desktopDuring.some((t) => t !== 'read'), desktopDuring.join(','))
+  await rejects(desktopRun)
+
+  // ---- approving tool use from a remote caller
+  const refused = await rejects(invokeBridge('agent:permission-response', ['x', 'allow'], remote))
+  check('a remote approval is refused while remote tools are off', !!refused, 'accepted')
+  check('the desktop can answer', (await rejects(invokeBridge('agent:permission-response', ['x', 'deny']))) === null)
+  const settings = await invokeBridge('settings:get', [])
+  await invokeBridge('settings:patch', [{ agent: { ...settings.agent, remoteToolsEnabled: true } }])
+  check('a remote approval is accepted once remote tools are on', (await rejects(invokeBridge('agent:permission-response', ['x', 'deny'], remote))) === null)
+
+  // ---- relocation moves only what its own check found
+  const victim = path.join(work, 'victim')
+  const oldModels = path.join(work, 'old-models')
+  fs.mkdirSync(victim, { recursive: true })
+  fs.mkdirSync(oldModels, { recursive: true })
+  fs.writeFileSync(path.join(victim, 'precious.txt'), 'keep me')
+  fs.writeFileSync(path.join(oldModels, 'model.gguf'), 'weights')
+  const forged = { from: victim, to: path.join(work, 'elsewhere'), appDir: exeBase, totalBytes: 7, fileCount: 1, sameVolume: true }
+
+  const noPending = await rejects(invokeBridge('relocation:move', [forged], remote))
+  check('a forged move with nothing pending is rejected', !!noPending, 'accepted')
+  check('and the folder it named is untouched', fs.existsSync(path.join(victim, 'precious.txt')))
+  const keepForged = await rejects(invokeBridge('relocation:keep', [victim]))
+  check('keeping an arbitrary path is rejected', !!keepForged, 'accepted')
+
+  fs.mkdirSync(process.env.LLMM_APPDATA_DIR, { recursive: true })
+  fs.writeFileSync(
+    path.join(process.env.LLMM_APPDATA_DIR, 'models-path.json'),
+    JSON.stringify({ modelsDir: oldModels, exeDir: path.join(work, 'gone'), updatedAt: 1 })
+  )
+  const proposal = await invokeBridge('relocation:check', [])
+  check('the check proposes moving the old models folder', proposal?.from === oldModels, JSON.stringify(proposal))
+  const keepOther = await rejects(invokeBridge('relocation:keep', [victim]))
+  check('keeping a path other than the proposal is still rejected', !!keepOther, 'accepted')
+
+  await invokeBridge('relocation:move', [forged])
+  check('a forged proposal handed to the move is ignored', fs.existsSync(path.join(victim, 'precious.txt')))
+  check('the real proposal was carried out', fs.existsSync(path.join(proposal.to, 'model.gguf')) && !fs.existsSync(oldModels))
+
+  finish(fail ? 1 : 0)
+} catch (err) {
+  console.log(`  FAIL  unexpected error: ${err instanceof Error ? err.stack : err}`)
+  fail++
+  finish(1)
+}

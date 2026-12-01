@@ -8,12 +8,12 @@
 import { app, BrowserWindow, ipcMain, Menu, Tray, dialog, nativeImage, nativeTheme, powerMonitor, protocol, shell } from 'electron'
 import path from 'node:path'
 import os from 'node:os'
-import { ensureDirs } from './storage/paths'
+import { ensureDirs, LOGS_DIR } from './storage/paths'
 import { loadSettings, patchSettings } from './storage/settings'
 import { getDb } from './storage/db'
 import { detectHardware } from './hardware/gpu'
 import { scanLibrary } from './models/library'
-import { checkRelocation } from './models/relocation'
+import { keepInPlace, type RelocationProposal } from './models/relocation'
 import { downloadQueue } from './downloads/queue'
 import { mcpManager } from './agent/mcp'
 import { getHfToken } from './remote/auth'
@@ -274,7 +274,8 @@ function registerIpc(): void {
 }
 
 async function firstRunChecks(): Promise<void> {
-  const proposal = await checkRelocation()
+  // Through the bridge, which remembers the proposal: the move acts on that, not on anything it is handed.
+  const proposal = (await invokeBridge('relocation:check', [])) as RelocationProposal | null
   if (!proposal) return
 
   const gb = (proposal.totalBytes / 1024 ** 3).toFixed(1)
@@ -312,12 +313,14 @@ async function firstRunChecks(): Promise<void> {
     const picked = await dialog.showOpenDialog({ properties: ['openDirectory'] })
     if (!picked.canceled && picked.filePaths[0]) {
       patchSettings({ modelsDir: picked.filePaths[0] })
-      await invokeBridge('relocation:keep', [picked.filePaths[0]])
+      // The person chose this folder in a dialog just now, so it is recorded directly; the bridge
+      // only accepts the folder its own check found.
+      keepInPlace(picked.filePaths[0])
     }
     return
   }
 
-  await invokeBridge('relocation:move', [proposal])
+  await invokeBridge('relocation:move', [])
 }
 
 /*
@@ -338,12 +341,41 @@ protocol.registerSchemesAsPrivileged([
  */
 if (process.platform === 'win32') app.setAppUserModelId('dev.llmmanager.app')
 
-app.whenReady().then(async () => {
+/*
+ * Startup, as one function so a failure anywhere in it lands in one place (see the catch below).
+ */
+async function startApp(): Promise<void> {
   installCrashHandlers()
   // Started by an update: the version that started this one closes first, so the two never share the database.
   if (process.env.LLMM_UPDATE_FROM_PID) await (await import('./update')).waitForPreviousVersion()
+
+  /*
+   * One copy of the app at a time.
+   *
+   * Two copies share one database, one models folder and one API port, and the second would
+   * start its own model server over the first's. Asked for only after waiting for the version
+   * that started this one, which holds the lock until it has exited. Skipped under test, where
+   * several instances run side by side on purpose, each with its own data folder.
+   */
+  if (!process.env.LLMM_E2E) {
+    if (!app.requestSingleInstanceLock()) {
+      app.exit(0)
+      return
+    }
+    app.on('second-instance', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow()
+        return
+      }
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    })
+  }
+
   ensureDirs()
-  getDb()
+  // Wait for a lock another connection holds rather than failing the write at once; the database is shared with nothing else, so this only covers a copy still shutting down.
+  getDb().exec('PRAGMA busy_timeout = 5000')
 
   // Old staged uploads are cleared in the background; nothing waits on it. After ensureDirs so
   // the directory exists, and unawaited so a slow disk never delays the window.
@@ -412,7 +444,12 @@ app.whenReady().then(async () => {
     })
   })
 
-  await firstRunChecks()
+  // Offering to move the models is a courtesy; failing to ask must not stop the app from starting.
+  try {
+    await firstRunChecks()
+  } catch (err) {
+    logger.error('relocation', 'first-run check failed', String(err))
+  }
 
   // Hardware detection runs on first launch without a wizard, so the library's compatibility
   // badges are accurate the moment it is opened.
@@ -454,6 +491,20 @@ app.whenReady().then(async () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
     else mainWindow?.show()
   })
+}
+
+app.whenReady().then(startApp).catch((err: unknown) => {
+  logger.error('startup', 'the app could not start', err instanceof Error ? (err.stack ?? err.message) : String(err))
+  // Past the point where the window exists the app is usable, if degraded, and the log has the reason.
+  if (mainWindow && !mainWindow.isDestroyed()) return
+  dialog.showErrorBox(
+    'LLM Manager could not start',
+    `${err instanceof Error ? err.message : String(err)}
+
+Details are in the log folder:
+${LOGS_DIR}`
+  )
+  app.exit(1)
 })
 
 app.on('window-all-closed', () => {
@@ -462,13 +513,30 @@ app.on('window-all-closed', () => {
   if (loadSettings().ui.closeAction === 'quit') app.quit()
 })
 
-app.on('before-quit', async (event) => {
+/** Longest the app waits for its children to stop before leaving anyway. */
+const SHUTDOWN_LIMIT_MS = 10_000
+
+app.on('before-quit', (event) => {
   if (shuttingDown) return
   shuttingDown = true
   userChoseQuit = true
   event.preventDefault()
   logger.info('app', 'shutting down')
-  stopHardwareRefresh()
-  await shutdown()
-  app.exit(0)
+  void (async () => {
+    try {
+      stopHardwareRefresh()
+      let timer: NodeJS.Timeout | undefined
+      const gaveUp = new Promise<'late'>((resolve) => {
+        timer = setTimeout(() => resolve('late'), SHUTDOWN_LIMIT_MS)
+      })
+      const outcome = await Promise.race([shutdown().then(() => 'done' as const), gaveUp])
+      clearTimeout(timer)
+      if (outcome === 'late') logger.warn('app', `shutdown took longer than ${SHUTDOWN_LIMIT_MS / 1000}s; exiting anyway`)
+    } catch (err) {
+      logger.error('app', 'shutdown failed', String(err))
+    } finally {
+      // Whatever happened above, the app must actually end: a quit that stalls leaves a window-less process holding VRAM.
+      app.exit(0)
+    }
+  })()
 })
