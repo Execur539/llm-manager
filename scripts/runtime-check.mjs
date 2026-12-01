@@ -278,7 +278,7 @@ section('An unload during a load cancels it')
   await rt.unload()
   const slowResult = await slowOutcome
   check('a load whose server is still starting also ends', slowResult !== 'loaded', slowResult)
-  check('quickly, not after the health timeout', Date.now() - t0 < 8000, `${Date.now() - t0} ms`)
+  check('quickly, not after the health timeout', Date.now() - t0 < 3000, `${Date.now() - t0} ms`)
   check('and its server is gone', !!child && (child.exitCode !== null || child.signalCode !== null))
   process.env.LLMM_MOCK_READY_MS = '600'
 }

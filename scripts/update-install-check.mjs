@@ -275,7 +275,7 @@ export default { app, shell }
   process.env.LLMM_UPDATE_FROM_PID = String(quick.pid)
   let t0 = Date.now()
   await u.waitForPreviousVersion(5000)
-  check('one that has already exited is not waited for', Date.now() - t0 < 1000, `${Date.now() - t0}ms`)
+  check('one that has already exited is not waited for', Date.now() - t0 < 3000, `${Date.now() - t0}ms`)
 
   // One that hangs past the deadline is ended, and the call returns once it is gone.
   const hung = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true })

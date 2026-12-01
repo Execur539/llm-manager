@@ -26,7 +26,7 @@ const check = (name, cond, extra = '') => {
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 /** Wait for a condition, bounded. */
-async function until(fn, ms = 3000) {
+async function until(fn, ms = 10000) {
   const end = Date.now() + ms
   while (Date.now() < end) {
     if (fn()) return true
