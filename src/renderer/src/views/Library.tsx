@@ -260,6 +260,7 @@ function AdvancedPlacement({
         <dd>
           <input
             type="number"
+            aria-label="Context length"
             min={512}
             placeholder="auto"
             value={draft.contextLength ?? ''}
@@ -270,6 +271,7 @@ function AdvancedPlacement({
         <dd>
           <input
             type="number"
+            aria-label="GPU layers"
             min={0}
             max={model.arch?.blockCount}
             placeholder="auto"
@@ -284,6 +286,7 @@ function AdvancedPlacement({
             <dd>
               <input
                 type="number"
+                aria-label="Experts kept in RAM"
                 min={0}
                 max={model.arch?.blockCount}
                 placeholder="auto"
@@ -299,6 +302,7 @@ function AdvancedPlacement({
         <dd>
           <select
             className="kv-select"
+            aria-label="Key cache type"
             value={draft.kvType ?? ''}
             onChange={(e) => {
               const k = (e.target.value || undefined) as PlacementOverrides['kvType']
@@ -314,6 +318,7 @@ function AdvancedPlacement({
         <dd>
           <select
             className="kv-select"
+            aria-label="Value cache type"
             disabled={!draft.kvType}
             value={draft.kvTypeV ?? ''}
             onChange={(e) =>
@@ -329,6 +334,7 @@ function AdvancedPlacement({
         <dd>
           <input
             type="text"
+            aria-label="Tensor overrides"
             placeholder="e.g. blk\.(4[0-7])\.ffn_.*_exps=CPU"
             value={draft.overrideTensors ?? ''}
             onChange={(e) => setDraft({ ...draft, overrideTensors: e.target.value || undefined })}

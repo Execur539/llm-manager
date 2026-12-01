@@ -319,6 +319,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
               value={collectionId}
               onChange={(e) => setCollectionId(e.target.value)}
               title="Ground answers in a document collection"
+              aria-label="Document collection"
             >
               <option value="">No documents</option>
               {collections.map((c) => (
@@ -512,6 +513,7 @@ export default function ChatView({ loaded }: { loaded: LoadedModel | null }): JS
           <AttachmentBar items={attachments.items} onRemove={attachments.remove} disabled={locked} />
           <div className="composer-shell">
             <textarea
+              aria-label="Message"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={attachments.paste}

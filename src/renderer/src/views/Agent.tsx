@@ -908,6 +908,7 @@ export default function AgentView({ loaded }: { loaded: LoadedModel | null }): J
           <AttachmentBar items={attachments.items} onRemove={attachments.remove} disabled={busy} />
           <div className="composer-shell">
             <textarea
+              aria-label="Message to the agent"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onPaste={attachments.paste}

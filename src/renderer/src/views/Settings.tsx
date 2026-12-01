@@ -1019,9 +1019,9 @@ export default function Settings({
             {!mcp.length && <div className="empty" style={{ fontSize: 12 }}>No MCP servers configured.</div>}
 
             <div className="row" style={{ marginTop: 12, flexWrap: 'wrap' }}>
-              <input type="text" placeholder="Name" value={mcpName} onChange={(e) => setMcpName(e.target.value)} style={{ width: 120 }} />
-              <input type="text" placeholder="Command (e.g. npx)" value={mcpCommand} onChange={(e) => setMcpCommand(e.target.value)} style={{ width: 160 }} />
-              <input type="text" placeholder="Args (space separated)" value={mcpArgs} onChange={(e) => setMcpArgs(e.target.value)} style={{ flex: 1, minWidth: 160 }} />
+              <input type="text" aria-label="Server name" placeholder="Name" value={mcpName} onChange={(e) => setMcpName(e.target.value)} style={{ width: 120 }} />
+              <input type="text" aria-label="Server command" placeholder="Command (e.g. npx)" value={mcpCommand} onChange={(e) => setMcpCommand(e.target.value)} style={{ width: 160 }} />
+              <input type="text" aria-label="Server arguments" placeholder="Args (space separated)" value={mcpArgs} onChange={(e) => setMcpArgs(e.target.value)} style={{ flex: 1, minWidth: 160 }} />
               <button
                 onClick={async () => {
                   if (!mcpName || !mcpCommand) return
@@ -1085,6 +1085,7 @@ export default function Settings({
               {!logins.length && <div className="empty" style={{ fontSize: 12 }}>No logins saved yet.</div>}
               <div className="row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
                 <input
+                  aria-label="Login name"
                   placeholder="Name (e.g. github)"
                   value={newLogin.name}
                   onChange={(e) => setNewLogin({ ...newLogin, name: e.target.value })}
@@ -1092,6 +1093,7 @@ export default function Settings({
                   data-testid="login-name"
                 />
                 <input
+                  aria-label="Username"
                   placeholder="Username"
                   value={newLogin.username}
                   onChange={(e) => setNewLogin({ ...newLogin, username: e.target.value })}
@@ -1100,6 +1102,7 @@ export default function Settings({
                 />
                 <input
                   type="password"
+                  aria-label="Password"
                   placeholder="Password"
                   value={newLogin.password}
                   onChange={(e) => setNewLogin({ ...newLogin, password: e.target.value })}
@@ -1107,6 +1110,7 @@ export default function Settings({
                   data-testid="login-password"
                 />
                 <input
+                  aria-label="Site or app"
                   placeholder="Site or app (optional)"
                   value={newLogin.url}
                   onChange={(e) => setNewLogin({ ...newLogin, url: e.target.value })}
@@ -1136,6 +1140,7 @@ export default function Settings({
             <div className="row">
               <input
                 type="password"
+                aria-label="Hugging Face access token"
                 placeholder="Access token (for gated repos and higher rate limits)"
                 value={hfToken}
                 onChange={(e) => setHfToken(e.target.value)}

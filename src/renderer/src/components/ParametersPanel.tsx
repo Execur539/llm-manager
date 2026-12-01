@@ -217,6 +217,7 @@ export default function ParametersPanel({
           <div className="params-group-title">System prompt</div>
           <textarea
             className="params-text"
+            aria-label="System prompt"
             rows={4}
             value={generation.systemPrompt}
             placeholder="Instructions every chat starts from, such as a role or a tone"

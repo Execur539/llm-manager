@@ -73,6 +73,7 @@ export default function QuestionPrompt(): JSX.Element | null {
 
         <textarea
           ref={inputRef}
+          aria-label="Your answer"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
           onKeyDown={(e) => {
