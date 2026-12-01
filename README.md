@@ -80,8 +80,9 @@ the winning plan once for real.
 **Agent.** A supervised tool-calling loop in the spirit of Claude Code: read and write files, run
 commands and background jobs, search and browse the web, control the desktop, execute Python and
 JavaScript, and connect any MCP server for everything else. Reads run freely; writes and commands
-ask first, and the prompt shows the fully-resolved target — not the model's description of it.
-Every turn is checkpointed so it can be rewound.
+ask first, and the prompt shows the fully-resolved target — and the code or text it will run — not the
+model's description of it. Every file a write-tier tool is about to change is copied aside first; there is
+no rewind button yet, so putting a file back means taking the copy from the checkpoint folder by hand.
 
 ![The agent's tool list, coloured by approval tier](docs/screenshots/agent-tools.png)
 
@@ -158,7 +159,7 @@ Two constraints worth knowing:
 ├── secrets.json               DPAPI-encrypted: password hash, API key, tokens
 ├── llmmanager.db              chats, sessions, stats, RAG, memory
 ├── models-path.json           breadcrumb that makes relocation possible
-├── checkpoints/               per-turn file snapshots for rewind
+├── checkpoints/               file copies made before each write, for restoring by hand
 ├── tool-output/               truncated tool results, screenshots, video frames
 └── logs/                      rotating logs
 ```
@@ -197,12 +198,15 @@ filesystem:
 - **Tiered approval** — writes and commands prompt, with the resolved path or command shown.
 - **Hard blocks** — disk formatting, system-root deletion, bootloader writes and disabling security
   tooling are refused in every mode. Overridable only via a buried setting requiring typed confirmation.
-- **Checkpoints** — every write is snapshotted first; any turn can be rewound.
+- **Checkpoints** — every file change is snapshotted first, under `checkpoints/` in the data folder, so
+  an unwanted change can be undone by copying the snapshot back. The interface has no rewind button yet.
 - **Tool output is data** — the system prompt is explicit that instructions found in files, command
   output or web pages are never to be followed.
 - **Reading the web does not reach your own network** — `fetch_url` runs without asking, so it refuses
   this computer's own addresses, local-network and link-local addresses and `.local` names, on every
-  redirect hop; `http_request` can reach them and asks first. A page address can still carry text
+  redirect hop, and refuses a public-looking name that resolves to one; `http_request` can reach them and
+  asks first. (The name is resolved again when the request connects, so a server that answers differently
+  the second time can still slip through.) A page address can still carry text
   in its query string to a public site, which is an accepted limit of a tool that runs unprompted.
 - **Protected conversations cover the conversation, not every file a tool writes** — a long command's
   full output, screenshots and the agent's throwaway scripts are plain files under `tool-output/` and
