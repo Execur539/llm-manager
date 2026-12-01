@@ -4,6 +4,9 @@ All notable changes to LLM Manager, condensed from the [GitHub release notes](ht
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- The agent can edit images. An `image` tool opens a picture once at full precision (including 16-bit files, HEIC and AVIF) and applies steps to it with a preview and measurements after each call: about 120 operations covering colour and tone, retouching and effects, cropping and resizing, masks, layers and text, combining several images, animation frames, and measurements that say what would fix a colour cast, plus a solver that matches one picture's colour to another's and short scripts of its own. Steps can be undone, and a session survives a restart. `image_export` writes the result as lossless PNG, TIFF, WebP and more (a JPEG original is left alone unless you say otherwise) and shows a before and after; a replaced original can be rewound like any file the agent writes. A set of steps can be saved as a recipe and run on another image, on every image in a folder, or on a video frame by frame with its sound kept. Settings has an Image editing section to rename and delete recipes and saved sessions.
+
 ### Changed
 - Approvals you saved with "allow exactly this" in earlier versions are cleared once, and the agent asks again. They were matched on the description of a call rather than the whole call.
 - Agent turns started from the remote web UI can only use read-level tools unless "Allow remote sessions to use write and execute tools" is on. Before, that gate never applied. Turning that setting on now asks you to type a phrase.

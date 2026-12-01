@@ -1316,6 +1316,78 @@ const scenarios = {
     })
   },
 
+  /**
+   * The image tool is wired into the agent: the model calls it on a picture and the result shows up.
+   * The editing itself is checked in scripts/image-check.mjs; this is only the wiring, end to end
+   * (model call, tool registry, worker thread, stored session, and the Settings list).
+   */
+  async imageTool() {
+    await withApp('image-tool', async ({ page, env }) => {
+      // A small PNG, written here so the scenario needs no fixture file.
+      const w = 32
+      const h = 24
+      const raw = Buffer.alloc((w * 3 + 1) * h)
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const o = y * (w * 3 + 1) + 1 + x * 3
+          raw[o] = 60 + x * 5
+          raw[o + 1] = 50 + x * 4
+          raw[o + 2] = 40 + x * 3
+        }
+      }
+      const crcTable = Array.from({ length: 256 }, (_, n) => {
+        let c = n
+        for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+        return c >>> 0
+      })
+      const crc = (buf) => {
+        let c = 0xffffffff
+        for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8)
+        return (c ^ 0xffffffff) >>> 0
+      }
+      const chunk = (type, data) => {
+        const head = Buffer.alloc(4)
+        head.writeUInt32BE(data.length)
+        const body = Buffer.concat([Buffer.from(type), data])
+        const tail = Buffer.alloc(4)
+        tail.writeUInt32BE(crc(body))
+        return Buffer.concat([head, body, tail])
+      }
+      const ihdr = Buffer.alloc(13)
+      ihdr.writeUInt32BE(w, 0)
+      ihdr.writeUInt32BE(h, 4)
+      ihdr[8] = 8
+      ihdr[9] = 2
+      const { deflateSync } = await import('node:zlib')
+      const file = path.join(env.base, 'fixture.png')
+      await fsp.writeFile(
+        file,
+        Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
+      )
+
+      await loadModel(page)
+      await goTo(page, 'Agent')
+      await page.getByTestId('new-conversation').click()
+      await page.waitForTimeout(300)
+      const args = JSON.stringify({ path: file, name: 'fixture', steps: [{ op: 'exposure', stops: 0.5 }] })
+      await page.getByTestId('agent-input').fill(`[[mock:toolonce]] [[mock:calltool:image]] [[mock:toolargs:${args}]] brighten the picture`)
+      await page.getByTestId('agent-send').click()
+      await page.waitForSelector('[data-testid="tool-card"]', { timeout: 20000 })
+      await page.waitForFunction(() => !document.querySelector('[data-testid="agent-input"]')?.hasAttribute('disabled'), null, { timeout: 20000 })
+      await page.locator('[data-testid="tool-card"]').first().click()
+      await page.waitForTimeout(300)
+      const card = (await page.locator('[data-testid="tool-card"]').first().innerText()) ?? ''
+      report.check('image-tool', 'the agent opens the picture through the image tool', /Opened "fixture"[^]*32×24/.test(card), card.slice(0, 300))
+      report.check('image-tool', 'and the step it asked for ran', /exposure/.test(card) && /Steps \(1\)/.test(card), card.slice(0, 300))
+
+      // The session is kept and listed in Settings, where it can be renamed and deleted.
+      await goTo(page, 'Settings')
+      const group = page.getByTestId('image-editing')
+      await group.waitFor({ timeout: 10000 })
+      report.check('image-tool', 'the session is listed in Settings with its step', /fixture[^]*1 step/.test((await group.innerText()) ?? ''), (await group.innerText()).slice(0, 300))
+    })
+  },
+
   async modelFolders() {
     await withApp('model-folders', async ({ app, page, env }) => {
       // A second drive's AI folder, with a model in a subfolder as models usually are.
