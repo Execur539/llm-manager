@@ -421,7 +421,6 @@ try {
         await new Promise((r) => setTimeout(r, 60))
         req.destroy()
         await new Promise((r) => setTimeout(r, 60))
-        void send
       }
       release()
       await first
