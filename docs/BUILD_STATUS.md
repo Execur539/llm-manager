@@ -21,7 +21,7 @@ principally RAG, the tunnel, and the remote UI.
   real hardware — `backend=cuda`, RTX 5080 + RTX 4070 Ti + AMD iGPU.
 - **The auto-fit engine was run against that real hardware** (`node scripts/manual/hw-probe.mjs`) and
   produced sane plans for 8B, 27B and 70B models.
-- **End-to-end run with a real model** (`scripts/load-test.ts`, executed inside Electron so it
+- **End-to-end run with a real model** (`scripts/manual/load-test.ts`, executed inside Electron so it
   exercises the shipping code paths, not mocks):
 
 ```

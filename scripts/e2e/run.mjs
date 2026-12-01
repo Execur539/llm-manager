@@ -1393,7 +1393,7 @@ const scenarios = {
       report.check('memory', 'the stored text round-trips',
         items[0]?.text === 'The user prefers tabs over spaces.', items[0]?.text)
 
-      await add('The user works on D:/CODE.')
+      await add('The user keeps notes in D:/Notes.')
       items = await list()
       report.check('memory', 'a second memory does not replace the first', items.length === 2,
         `${items.length} items`)
