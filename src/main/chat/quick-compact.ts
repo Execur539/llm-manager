@@ -48,6 +48,25 @@ export const QUICK_TARGET_SHARE = 0.1
 export const QUICK_KEEP_SHARE = 0.04
 export const QUICK_KEEP_MAX_TOKENS = 32_000
 
+/**
+ * `text.slice(start, end)` that never cuts a surrogate pair in two.
+ *
+ * Strings index by UTF-16 unit, so a cut that lands between the halves of an emoji leaves a lone
+ * surrogate, which is not valid text and is rejected or mangled when the result is sent as JSON.
+ * The end moves back and the start moves forward, so the piece is never longer than asked for.
+ * Negative indexes count from the end, as they do for `slice`.
+ */
+export function safeSlice(text: string, start = 0, end: number = text.length): string {
+  const n = text.length
+  let a = start < 0 ? Math.max(0, n + start) : Math.min(start, n)
+  let b = end < 0 ? Math.max(0, n + end) : Math.min(end, n)
+  const isHigh = (i: number): boolean => text.charCodeAt(i) >= 0xd800 && text.charCodeAt(i) <= 0xdbff
+  const isLow = (i: number): boolean => text.charCodeAt(i) >= 0xdc00 && text.charCodeAt(i) <= 0xdfff
+  if (a > 0 && a < n && isLow(a) && isHigh(a - 1)) a++
+  if (b > 0 && b < n && isLow(b) && isHigh(b - 1)) b--
+  return a >= b ? '' : text.slice(a, b)
+}
+
 const tokens = (text: string | undefined | null): number => Math.ceil((text?.length ?? 0) / 4)
 const IMAGE_TOKENS = 1200
 
@@ -64,7 +83,7 @@ export function costOf(m: AgentMessage, sentText?: (id: string) => string | unde
 /** Tool output tidied without losing anything a reader would miss. */
 export function squeeze(text: string): string {
   // eslint-disable-next-line no-control-regex
-  const plain = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r/g, '')
+  const plain = text.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\r\n/g, '\n')
   const out: string[] = []
   let last: string | null = null
   let repeats = 0
@@ -73,8 +92,10 @@ export function squeeze(text: string): string {
     if (repeats > 0) out.push(`  (the line above, ${repeats} more time${repeats === 1 ? '' : 's'})`)
     repeats = 0
   }
-  for (const raw of plain.split('\n')) {
-    const line = raw.length > 400 ? `${raw.slice(0, 300)} … (${raw.length} characters)` : raw
+  for (const whole of plain.split('\n')) {
+    // A progress bar redraws its line with a bare carriage return; what a reader sees is the last draw.
+    const raw = whole.includes('\r') ? (whole.split('\r').filter((p) => p.length).pop() ?? '') : whole
+    const line = raw.length > 400 ? `${safeSlice(raw, 0, 300)} … (${raw.length} characters)` : raw
     if (!line.trim()) {
       flush()
       last = null
@@ -96,8 +117,8 @@ export function squeeze(text: string): string {
 
 /** The first `n` sentences of a paragraph. */
 function sentences(text: string, n: number): string {
-  const parts = text.match(/[^.!?]*[.!?]+(?=\s|$)|[^.!?]+$/g) ?? [text]
-  return parts.slice(0, n).join('').trim()
+  // A full stop only ends a sentence when white space follows it, so file names and versions stay whole.
+  return text.split(/(?<=[.!?])\s+/).slice(0, n).join(' ').trim()
 }
 
 /**
@@ -111,7 +132,7 @@ export function outline(text: string): string {
   const flush = (): void => {
     if (!paragraph.length) return
     const two = sentences(paragraph.join(' '), 2)
-    out.push(two.length > 360 ? `${two.slice(0, 340)}…` : two)
+    out.push(two.length > 360 ? `${safeSlice(two, 0, 340)}…` : two)
     paragraph = []
   }
   for (const line of text.split('\n')) {
@@ -138,7 +159,7 @@ export function outline(text: string): string {
     if (/^(#{1,6}\s|[-*+]\s|\d+[.)]\s|>|\|)/.test(t)) {
       flush()
       // Headings whole; list items, quotes and table rows by their start.
-      out.push(/^#/.test(t) ? t : t.length > 170 ? `${t.slice(0, 160)}…` : t)
+      out.push(/^#/.test(t) ? t : t.length > 170 ? `${safeSlice(t, 0, 160)}…` : t)
       continue
     }
     paragraph.push(t)
@@ -152,12 +173,12 @@ function headTail(text: string, max: number): string {
   if (text.length <= max) return text
   const head = Math.floor(max * 0.65)
   const tail = max - head - 40
-  return `${text.slice(0, head)}\n… (${text.length - head - tail} characters left out) …\n${text.slice(-tail)}`
+  return `${safeSlice(text, 0, head)}\n… (${text.length - head - tail} characters left out) …\n${safeSlice(text, -tail)}`
 }
 
 const oneLine = (text: string, max: number): string => {
   const t = text.replace(/\s+/g, ' ').trim()
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t
+  return t.length > max ? `${safeSlice(t, 0, max - 1)}…` : t
 }
 
 // ------------------------------------------------------------------ tool calls
@@ -194,7 +215,7 @@ function trimArgs(m: AgentMessage, call: ToolCall, w: Wording): ToolCall {
 
 function stub(m: AgentMessage, w: Wording): string {
   const lines = m.content ? m.content.split('\n').length : 0
-  const first = (squeeze(m.content).split('\n').find((l) => l.trim()) ?? '').trim().slice(0, 100)
+  const first = safeSlice((squeeze(m.content).split('\n').find((l) => l.trim()) ?? '').trim(), 0, 100)
   const failed = m.toolResult && !m.toolResult.ok
   const size = lines > 1 ? `${lines} lines` : `${m.content.length} characters`
   const pictures = m.toolImages ? `, ${m.toolImages} picture${m.toolImages === 1 ? '' : 's'}` : ''

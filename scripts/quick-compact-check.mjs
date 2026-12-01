@@ -194,6 +194,23 @@ try {
   const pictures = rc.recallRead(messages, { id: 'u3', images: true }, { sentParts: () => [{ type: 'image_url', image_url: { url: 'data:image/png;base64,AAAA' } }, { type: 'text', text: 'x' }] })
   check('pictures come back when asked for', typeof pictures === 'object' && pictures.media.length === 1)
   check('an unknown id is explained', /Nothing in this conversation has the id/.test(rc.recallRead(messages, { id: 'nope' }, {})))
+
+  console.log('text helpers')
+  const outlined = qc.outline('Edited src/main.ts and then ran the tests. Next one. Third sentence here.')
+  check('a file name does not end a sentence', outlined === 'Edited src/main.ts and then ran the tests. Next one.', outlined)
+  check('nor does a version number', qc.outline('Upgraded to v3.14 and it works. Done. More.').startsWith('Upgraded to v3.14 and it works. Done.'))
+  const bar = Array.from({ length: 30 }, (_, i) => `Downloading ${(i + 1) * 100 / 30 | 0}%`).join('\r') + '\r100%, done\n'
+  check('a redrawn progress line squeezes to its last state', qc.squeeze(bar) === '100%, done\n'.slice(0, -1) || qc.squeeze(bar).trim() === '100%, done', JSON.stringify(qc.squeeze(bar)))
+  const crlf = 'first\r\nsecond\r\nthird'
+  check('CRLF line endings are only normalised', qc.squeeze(crlf) === 'first\nsecond\nthird', JSON.stringify(qc.squeeze(crlf)))
+  const longBar = Array.from({ length: 200 }, (_, i) => `Progress ${i}% of the work so far`).join('\r') + '\rfinal state: done'
+  check('a long redrawn line is not cut before its end', qc.squeeze(longBar) === 'final state: done', qc.squeeze(longBar))
+  const lone = (s) => !s.isWellFormed()
+  const emoji = `${'a'.repeat(299)}😀${'b'.repeat(200)}`
+  check('squeeze does not cut an emoji in half', !lone(qc.squeeze(emoji)) && qc.squeeze(emoji).startsWith('a'.repeat(299)), qc.squeeze(emoji).slice(290, 310))
+  const slices = [qc.safeSlice('x😀y', 0, 2), qc.safeSlice('x😀y', 2), qc.safeSlice('x😀y', -2), qc.safeSlice('x😀y', 0, 3), qc.safeSlice('abc', 1, 2), qc.safeSlice('abc', -2)]
+  check('safeSlice leaves no lone surrogate at either end', slices.every((s) => !lone(s)), JSON.stringify(slices))
+  check('and behaves like slice otherwise', slices[3] === 'x😀' && slices[4] === 'b' && slices[5] === 'bc' && slices[0] === 'x')
 } finally {
   fs.rmSync(work, { recursive: true, force: true })
 }
