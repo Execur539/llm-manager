@@ -369,6 +369,10 @@
 }
 
 /* One group, a row per model. */
+.model-list + .section-title {
+  margin-top: 22px;
+}
+
 .model-list {
   container-type: inline-size;
   overflow: hidden;

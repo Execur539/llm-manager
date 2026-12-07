@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useRef, useState } from 'react'
 import type { FitPlan, FitResult, ModelRecord } from '@shared/types'
 import { displayModelName, errorMessage, fmtBytes, fmtContext, invoke } from '../lib/api'
 import { latestOnly } from '../lib/optimistic'
@@ -525,6 +525,17 @@ export default function Library({
     .filter((m) => !showFavourites || m.favourite)
     .filter((m) => !filter || m.filename.toLowerCase().includes(filter.toLowerCase()) || m.tags.some((t) => t.toLowerCase().includes(filter.toLowerCase())))
 
+  // Under "All", favourites get a section of their own above the rest. One list when there is nothing to split.
+  const starred = visible.filter((m) => m.favourite)
+  const others = visible.filter((m) => !m.favourite)
+  const sections =
+    !showFavourites && starred.length > 0
+      ? [
+          { title: 'Favourites', items: starred },
+          { title: 'Other models', items: others }
+        ].filter((x) => x.items.length > 0)
+      : [{ title: null, items: visible }]
+
   const importGguf = (): void => {
     void invoke<ImportResult>('library:import')
       .then(async (r) => {
@@ -577,6 +588,101 @@ export default function Library({
   }
 
   const favourites = models.filter((m) => m.favourite).length
+
+  const modelRow = (m: ModelRecord): JSX.Element => {
+    const f = fits[m.id] ?? null
+    const plan = f && !('error' in f) ? (f.chosen ?? f.alternatives[0] ?? null) : null
+    const quant = m.quantLabel ?? m.arch?.quant
+    return (
+      <div
+        className={`model-card${selected?.id === m.id ? ' selected' : ''}${m.error ? ' broken' : ''}`}
+        key={m.id}
+        onClick={() => void select(m)}
+      >
+        <div className="model-main">
+          <div className="model-title">
+            <span className="model-name truncate" title={m.filename}>
+              {displayModelName(m.filename)}
+            </span>
+            <button
+              className={`model-fav${m.favourite ? ' on' : ''}`}
+              title={m.favourite ? 'Unfavourite' : 'Favourite'}
+              aria-label={m.favourite ? 'Unfavourite' : 'Favourite'}
+              aria-pressed={m.favourite}
+              onClick={(e) => {
+                e.stopPropagation()
+                void invoke('library:set-favourite', m.id, !m.favourite).then(onRefresh)
+              }}
+            >
+              <Icon name={m.favourite ? 'star-filled' : 'star'} size={14} />
+            </button>
+          </div>
+          <div className="model-meta">
+            <FitBadge fit={f} />
+            <span>{fmtBytes(m.bytes)}</span>
+            {quant && (
+              <span
+                title={
+                  m.mixedQuant && m.arch
+                    ? `Filename says ${m.quantLabel}; most tensors are ${m.arch.quant} (mixed-precision quant)`
+                    : undefined
+                }
+              >
+                {quant}
+                {m.mixedQuant && ' *'}
+              </span>
+            )}
+            {m.arch && m.arch.contextLength > 0 && <span>{fmtContext(m.arch.contextLength)} trained</span>}
+            {m.arch && (
+              <span className="model-arch">
+                {m.arch.architecture} · {m.arch.blockCount} layers
+                {m.arch.expertCount > 0 && ` · ${m.arch.expertCount} experts`}
+              </span>
+            )}
+          </div>
+          <div className="model-tags">
+            <CapBadges model={m} />
+          </div>
+          {m.error && <div className="badge bad model-error">{m.error}</div>}
+        </div>
+
+        {/* The plan this row would load with, drawn per card so a squeeze shows before opening it. */}
+        <div className="model-fit">{plan ? <VramBars plan={plan} compact /> : null}</div>
+
+        {/*
+          * Delete used to be the only button on the card, which made the destructive action
+          * the most prominent thing on screen while the primary one, loading the model, had no
+          * affordance at all beyond "the card happens to be clickable".
+          */}
+        <div className="model-actions">
+          <button
+            className="primary"
+            onClick={(e) => {
+              e.stopPropagation()
+              void select(m)
+            }}
+            title="Plan the fit for this model and choose how to load it"
+            data-testid="plan-model"
+          >
+            Load…
+          </button>
+          <button
+            className="row-action danger"
+            onClick={(e) => {
+              e.stopPropagation()
+              setPendingDelete(m)
+            }}
+            title={`Delete ${m.filename} from disk`}
+            aria-label={`Delete ${m.filename}`}
+            data-testid="delete-model"
+          >
+            <Icon name="trash" size={15} />
+          </button>
+        </div>
+      </div>
+    )
+
+  }
 
   return (
     <>
@@ -661,103 +767,13 @@ export default function Library({
         * One list, a row per model: the name and what it is on the left, how it fits and what to do
         * with it on the right. The fit is the thing you came to read, so it leads the second line.
         */}
-      {visible.length > 0 && (
-        <div className="model-list">
-          {visible.map((m) => {
-            const f = fits[m.id] ?? null
-            const plan = f && !('error' in f) ? (f.chosen ?? f.alternatives[0] ?? null) : null
-            const quant = m.quantLabel ?? m.arch?.quant
-            return (
-              <div
-                className={`model-card${selected?.id === m.id ? ' selected' : ''}${m.error ? ' broken' : ''}`}
-                key={m.id}
-                onClick={() => void select(m)}
-              >
-                <div className="model-main">
-                  <div className="model-title">
-                    <span className="model-name truncate" title={m.filename}>
-                      {displayModelName(m.filename)}
-                    </span>
-                    <button
-                      className={`model-fav${m.favourite ? ' on' : ''}`}
-                      title={m.favourite ? 'Unfavourite' : 'Favourite'}
-                      aria-label={m.favourite ? 'Unfavourite' : 'Favourite'}
-                      aria-pressed={m.favourite}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        void invoke('library:set-favourite', m.id, !m.favourite).then(onRefresh)
-                      }}
-                    >
-                      <Icon name={m.favourite ? 'star-filled' : 'star'} size={14} />
-                    </button>
-                  </div>
-                  <div className="model-meta">
-                    <FitBadge fit={f} />
-                    <span>{fmtBytes(m.bytes)}</span>
-                    {quant && (
-                      <span
-                        title={
-                          m.mixedQuant && m.arch
-                            ? `Filename says ${m.quantLabel}; most tensors are ${m.arch.quant} (mixed-precision quant)`
-                            : undefined
-                        }
-                      >
-                        {quant}
-                        {m.mixedQuant && ' *'}
-                      </span>
-                    )}
-                    {m.arch && m.arch.contextLength > 0 && <span>{fmtContext(m.arch.contextLength)} trained</span>}
-                    {m.arch && (
-                      <span className="model-arch">
-                        {m.arch.architecture} · {m.arch.blockCount} layers
-                        {m.arch.expertCount > 0 && ` · ${m.arch.expertCount} experts`}
-                      </span>
-                    )}
-                  </div>
-                  <div className="model-tags">
-                    <CapBadges model={m} />
-                  </div>
-                  {m.error && <div className="badge bad model-error">{m.error}</div>}
-                </div>
-
-                {/* The plan this row would load with, drawn per card so a squeeze shows before opening it. */}
-                <div className="model-fit">{plan ? <VramBars plan={plan} compact /> : null}</div>
-
-                {/*
-                  * Delete used to be the only button on the card, which made the destructive action
-                  * the most prominent thing on screen while the primary one, loading the model, had no
-                  * affordance at all beyond "the card happens to be clickable".
-                  */}
-                <div className="model-actions">
-                  <button
-                    className="primary"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void select(m)
-                    }}
-                    title="Plan the fit for this model and choose how to load it"
-                    data-testid="plan-model"
-                  >
-                    Load…
-                  </button>
-                  <button
-                    className="row-action danger"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setPendingDelete(m)
-                    }}
-                    title={`Delete ${m.filename} from disk`}
-                    aria-label={`Delete ${m.filename}`}
-                    data-testid="delete-model"
-                  >
-                    <Icon name="trash" size={15} />
-                  </button>
-                </div>
-              </div>
-            )
-          })}
-        </div>
-      )}
+      {visible.length > 0 &&
+        sections.map((section) => (
+          <Fragment key={section.title ?? 'all'}>
+            {section.title && <h2 className="section-title">{section.title}</h2>}
+            <div className="model-list">{section.items.map(modelRow)}</div>
+          </Fragment>
+        ))}
 
       {/*
         * The plan opens over the library rather than unrolling beneath it.
