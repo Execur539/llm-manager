@@ -4,6 +4,8 @@ All notable changes to LLM Manager, condensed from the [GitHub release notes](ht
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [1.9.2] - 2026-12-07
 ### Changed
 - My models lists your favourites in their own section above the rest.
 
