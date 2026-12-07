@@ -1,0 +1,307 @@
+--- a/src/llama-arch.h
++++ b/src/llama-arch.h
+@@ -596,6 +596,10 @@
+     LLM_TENSOR_HC_FFN_BASE,
+     LLM_TENSOR_HC_FFN_SCALE,
+     LLM_TENSOR_HC_ATTN_NORM,   // qwen4exp
++    LLM_TENSOR_HC_ATTN_DOWN_INJECT,
++    LLM_TENSOR_HC_FFN_DOWN_INJECT,
++    LLM_TENSOR_ATTN_QKV_GATE,
++    LLM_TENSOR_SSM_BETA_ALPHA_CAT,
+     LLM_TENSOR_HC_ATTN_DOWN,   // qwen4exp
+     LLM_TENSOR_HC_ATTN_UP,     // qwen4exp
+     LLM_TENSOR_HC_ATTN_INJECT, // qwen4exp
+--- a/src/llama-arch.cpp
++++ b/src/llama-arch.cpp
+@@ -532,6 +532,10 @@
+     { LLM_TENSOR_HC_FFN_BASE,                            "blk.%d.hc_ffn_base" },
+     { LLM_TENSOR_HC_FFN_SCALE,                           "blk.%d.hc_ffn_scale" },
+     { LLM_TENSOR_HC_ATTN_NORM,                           "blk.%d.hc_attn_norm" },
++    { LLM_TENSOR_HC_ATTN_DOWN_INJECT,                    "blk.%d.hc_attn_down_inject" },
++    { LLM_TENSOR_HC_FFN_DOWN_INJECT,                     "blk.%d.hc_ffn_down_inject" },
++    { LLM_TENSOR_ATTN_QKV_GATE,                          "blk.%d.attn_qkv_gate" },
++    { LLM_TENSOR_SSM_BETA_ALPHA_CAT,                     "blk.%d.ssm_beta_alpha" },
+     { LLM_TENSOR_HC_ATTN_DOWN,                           "blk.%d.hc_attn_down" },
+     { LLM_TENSOR_HC_ATTN_UP,                             "blk.%d.hc_attn_up" },
+     { LLM_TENSOR_HC_ATTN_INJECT,                         "blk.%d.hc_attn_inject" },
+@@ -763,6 +767,10 @@
+     {LLM_TENSOR_HC_FFN_BASE,                {LLM_TENSOR_LAYER_REPEATING, GGML_OP_ADD}},
+     {LLM_TENSOR_HC_FFN_SCALE,               {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
+     {LLM_TENSOR_HC_ATTN_NORM,               {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL}},
++    {LLM_TENSOR_HC_ATTN_DOWN_INJECT,         {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_HC_FFN_DOWN_INJECT,          {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_ATTN_QKV_GATE,               {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
++    {LLM_TENSOR_SSM_BETA_ALPHA_CAT,          {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_HC_ATTN_DOWN,               {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_HC_ATTN_UP,                 {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+     {LLM_TENSOR_HC_ATTN_INJECT,             {LLM_TENSOR_LAYER_REPEATING, GGML_OP_MUL_MAT}},
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -573,6 +573,12 @@
+     struct ggml_tensor * index_k_norm = nullptr;
+ 
+     struct ggml_tensor * hc_attn_norm   = nullptr;
++    // qwen4exp: matmuls that share an input, shipped as one weight [a | b]
++    struct ggml_tensor * hc_attn_down_inject = nullptr;
++    struct ggml_tensor * hc_ffn_down_inject  = nullptr;
++    struct ggml_tensor * wqkv_z              = nullptr;
++    struct ggml_tensor * ssm_beta_alpha_cat  = nullptr;
++
+     struct ggml_tensor * hc_attn_down   = nullptr;
+     struct ggml_tensor * hc_attn_up     = nullptr;
+     struct ggml_tensor * hc_attn_inject = nullptr;
+--- a/src/llama-vocab.cpp
++++ b/src/llama-vocab.cpp
+@@ -2251,6 +2251,11 @@
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
+                 clean_spaces = false;
+             } else if (
++                    tokenizer_pre == "qwen4") {
++                pre_type = LLAMA_VOCAB_PRE_TYPE_QWEN35;
++                ignore_merges = true;
++                clean_spaces = false;
++            } else if (
+                 tokenizer_pre == "stablelm2") {
+                 pre_type = LLAMA_VOCAB_PRE_TYPE_STABLELM2;
+             } else if (
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -937,8 +937,12 @@
+         q_max = std::max(q_max, ubatch.pos[i]);
+     }
+ 
+-    const int64_t n_complete = (int64_t) (q_max + 1)/ratio;
+-    const int64_t w          = std::min(mem->pooled_valid(seq), n_complete);
++    int64_t n_complete = (int64_t) (q_max + 1)/ratio;
++    if (ubatch.is_pos_2d()) {
++        // images repeat positions, so blocks follow the cell order and can outnumber the positions
++        n_complete = std::max<int64_t>(n_complete, get_attn()->get_n_kv()/ratio);
++    }
++    const int64_t w = std::min(mem->pooled_valid(seq), n_complete);
+ 
+     return (uint32_t) std::max<int64_t>(1, n_complete - w);
+ }
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2369,7 +2369,8 @@
+                     ggml_tensor * w_up,
+                     ggml_tensor * w_inject,
+                     ggml_tensor ** inject,
+-                            int   il);
++                            int   il,
++                    ggml_tensor * w_down_inject);
+ 
+         ggml_tensor * build_hc_combine(
+                     ggml_tensor * residual,
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -150,6 +150,7 @@
+     }
+ 
+     switch (hparams.n_layer()) {
++        case 40: type = LLM_TYPE_35B_A3B; break;
+         case 48: type = LLM_TYPE_A3B; break;
+         default: type = LLM_TYPE_UNKNOWN;
+     }
+@@ -221,15 +222,27 @@
+         const int64_t value_dim  = head_v_dim * n_v_heads;
+         const int64_t conv_dim   = key_dim * 2 + value_dim;
+ 
++        auto has_merged = [&](llm_tensor t) {
++            return ml.get_weight(tn(t, "weight", il).str().c_str()) != nullptr;
++        };
++
+         // two HC modules per layer: before the token mixer, before the MoE
+         layer.hc_attn_norm   = create_tensor(tn(LLM_TENSOR_HC_ATTN_NORM,   "weight", il), { hc_dim }, flags);
+-        layer.hc_attn_down   = create_tensor(tn(LLM_TENSOR_HC_ATTN_DOWN,   "weight", il), { hc_dim, hc_lr }, flags);
+         layer.hc_attn_up     = create_tensor(tn(LLM_TENSOR_HC_ATTN_UP,     "weight", il), { hc_lr, hc_dim }, flags);
+-        layer.hc_attn_inject = create_tensor(tn(LLM_TENSOR_HC_ATTN_INJECT, "weight", il), { hc_dim, hc }, flags);
++        if (has_merged(LLM_TENSOR_HC_ATTN_DOWN_INJECT)) {
++            layer.hc_attn_down_inject = create_tensor(tn(LLM_TENSOR_HC_ATTN_DOWN_INJECT, "weight", il), { hc_dim, hc_lr + hc }, flags);
++        } else {
++            layer.hc_attn_down   = create_tensor(tn(LLM_TENSOR_HC_ATTN_DOWN,   "weight", il), { hc_dim, hc_lr }, flags);
++            layer.hc_attn_inject = create_tensor(tn(LLM_TENSOR_HC_ATTN_INJECT, "weight", il), { hc_dim, hc }, flags);
++        }
+         layer.hc_ffn_norm    = create_tensor(tn(LLM_TENSOR_HC_FFN_NORM,    "weight", il), { hc_dim }, flags);
+-        layer.hc_ffn_down    = create_tensor(tn(LLM_TENSOR_HC_FFN_DOWN,    "weight", il), { hc_dim, hc_lr }, flags);
+         layer.hc_ffn_up      = create_tensor(tn(LLM_TENSOR_HC_FFN_UP,      "weight", il), { hc_lr, hc_dim }, flags);
+-        layer.hc_ffn_inject  = create_tensor(tn(LLM_TENSOR_HC_FFN_INJECT,  "weight", il), { hc_dim, hc }, flags);
++        if (has_merged(LLM_TENSOR_HC_FFN_DOWN_INJECT)) {
++            layer.hc_ffn_down_inject = create_tensor(tn(LLM_TENSOR_HC_FFN_DOWN_INJECT, "weight", il), { hc_dim, hc_lr + hc }, flags);
++        } else {
++            layer.hc_ffn_down    = create_tensor(tn(LLM_TENSOR_HC_FFN_DOWN,    "weight", il), { hc_dim, hc_lr }, flags);
++            layer.hc_ffn_inject  = create_tensor(tn(LLM_TENSOR_HC_FFN_INJECT,  "weight", il), { hc_dim, hc }, flags);
++        }
+ 
+         if (!hparams.is_recr(il)) {
+             // full attention: wq holds [q|gate] interleaved per head
+@@ -245,13 +258,21 @@
+             layer.index_q_norm = create_tensor(tn(LLM_TENSOR_INDEXER_Q_NORM, "weight", il), { idx_dim }, flags);
+             layer.index_k_norm = create_tensor(tn(LLM_TENSOR_INDEXER_K_NORM, "weight", il), { idx_dim }, flags);
+         } else {
+-            layer.wqkv       = create_tensor(tn(LLM_TENSOR_ATTN_QKV,   "weight", il), { n_embd, key_dim * 2 + value_dim }, flags);
+-            layer.wqkv_gate  = create_tensor(tn(LLM_TENSOR_ATTN_GATE,  "weight", il), { n_embd, value_dim }, flags);
++            if (has_merged(LLM_TENSOR_ATTN_QKV_GATE)) {
++                layer.wqkv_z = create_tensor(tn(LLM_TENSOR_ATTN_QKV_GATE, "weight", il), { n_embd, key_dim * 2 + value_dim * 2 }, flags);
++            } else {
++                layer.wqkv       = create_tensor(tn(LLM_TENSOR_ATTN_QKV,   "weight", il), { n_embd, key_dim * 2 + value_dim }, flags);
++                layer.wqkv_gate  = create_tensor(tn(LLM_TENSOR_ATTN_GATE,  "weight", il), { n_embd, value_dim }, flags);
++            }
+             layer.ssm_conv1d = create_tensor(tn(LLM_TENSOR_SSM_CONV1D, "weight", il), { hparams.ssm_d_conv, conv_dim }, flags);
+             layer.ssm_dt     = create_tensor(tn(LLM_TENSOR_SSM_DT,     "bias",   il), { hparams.ssm_dt_rank }, flags);
+             layer.ssm_a      = create_tensor(tn(LLM_TENSOR_SSM_A_NOSCAN,         il), { hparams.ssm_dt_rank }, flags);
+-            layer.ssm_beta   = create_tensor(tn(LLM_TENSOR_SSM_BETA,   "weight", il), { n_embd, n_v_heads }, flags);
+-            layer.ssm_alpha  = create_tensor(tn(LLM_TENSOR_SSM_ALPHA,  "weight", il), { n_embd, n_v_heads }, flags);
++            if (has_merged(LLM_TENSOR_SSM_BETA_ALPHA_CAT)) {
++                layer.ssm_beta_alpha_cat = create_tensor(tn(LLM_TENSOR_SSM_BETA_ALPHA_CAT, "weight", il), { n_embd, 2 * n_v_heads }, flags);
++            } else {
++                layer.ssm_beta   = create_tensor(tn(LLM_TENSOR_SSM_BETA,   "weight", il), { n_embd, n_v_heads }, flags);
++                layer.ssm_alpha  = create_tensor(tn(LLM_TENSOR_SSM_ALPHA,  "weight", il), { n_embd, n_v_heads }, flags);
++            }
+             layer.ssm_norm   = create_tensor(tn(LLM_TENSOR_SSM_NORM,   "weight", il), { head_v_dim }, flags);
+             layer.ssm_out    = create_tensor(tn(LLM_TENSOR_SSM_OUT,    "weight", il), { value_dim, n_embd }, flags);
+         }
+@@ -314,7 +335,8 @@
+         ggml_tensor *  w_up,
+         ggml_tensor *  w_inject,
+         ggml_tensor ** inject,
+-        int            il) {
++        int            il,
++        ggml_tensor *  w_down_inject) {
+     const int64_t hc     = hparams.dsv4_hc_mult;
+     const int64_t hc_dim = hc * n_embd;
+     const int64_t nt     = x->ne[2];
+@@ -326,7 +348,17 @@
+     xn = ggml_mul(ctx0, xn, w_norm);
+     cb(xn, "hc_norm", il);
+ 
+-    ggml_tensor * lo = build_lora_mm(w_down, xn);
++    ggml_tensor * lo = nullptr;
++    ggml_tensor * merged_inject = nullptr;
++    if (w_down_inject) {
++        // one matmul for both: the hc_down rows, then the hc_inject rows
++        const int64_t n_lo = w_down_inject->ne[1] - hc;
++        ggml_tensor * li = build_lora_mm(w_down_inject, xn);
++        lo            = ggml_cont(ctx0, ggml_view_2d(ctx0, li, n_lo, nt, li->nb[1], 0));
++        merged_inject = ggml_cont(ctx0, ggml_view_2d(ctx0, li, hc,   nt, li->nb[1], ggml_row_size(li->type, n_lo)));
++    } else {
++        lo = build_lora_mm(w_down, xn);
++    }
+     lo = ggml_silu(ctx0, ggml_scale(ctx0, lo, 1.0f / (float) hc));
+     ggml_tensor * gate = ggml_sigmoid(ctx0, build_lora_mm(w_up, lo));
+     cb(gate, "hc_gate", il);
+@@ -348,7 +380,7 @@
+     cb(mixed, "hc_mixed", il);
+ 
+     if (inject) {
+-        *inject = build_lora_mm(w_inject, xn);
++        *inject = merged_inject ? merged_inject : build_lora_mm(w_inject, xn);
+         cb(*inject, "hc_inject", il);
+     }
+ 
+@@ -431,7 +463,7 @@
+                 model.layers[il].hc_attn_down,
+                 model.layers[il].hc_attn_up,
+                 model.layers[il].hc_attn_inject,
+-                &inject, il);
++                &inject, il, model.layers[il].hc_attn_down_inject);
+ 
+         ggml_build_forward_expand(gf, cur);
+ 
+@@ -462,7 +494,7 @@
+                 model.layers[il].hc_ffn_down,
+                 model.layers[il].hc_ffn_up,
+                 model.layers[il].hc_ffn_inject,
+-                &inject, il);
++                &inject, il, model.layers[il].hc_ffn_down_inject);
+ 
+         cur = build_layer_ffn(cur, il);
+         cb(cur, "ffn_out", il);
+@@ -492,7 +524,7 @@
+     // the final mixer is the output norm: there is no separate one
+     ggml_tensor * cur = build_hc_mix(res_hc,
+             model.hc_head_norm, model.hc_head_down, model.hc_head_up,
+-            nullptr, nullptr, -1);
++            nullptr, nullptr, -1, nullptr);
+ 
+     cb(cur, "result_norm", -1);
+     res->t_embd = cur;
+@@ -590,7 +622,7 @@
+     ggml_tensor * inject = nullptr;
+     ggml_tensor * cur = build_hc_mix(res_hc,
+             layer.hc_attn_norm, layer.hc_attn_down, layer.hc_attn_up, layer.hc_attn_inject,
+-            &inject, il);
++            &inject, il, layer.hc_attn_down_inject);
+     cb(cur, "mtp_hc_attn_pre", il);
+ 
+     // ---- dense attention, mirroring the trunk's full-attention branch ----
+@@ -661,7 +693,7 @@
+     // ---- MoE, identical to the trunk's build_layer_ffn ----
+     cur = build_hc_mix(res_hc,
+             layer.hc_ffn_norm, layer.hc_ffn_down, layer.hc_ffn_up, layer.hc_ffn_inject,
+-            &inject, il);
++            &inject, il, layer.hc_ffn_down_inject);
+     cb(cur, "mtp_hc_ffn_pre", il);
+ 
+     cur = build_layer_ffn(cur, il);
+@@ -678,7 +710,7 @@
+     // the head's own mixer collapses the streams and doubles as the output norm
+     cur = build_hc_mix(res_hc,
+             layer.nextn.hc_head_norm, layer.nextn.hc_head_down, layer.nextn.hc_head_up,
+-            nullptr, nullptr, -1);
++            nullptr, nullptr, -1, nullptr);
+     cb(cur, "mtp_hc_head", -1);
+ 
+     // deliberately no res->t_embd: it would be n_embd wide while the context sizes its
+@@ -701,6 +733,22 @@
+     const int64_t n_seqs       = ubatch.n_seqs;
+     const int64_t n_seq_tokens = ubatch.n_seq_tokens;
+ 
++    if (model.layers[il].wqkv_z) {
++        // qkv and z read the same input: one matmul, then the qkv rows and the z rows
++        ggml_tensor * qkvz = build_lora_mm(model.layers[il].wqkv_z, input);
++        const int64_t n_z   = hparams.ssm_d_state * hparams.ssm_dt_rank;
++        const int64_t n_qkv = qkvz->ne[0] - n_z;
++
++        ggml_tensor * qkv = ggml_cont(ctx0, ggml_view_2d(ctx0, qkvz, n_qkv, qkvz->ne[1], qkvz->nb[1], 0));
++        qkv = ggml_reshape_3d(ctx0, qkv, n_qkv, n_seq_tokens, n_seqs);
++        cb(qkv, "linear_attn_qkv_mixed", il);
++
++        ggml_tensor * z = ggml_cont(ctx0, ggml_view_2d(ctx0, qkvz, n_z, qkvz->ne[1], qkvz->nb[1], ggml_row_size(qkvz->type, n_qkv)));
++        cb(z, "z", il);
++
++        return { qkv, z };
++    }
++
+     ggml_tensor * qkv_mixed = build_lora_mm(model.layers[il].wqkv, input, model.layers[il].wqkv_s);
+     qkv_mixed = ggml_reshape_3d(ctx0, qkv_mixed, qkv_mixed->ne[0], n_seq_tokens, n_seqs);
+     cb(qkv_mixed, "linear_attn_qkv_mixed", il);
+@@ -1199,14 +1247,26 @@
+     ggml_tensor * qkv_mixed = qkvz.first;
+     ggml_tensor * z         = qkvz.second;
+ 
+-    ggml_tensor * beta = build_lora_mm(model.layers[il].ssm_beta, cur, model.layers[il].ssm_beta_s);
++    ggml_tensor * beta_raw  = nullptr;
++    ggml_tensor * alpha_raw = nullptr;
++    if (model.layers[il].ssm_beta_alpha_cat) {
++        // beta and alpha read the same input: one matmul, then the beta rows and the alpha rows
++        ggml_tensor * ba = build_lora_mm(model.layers[il].ssm_beta_alpha_cat, cur);
++        beta_raw  = ggml_cont(ctx0, ggml_view_2d(ctx0, ba, num_v_heads, ba->ne[1], ba->nb[1], 0));
++        alpha_raw = ggml_cont(ctx0, ggml_view_2d(ctx0, ba, num_v_heads, ba->ne[1], ba->nb[1], ggml_row_size(ba->type, num_v_heads)));
++    } else {
++        beta_raw  = build_lora_mm(model.layers[il].ssm_beta,  cur, model.layers[il].ssm_beta_s);
++        alpha_raw = build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s);
++    }
++
++    ggml_tensor * beta = beta_raw;
+     beta = ggml_reshape_4d(ctx0, beta, 1, num_v_heads, n_seq_tokens, n_seqs);
+     cb(beta, "beta", il);
+ 
+     beta = ggml_sigmoid(ctx0, beta);
+     cb(beta, "beta_sigmoid", il);
+ 
+-    ggml_tensor * alpha = build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s);
++    ggml_tensor * alpha = alpha_raw;
+     alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
+     cb(alpha, "alpha", il);
+ 
