@@ -161,6 +161,9 @@ export function correctionFromDryRun(plan: FitPlan, dry: DryRun, applied: readon
 
 // ---------------------------------------------------------------- extras, learned per model
 
+/** `ExtrasFeatures.draft` when the head drafting is the one inside the model's own file. */
+export const OWN_HEAD = 'own'
+
 /** What a load's extras depend on: change any of these and the last measurement no longer applies. */
 export interface ExtrasFeatures {
   mmproj: string | null
@@ -184,8 +187,9 @@ function sameFeatures(a: ExtrasFeatures, b: ExtrasFeatures): boolean {
 /**
  * The extras the model's last load measured, per card in the plan's order, or undefined.
  *
- * A separate MTP head keeps a layer of cache for the whole context, so a load at a different context
- * moves its figure on the first card; `draftKvAt` says by how much.
+ * An MTP head keeps a layer of cache for the whole context, so a load at a different context moves its
+ * figure: on the first card for a separate head, on the last for one inside the model's own file
+ * (`features.draft` is then OWN_HEAD). `draftKvAt` says by how much.
  */
 export function learnedExtras(
   modelId: string,
@@ -204,7 +208,10 @@ export function learnedExtras(
       return i >= 0 ? stored.bytes[i] : NaN
     })
     if (out.some((v) => !Number.isFinite(v))) return undefined
-    if (features.draft && out.length) out[0] = Math.max(0, out[0] + draftKvAt(contextLength) - draftKvAt(stored.contextLength))
+    if (features.draft && out.length) {
+      const d = features.draft === OWN_HEAD ? out.length - 1 : 0
+      out[d] = Math.max(0, out[d] + draftKvAt(contextLength) - draftKvAt(stored.contextLength))
+    }
     return out
   } catch {
     return undefined

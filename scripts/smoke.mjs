@@ -58,7 +58,7 @@ const { toStored, fromStored, forCaps, textOf } = await import('./built/sentCont
 const { exportFilename, uniquePath } = await import('./built/filenames.js')
 const { detectReasoning, reasoningRequestFields } = await import('./built/reasoning.js')
 const { cleanTitle, TITLE_MAX } = await import('./built/title.js')
-const { draftModuleInfo, pickDraftModule, draftReserveBytes, draftModuleArgs, draftComputeBytes } = await import('./built/draftModule.js')
+const { draftModuleInfo, pickDraftModule, draftReserveBytes, ownHeadReserveBytes, draftModuleArgs, draftComputeBytes } = await import('./built/draftModule.js')
 const { findFaQuants, parseFaQuants, readFaQuants } = await import('./built/faKernels.js')
 const { hostCacheBudgetMb } = await import('./built/hostBudget.js')
 
@@ -256,6 +256,9 @@ section('A separate MTP head is paired with the model it belongs to')
   const kv = 2 * 2 * 256 * 262144 * (34 / 32)
   // The DLL caps the draft context at ubatch 512, so a 2048 batch is charged as 512.
   check('the reserve is weights, one layer of cache and buffers', Math.abs(reserve - (head.gpuBytes + kv + draftComputeBytes(512))) < 2, String(reserve))
+  // Qwen4-35B-A3B's own head at 399,872 context asked for an 818,937,856-byte cache and got no memory for it.
+  const own = ownHeadReserveBytes({ headCountKv: 2, headDim: 256 }, 399872, 4096)
+  check('a built-in head is charged its f16 cache and buffers', own === 818937856 + draftComputeBytes(512), String(own))
   // Measured on the real head: 742 / 1,064 / 1,709 MiB at ubatch 512 / 1024 / 2048.
   for (const [ub, mib] of [[512, 742], [1024, 1064], [2048, 1709]]) {
     const got = draftComputeBytes(ub) / MiB
@@ -1414,6 +1417,10 @@ section('Planner: what a card keeps free, and what it carries')
   const prior = priorExtras(2, 'cuda', 900 * MB, 2 * GB)
   check('before any load, the projector and the head are put on the first card only',
     prior[0] > prior[1] + 2.9 * GB && prior[1] > 0, prior.map((b) => (b / GB).toFixed(2)).join(' / '))
+  const ownHead = priorExtras(2, 'cuda', 0, 0, 1.5 * GB)
+  check('a head inside the model file is charged to the last card',
+    ownHead[1] - ownHead[0] === 1.5 * GB, ownHead.map((b) => (b / GB).toFixed(2)).join(' / '))
+  check('and to the only card when there is one', priorExtras(1, 'cuda', 0, 0, GB)[0] === ownHead[0] + GB)
 }
 
 section('Planner: corrections from llama.cpp\'s own figures')

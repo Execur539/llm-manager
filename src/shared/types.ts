@@ -273,10 +273,12 @@ export interface FitConstraints {
   companionBytes?: number
   /** VRAM a separate MTP draft head takes on the primary device: weights, its cache and buffers. */
   draftBytes?: number
+  /** VRAM a head inside the model's own file takes on the last device: its cache and buffers. */
+  ownHeadBytes?: number
   /**
    * VRAM each usable card loses to things outside llama.cpp's own buffers: the CUDA runtime, the
    * vision projector, a separate MTP head. Measured from this model's previous load where there is
-   * one; a prior from file sizes otherwise. Supersedes companionBytes and draftBytes when given.
+   * one; a prior from file sizes otherwise. Supersedes companionBytes, draftBytes and ownHeadBytes when given.
    */
   extrasPerGpu?: number[]
   /** Kept free on every card beyond the user's reserve, against allocator slack. */

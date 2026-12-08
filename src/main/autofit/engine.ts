@@ -385,12 +385,22 @@ function deviceBudget(gpu: GpuDevice, keepFree: number, extras: number): number 
  * The CUDA runtime on every card; the vision projector and a separate MTP head on the first, which
  * is where llama-server puts them. Fitted to Qwen3.8-Flash-Next's 500K load on an RTX 5080 and
  * 4070 Ti: 0.39 GB of runtime per card, a 0.9 GB projector taking 1.7 GB with its encoder buffers.
+ * A head built into the model's own file drafts from the last card, beside the last block.
  * Replaced by the measured figure after the model's first load.
  */
-export function priorExtras(cards: number, backend: string, companionBytes: number, draftBytes: number): number[] {
+export function priorExtras(
+  cards: number,
+  backend: string,
+  companionBytes: number,
+  draftBytes: number,
+  ownHeadBytes = 0
+): number[] {
   const runtime = backend === 'cuda' ? CUDA_CONTEXT_OVERHEAD : 0
   const projector = companionBytes > 0 ? companionBytes + Math.max(MMPROJ_MIN_COMPUTE, companionBytes * 0.9) : 0
-  return Array.from({ length: cards }, (_, d) => runtime + (d === 0 ? projector + draftBytes : 0))
+  return Array.from(
+    { length: cards },
+    (_, d) => runtime + (d === 0 ? projector + draftBytes : 0) + (d === cards - 1 ? ownHeadBytes : 0)
+  )
 }
 
 /**
@@ -988,7 +998,13 @@ function planFitInner(
   const extras =
     constraints.extrasPerGpu && constraints.extrasPerGpu.length === usableGpus.length
       ? constraints.extrasPerGpu
-      : priorExtras(usableGpus.length, hw.backend, constraints.companionBytes ?? 0, constraints.draftBytes ?? 0)
+      : priorExtras(
+          usableGpus.length,
+          hw.backend,
+          constraints.companionBytes ?? 0,
+          constraints.draftBytes ?? 0,
+          constraints.ownHeadBytes ?? 0
+        )
   planExtras = extras
   planKeepFree = keepFree
   const budgets = usableGpus.map((g, d) => deviceBudget(g, keepFree[d], extras[d]))

@@ -36,12 +36,12 @@ import { defaultModelsDir, exeDir, TOOL_OUTPUT_DIR } from './storage/paths'
 import { loadSettings, patchSettings } from './storage/settings'
 import { detectHardware, mergeDetection, refreshFreeVram } from './hardware/gpu'
 import { scanLibrary, libraryDiskUsage } from './models/library'
-import { draftReserveBytes } from './models/draft-module'
+import { draftReserveBytes, ownHeadReserveBytes } from './models/draft-module'
 import { resolveBatches } from './autofit/engine'
 import { isInside, libraryRoots } from './models/roots'
 import { checkRelocation, keepInPlace, performMove, type RelocationProposal } from './models/relocation'
 import { DEFAULT_CONSTRAINTS, gpuKey, usableDevices } from './autofit/engine'
-import { describeLoad, extrasFromLoad, learnedExtras, planModel, recordSpeed, type ExtrasFeatures } from './autofit/planner'
+import { describeLoad, extrasFromLoad, learnedExtras, OWN_HEAD, planModel, recordSpeed, type ExtrasFeatures } from './autofit/planner'
 import { llama, estimateTokens, type ChatMessage, type ContentPart, type CompletionOptions } from './runtime/llama'
 import type { RereadReport } from './runtime/reuse-meter'
 import {
@@ -1951,11 +1951,18 @@ function constraintsFromSettings(s: AppSettings): FitConstraints {
   }
 }
 
+/** Whether this load drafts with a head inside the model's own file. */
+function draftsWithOwnHead(model: ModelRecord, backend: string): boolean {
+  if ((model.arch?.mtpLayers ?? 0) <= 0 || backend !== 'cuda') return false
+  const spec = loadSettings().speculative
+  return spec.enabled && spec.nMax > 0
+}
+
 /** What a load's extras depend on, for matching them to the last load's measurement. */
 function extrasFeatures(model: ModelRecord, backend: Backend, overrides: FitConstraints['overrides']): ExtrasFeatures {
   return {
     mmproj: model.caps.mmprojPath ?? null,
-    draft: draftReserve(model, backend, overrides).draftModule ?? null,
+    draft: draftsWithOwnHead(model, backend) ? OWN_HEAD : (draftReserve(model, backend, overrides).draftModule ?? null),
     ubatch: resolveBatches(overrides.batchSize, overrides.ubatchSize).ubatch
   }
 }
@@ -1979,14 +1986,18 @@ async function planConstraints(
   const head = model.caps.mtpModule
   const { ubatch } = resolveBatches(overrides.batchSize, overrides.ubatchSize)
   // The head's own cache follows the plan's context; what it costs at a given context, for moving a measurement.
-  const draftKvAt = (ctx: number): number =>
-    head && arch ? draftReserveBytes(head, arch, ctx, ubatch) - draftReserveBytes(head, arch, 0, ubatch) : 0
+  const own = draftsWithOwnHead(model, hw.backend)
+  const draftKvAt = (ctx: number): number => {
+    if (arch && own) return ownHeadReserveBytes(arch, ctx, ubatch) - ownHeadReserveBytes(arch, 0, ubatch)
+    return head && arch ? draftReserveBytes(head, arch, ctx, ubatch) - draftReserveBytes(head, arch, 0, ubatch) : 0
+  }
   const ceiling = arch?.contextLength && !s.autoFit.allowRopeScaling ? arch.contextLength : Infinity
   const expectedCtx = Math.min(overrides.contextLength ?? Math.max(s.autoFit.targetContext, s.autoFit.idealContext), ceiling)
   return {
     ...base,
     companionBytes: companionSize(model),
     draftBytes: draftReserve(model, hw.backend, overrides).draftBytes,
+    ownHeadBytes: arch && own ? ownHeadReserveBytes(arch, expectedCtx, ubatch) : 0,
     extrasPerGpu: learnedExtras(model.id, usableDevices(hw), extrasFeatures(model, hw.backend, overrides), expectedCtx, draftKvAt),
     kvPairs: await kvPairsFor(hw.backend),
     overrides

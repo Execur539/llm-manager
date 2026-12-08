@@ -128,6 +128,22 @@ export function draftReserveBytes(
 }
 
 /**
+ * VRAM a head built into the model's own file takes when it drafts, on the card holding the last
+ * block: its one layer of cache for the whole context and its compute buffer. Keys and values at
+ * f16, llama-server's default, since no draft cache type is passed for such a head. Its weights are
+ * the model's own, so the plan already counts them. Seen on Qwen4-35B-A3B at 399,872 context: an
+ * 781 MiB cache allocation nothing had been kept free for.
+ */
+export function ownHeadReserveBytes(
+  arch: { headCountKv: number; headDim: number },
+  contextLength: number,
+  ubatch: number
+): number {
+  const kv = 2 * arch.headCountKv * arch.headDim * contextLength * 2
+  return kv + draftComputeBytes(Math.min(ubatch, MTP_MAX_UBATCH))
+}
+
+/**
  * The bundled llama.dll caps an MTP draft context's ubatch at this (qwen4exp-mtp.patch,
  * llama-context.cpp): it decodes a few tokens at a time, and its compute buffer grew with the
  * target's ubatch for nothing.
