@@ -5,6 +5,8 @@
  * ported, plus loading the head from a separate file as Unsloth ships it).
  * scripts/llama-patches/qwen4-35b.patch adds Qwen4-35B-A3B (its tokenizer and merged weights, from
  * ggml-org/llama.cpp#33626 and later) and fixes an image-input abort in the #28699 pooled-key path.
+ * scripts/llama-patches/qsa-slices.patch scores and attends a QSA layer 512 queries at a time
+ * (LLAMA_QSA_CHUNK), so a large ubatch at long context no longer needs [context x ubatch] tables.
  *
  * fetch-vendor installs the official b10900 release. Two upstream pull requests make QSA cheaper at
  * long context and are not merged yet, so this builds that same release with them applied and swaps
@@ -41,7 +43,7 @@ const PULLS = [
   { number: 28699, commit: '141f3f564', title: 'qwen4exp: incremental pooled-key cache for the QSA indexer' },
   { number: 28770, commit: '41a4ad00d', title: 'CUDA: enable sparse fa for qwen4' }
 ]
-const LOCAL_PATCHES = ['qsa-pooled-reserve.patch', 'moe-expert-cache.patch', 'qwen4exp-mtp.patch', 'qwen4-35b.patch']
+const LOCAL_PATCHES = ['qsa-pooled-reserve.patch', 'moe-expert-cache.patch', 'qwen4exp-mtp.patch', 'qwen4-35b.patch', 'qsa-slices.patch']
 // The matched pairs every CUDA build compiles, plus the mixed pairs the planner can choose.
 const FA_QUANTS = ['q4_0-q4_0', 'q8_0-q8_0', 'f16-f16', 'bf16-bf16', 'q8_0-q4_0', 'f16-q8_0', 'f16-q4_0']
 const OUTPUTS = ['llama.dll', 'ggml-cuda.dll']

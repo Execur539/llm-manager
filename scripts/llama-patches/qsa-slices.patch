@@ -1,0 +1,262 @@
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -2386,13 +2386,13 @@
+                             int * sections,
+                             int   il);
+ 
+-        // dense self-attention restricted to the cells that top_k names
++        // dense self-attention restricted to the cells that top_k names, one query slice per top_k
+         ggml_tensor * build_attn_qsa(
+         llm_graph_input_attn_kv * inp,
+                     ggml_tensor * q_cur,
+                     ggml_tensor * k_cur,
+                     ggml_tensor * v_cur,
+-                    ggml_tensor * top_k,
++    const std::vector<ggml_tensor *> & top_k,
+                           float   kq_scale,
+                             int   il);
+ 
+@@ -2400,8 +2400,8 @@
+         // so the layers sharing a ratio share one input set
+         std::map<uint32_t, llm_graph_input_qsa *> qsa_inps;
+ 
+-        // QSA: token indices this layer's queries may attend to, or nullptr for dense
+-        ggml_tensor * build_qsa_top_k(
++        // QSA: token indices this layer's queries may attend to, one tensor per query slice
++        std::vector<ggml_tensor *> build_qsa_top_k(
+   const llama_memory_hybrid_idx_context * mctx_hyb,
+                     ggml_tensor * cur,
+                     ggml_tensor * inp_pos,
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -841,7 +841,22 @@
+     const bool blk_bias;
+ };
+ 
+-ggml_tensor * llama_model_qwen4exp::graph::build_qsa_top_k(
++// queries a QSA layer scores and attends per slice. The indexer tables are [n_kv, queries], so a
++// whole ubatch at long context takes gigabytes; slices reuse one slice's worth. LLAMA_QSA_CHUNK
++// overrides the size, 0 turns slicing off.
++static int64_t qwen4exp_qsa_slice(int64_t n_tps, int64_t n_stream) {
++    static const int64_t size = [] {
++        const char * env = getenv("LLAMA_QSA_CHUNK");
++        return env ? std::max<int64_t>(0, atoll(env)) : int64_t(512);
++    }();
++    if (size <= 0 || n_stream != 1 || n_tps <= size) {
++        return n_tps;
++    }
++    // at most 16 slices, so a tiny slice size cannot outgrow the graph's node budget
++    return std::max<int64_t>(size, (n_tps + 15)/16);
++}
++
++std::vector<ggml_tensor *> llama_model_qwen4exp::graph::build_qsa_top_k(
+         const llama_memory_hybrid_idx_context * mctx_hyb,
+         ggml_tensor *                           cur,
+         ggml_tensor *                           inp_pos,
+@@ -1007,19 +1022,36 @@
+             ext_factor, attn_factor, beta_fast, beta_slow);
+     cb(q, "indexer_q", il);
+ 
+-    // rectify each head dot product before the sum, as in the DeepSeek lightning indexer
+-    // mul_mat matches ne[2], so the queries of stream s only meet the blocks of stream s
+-    ggml_tensor * score = ggml_mul_mat(ctx0, pooled,
+-            ggml_reshape_3d(ctx0, q, idx_dim, n_idx_h*n_tps, n_stream));
+-    score = ggml_reshape_4d(ctx0, score, n_blocks, n_idx_h, n_tps, n_stream);
+-    score = ggml_relu(ctx0, score);
+-
+-    // the heads sit side by side on ne[1] and there are only a few of them
+-    ggml_tensor * summed = nullptr;
+-    for (int64_t h = 0; h < n_idx_h; ++h) {
+-        ggml_tensor * slice = ggml_view_3d(ctx0, score, n_blocks, n_tps, n_stream,
+-                score->nb[2], score->nb[3], h*score->nb[1]);
+-        summed = summed ? ggml_add(ctx0, summed, slice) : ggml_cont(ctx0, slice);
++    // the reference returns indexer_top_k + compress_ratio - 1: whole blocks plus the tail
++    const int64_t width = std::min<int64_t>(n_kv, (int64_t) hparams.indexer_top_k + r - 1);
++
++    std::vector<ggml_tensor *> picks;
++    const int64_t slice = qwen4exp_qsa_slice(n_tps, n_stream);
++
++    for (int64_t t0 = 0; t0 < n_tps; t0 += slice) {
++        const int64_t nt = std::min(slice, n_tps - t0);
++        const bool    whole = nt == n_tps;
++
++        // one stream when sliced, so a slice is a run of whole rows
++        ggml_tensor * q_s    = whole ? q : ggml_view_3d(ctx0, q, idx_dim, n_idx_h, nt, q->nb[1], q->nb[2], t0*q->nb[2]);
++        ggml_tensor * bias_s = whole ? inp->bias : ggml_view_3d(ctx0, inp->bias, inp->bias->ne[0], nt, n_stream,
++                inp->bias->nb[1], inp->bias->nb[2], t0*inp->bias->nb[1]);
++        ggml_tensor * mask_s = whole || kq_mask == nullptr ? kq_mask : ggml_view_4d(ctx0, kq_mask, kq_mask->ne[0], nt, kq_mask->ne[2], kq_mask->ne[3],
++                kq_mask->nb[1], kq_mask->nb[2], kq_mask->nb[3], t0*kq_mask->nb[1]);
++
++        // rectify each head dot product before the sum, as in the DeepSeek lightning indexer
++        // mul_mat matches ne[2], so the queries of stream s only meet the blocks of stream s
++        ggml_tensor * score = ggml_mul_mat(ctx0, pooled,
++                ggml_reshape_3d(ctx0, q_s, idx_dim, n_idx_h*nt, n_stream));
++        score = ggml_reshape_4d(ctx0, score, n_blocks, n_idx_h, nt, n_stream);
++        score = ggml_relu(ctx0, score);
++
++        // the heads sit side by side on ne[1] and there are only a few of them
++        ggml_tensor * summed = nullptr;
++        for (int64_t h = 0; h < n_idx_h; ++h) {
++            ggml_tensor * head = ggml_view_3d(ctx0, score, n_blocks, nt, n_stream,
++                    score->nb[2], score->nb[3], h*score->nb[1]);
++            summed = summed ? ggml_add(ctx0, summed, head) : ggml_cont(ctx0, head);
+     }
+ 
+     score = summed;
+@@ -1027,7 +1059,7 @@
+ 
+     // one value per block, so it is cheaper to bias here than after the cells are expanded
+     if (blk_bias) {
+-        score = ggml_add(ctx0, score, inp->bias);
++        score = ggml_add(ctx0, score, bias_s);
+     }
+ 
+     // every token of a block gets the block score; the budget is whole blocks, so top-k cuts on a block boundary
+@@ -1037,23 +1069,23 @@
+ 
+     if (blk_bias) {
+         // flash attention keeps the mask in f16; the scores are f32
+-        ggml_tensor * mask = kq_mask->type == GGML_TYPE_F32 ? kq_mask : ggml_cast(ctx0, kq_mask, GGML_TYPE_F32);
+-        expanded = ggml_add(ctx0, expanded, ggml_reshape_3d(ctx0, mask, n_kv, n_tps, n_stream));
++        ggml_tensor * mask = mask_s->type == GGML_TYPE_F32 ? mask_s : ggml_cast(ctx0, mask_s, GGML_TYPE_F32);
++        expanded = ggml_add(ctx0, expanded, ggml_reshape_3d(ctx0, mask, n_kv, nt, n_stream));
+     } else {
+-        expanded = ggml_add(ctx0, expanded, inp->bias);
++        expanded = ggml_add(ctx0, expanded, bias_s);
+     }
+     cb(expanded, "indexer_score_tokens", il);
+ 
+-    // the reference returns indexer_top_k + compress_ratio - 1: whole blocks plus the tail
+-    const int64_t width = std::min<int64_t>(n_kv, (int64_t) hparams.indexer_top_k + r - 1);
+-
+     ggml_tensor * top_k = ggml_cont(ctx0, ggml_top_k(ctx0, expanded, width));
+ 
+     // build_attn_qsa reads [n_top_k, n_batch, 1, n_stream], matching the KQ mask.
+-    top_k = ggml_reshape_4d(ctx0, top_k, width, n_tps, 1, n_stream);
++    top_k = ggml_reshape_4d(ctx0, top_k, width, nt, 1, n_stream);
+     cb(top_k, "indexer_top_k", il);
+ 
+-    return top_k;
++    picks.push_back(top_k);
++    }
++
++    return picks;
+ }
+ 
+ // Dense GQA self-attention restricted to the cells that top_k names.
+@@ -1063,7 +1095,7 @@
+         ggml_tensor *             q_cur,
+         ggml_tensor *             k_cur,
+         ggml_tensor *             v_cur,
+-        ggml_tensor *             top_k,
++        const std::vector<ggml_tensor *> & top_ks,
+         float                     kq_scale,
+         int                       il) {
+     // rotate q/k/v before they reach a quantized cache, as the dense path does. the indexer
+@@ -1095,39 +1127,56 @@
+         ggml_build_forward_expand(gf, mctx_cur->cpy_v(ctx0, v_cur, v_idxs, il));
+     }
+ 
+-    ggml_tensor * kq_mask = inp->get_kq_mask();
+-
+-    // prepare new kq mask - starts filled with -INFINITY
+-    ggml_tensor * kq_mask_all = ggml_fill(ctx0, kq_mask, -INFINITY);
+-
+-    // reshape KQ mask into tensor with rows of size 1:
+-    // [n_kv, n_batch, 1, n_stream] -> [1, n_kv, n_batch, n_stream]
+-    kq_mask_all = ggml_view_4d(ctx0, kq_mask_all, 1, kq_mask_all->ne[0], kq_mask_all->ne[1], kq_mask_all->ne[3], kq_mask_all->nb[0], kq_mask_all->nb[1], kq_mask_all->nb[2], 0);
+-
+-    // reshape top_k indices: [n_top_k, n_batch, 1, n_stream] -> [n_top_k, n_batch, n_stream, 1]
+-    ggml_tensor * top_k_3d = ggml_view_4d(ctx0, top_k, top_k->ne[0], top_k->ne[1], top_k->ne[3], 1, top_k->nb[1], top_k->nb[2], top_k->ne[3]*top_k->nb[3], 0);
+-
+-    // prepare zero-filled tensor with rows of size 1: [1, n_top_k, n_batch, n_stream]
+-    // this will be our source of zero values for unmasking top k mask elements
+-    ggml_tensor * zeros = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, 1, top_k_3d->ne[0], top_k_3d->ne[1], top_k_3d->ne[2]);
+-    zeros = ggml_fill(ctx0, zeros, 0.0f);
+-
+-    // modify KQ mask by unmasking elements that are in top_k indices
+-    // ggml_set_rows([1, n_kv, n_batch, n_stream], [1, n_top_k, n_batch, n_stream], [n_top_k, n_batch, n_stream, 1])
+-    ggml_tensor * kq_mask_top_k = ggml_set_rows(ctx0, kq_mask_all, zeros, top_k_3d);
++    ggml_tensor * kq_mask_full = inp->get_kq_mask();
+ 
+-    // reshape to restore the original shape of KQ mask:
+-    // [1, n_kv, n_batch, n_stream] -> [n_kv, n_batch, 1, n_stream]
+-    kq_mask_top_k = ggml_view_4d(ctx0, kq_mask_top_k, kq_mask_top_k->ne[1], kq_mask_top_k->ne[2], 1, kq_mask_top_k->ne[3], kq_mask_top_k->nb[2], kq_mask_top_k->nb[3], kq_mask_top_k->nb[3], 0);
+-
+-    // combine with the original kq mask
+-    kq_mask_top_k = ggml_add(ctx0, kq_mask_top_k, kq_mask);
+-
+-    ggml_tensor * q = q_cur;
+     ggml_tensor * k = mctx_cur->get_k(ctx0, il);
+     ggml_tensor * v = mctx_cur->get_v(ctx0, il);
+ 
+-    ggml_tensor * cur = build_attn_mha(q, k, v, nullptr, kq_mask_top_k, nullptr, nullptr, top_k->ne[0], kq_scale, il);
++    // one pass per query slice of build_qsa_top_k; each finishes before the next starts, so they share memory
++    ggml_tensor * cur = nullptr;
++    int64_t t0 = 0;
++    for (ggml_tensor * top_k : top_ks) {
++        const int64_t nt    = top_k->ne[1];
++        const bool    whole = top_ks.size() == 1;
++
++        ggml_tensor * kq_mask = whole ? kq_mask_full : ggml_view_4d(ctx0, kq_mask_full, kq_mask_full->ne[0], nt, kq_mask_full->ne[2], kq_mask_full->ne[3],
++                kq_mask_full->nb[1], kq_mask_full->nb[2], kq_mask_full->nb[3], t0*kq_mask_full->nb[1]);
++        ggml_tensor * q = whole ? q_cur : ggml_view_3d(ctx0, q_cur, q_cur->ne[0], q_cur->ne[1], nt, q_cur->nb[1], q_cur->nb[2], t0*q_cur->nb[2]);
++
++        // prepare new kq mask - starts filled with -INFINITY
++        ggml_tensor * kq_mask_all = ggml_fill(ctx0, kq_mask, -INFINITY);
++
++        // reshape KQ mask into tensor with rows of size 1:
++        // [n_kv, n_batch, 1, n_stream] -> [1, n_kv, n_batch, n_stream]
++        kq_mask_all = ggml_view_4d(ctx0, kq_mask_all, 1, kq_mask_all->ne[0], kq_mask_all->ne[1], kq_mask_all->ne[3], kq_mask_all->nb[0], kq_mask_all->nb[1], kq_mask_all->nb[2], 0);
++
++        // reshape top_k indices: [n_top_k, n_batch, 1, n_stream] -> [n_top_k, n_batch, n_stream, 1]
++        ggml_tensor * top_k_3d = ggml_view_4d(ctx0, top_k, top_k->ne[0], top_k->ne[1], top_k->ne[3], 1, top_k->nb[1], top_k->nb[2], top_k->ne[3]*top_k->nb[3], 0);
++
++        // prepare zero-filled tensor with rows of size 1: [1, n_top_k, n_batch, n_stream]
++        // this will be our source of zero values for unmasking top k mask elements
++        ggml_tensor * zeros = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, 1, top_k_3d->ne[0], top_k_3d->ne[1], top_k_3d->ne[2]);
++        zeros = ggml_fill(ctx0, zeros, 0.0f);
++
++        // modify KQ mask by unmasking elements that are in top_k indices
++        // ggml_set_rows([1, n_kv, n_batch, n_stream], [1, n_top_k, n_batch, n_stream], [n_top_k, n_batch, n_stream, 1])
++        ggml_tensor * kq_mask_top_k = ggml_set_rows(ctx0, kq_mask_all, zeros, top_k_3d);
++
++        // reshape to restore the original shape of KQ mask:
++        // [1, n_kv, n_batch, n_stream] -> [n_kv, n_batch, 1, n_stream]
++        kq_mask_top_k = ggml_view_4d(ctx0, kq_mask_top_k, kq_mask_top_k->ne[1], kq_mask_top_k->ne[2], 1, kq_mask_top_k->ne[3], kq_mask_top_k->nb[2], kq_mask_top_k->nb[3], kq_mask_top_k->nb[3], 0);
++
++        // combine with the original kq mask
++        kq_mask_top_k = ggml_add(ctx0, kq_mask_top_k, kq_mask);
++
++        ggml_tensor * out = build_attn_mha(q, k, v, nullptr, kq_mask_top_k, nullptr, nullptr, top_k->ne[0], kq_scale, il);
++        cur = cur ? ggml_concat(ctx0, cur, out, 1) : out;
++        if (!whole) {
++            // join now: a CUDA prefill output carries an f16 copy of the whole K/V cache, freed only with it
++            ggml_build_forward_expand(gf, cur);
++        }
++        t0 += nt;
++    }
+     cb(cur, "kqv_out", il);
+ 
+     // the rotation is its own inverse, so undo it on the value side of the output
+@@ -1151,7 +1200,10 @@
+     // indexer reads the same block input as q/k/v; no cache or no ratio means dense
+     const bool qsa = mctx_hyb->get_idx() != nullptr && hparams.dsv4_compress_ratios[il] > 0;
+ 
+-    ggml_tensor * top_k = qsa ? build_qsa_top_k(mctx_hyb, cur, inp_pos, inp->get_kq_mask(), sections, il) : nullptr;
++    std::vector<ggml_tensor *> top_k;
++    if (qsa) {
++        top_k = build_qsa_top_k(mctx_hyb, cur, inp_pos, inp->get_kq_mask(), sections, il);
++    }
+ 
+     // Qwen3Next uses a single Q projection that outputs query + gate
+     ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]
+@@ -1203,7 +1255,7 @@
+ 
+     const float kq_scale = hparams.f_attention_scale == 0.0f ? 1.0f / sqrtf(float(n_embd_head)) : hparams.f_attention_scale;
+ 
+-    if (top_k) {
++    if (!top_k.empty()) {
+         cur = build_attn_qsa(inp, Qcur, Kcur, Vcur, top_k, kq_scale, il);
+     } else {
+         cur = build_attn(inp,

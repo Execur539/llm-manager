@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); ver
 
 ## [Unreleased]
 
+## [1.9.4] - 2026-12-07
+### Changed
+- Qwen4 models need much less video memory for a large micro-batch at long context: the engine reads the prompt's attention a slice at a time. At 400K context, micro-batch 1024 needs 3.8 GB of working memory per card instead of 5.3 GB, and 2048 needs 5.8 GB instead of 10.3 GB. A larger micro-batch reads long prompts faster, because the experts kept in system RAM are copied to the graphics card once per micro-batch.
+
 ## [1.9.3] - 2026-12-07
 ### Fixed
 - The plan now keeps memory free for a draft (MTP) head built into the model's own file, such as Qwen4-35B-A3B's. The first load could run out of video memory while creating it.
