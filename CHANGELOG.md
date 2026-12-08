@@ -4,6 +4,8 @@ All notable changes to LLM Manager, condensed from the [GitHub release notes](ht
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+
+## [1.9.3] - 2026-12-07
 ### Fixed
 - The plan now keeps memory free for a draft (MTP) head built into the model's own file, such as Qwen4-35B-A3B's. The first load could run out of video memory while creating it.
 
